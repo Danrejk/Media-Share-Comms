@@ -16,6 +16,7 @@ use crate::chat_overlay;
 use crate::toast_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition};
 use crate::tray::{self, PresenceStatus};
+use crate::ui_scale;
 
 pub const UPDATER_PROGRESS_EVENT: &str = "updater:progress";
 
@@ -80,6 +81,16 @@ pub fn classify_updater_error(raw: &str) -> String {
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+pub fn get_ui_scale(app: AppHandle) -> f64 {
+    ui_scale::get_ui_scale(&app)
+}
+
+#[tauri::command]
+pub fn set_ui_scale(app: AppHandle, scale: f64) -> Result<(), String> {
+    ui_scale::set_ui_scale(&app, scale)
 }
 
 #[tauri::command]

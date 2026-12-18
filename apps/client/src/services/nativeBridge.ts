@@ -12,6 +12,7 @@ import {
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart";
+import { clampUiScale, loadUiScale, saveUiScale } from "./storage";
 import type { AeroTheme } from "./storage";
 
 export interface OverlayPosition {
@@ -105,6 +106,10 @@ export interface NativeBridge {
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
   onTrayAction(handler: (action: TrayActionEvent) => void): Unsubscribe;
+
+  // Global UI scale (main window + overlays)
+  getUiScale(): Promise<number>;
+  setUiScale(scale: number): Promise<void>;
 
   // App metadata & Ed25519 signed auto-updater
   getAppVersion(): Promise<string>;
@@ -228,6 +233,26 @@ function parseOverlayPosition(raw: string | null): OverlayPosition | null {
 export const nativeBridge: NativeBridge = {
   isTauriRuntime() {
     return isTauriEnvironment();
+  },
+
+  async getUiScale() {
+    if (isTauriEnvironment()) {
+      return invoke<number>("get_ui_scale");
+    }
+    return loadUiScale();
+  },
+
+  async setUiScale(scale) {
+    const clamped = clampUiScale(scale);
+    if (isTauriEnvironment()) {
+      await invoke<void>("set_ui_scale", { scale: clamped });
+      saveUiScale(clamped);
+      return;
+    }
+    saveUiScale(clamped);
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.style.zoom = String(clamped);
+    }
   },
 
   async getAutostartEnabled() {

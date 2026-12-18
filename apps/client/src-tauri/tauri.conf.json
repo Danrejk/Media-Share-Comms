@@ -105,6 +105,11 @@
       "nsis": {
         "installerHooks": "./windows/hooks.nsh"
       }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
     }
   },
   "plugins": {

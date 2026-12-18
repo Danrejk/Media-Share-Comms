@@ -734,11 +734,45 @@ pub fn init_overlay(app: &AppHandle) -> tauri::Result<()> {
         let _ = overlay_window.set_always_on_top(true);
         let _ = overlay_window.set_skip_taskbar(true);
         let monitors = collect_monitors_from_webview(&overlay_window);
-        let clamped = clamp_overlay_to_monitors(initial, &monitors);
+        let mut clamped = clamp_overlay_to_monitors(initial, &monitors);
+        if initial.is_none() {
+            let ui_scale = crate::ui_scale::current_scale(app);
+            clamped = crate::ui_scale::rescale_overlay_for_ui_scale(
+                clamped,
+                1.0,
+                ui_scale,
+                &monitors,
+            );
+        }
         apply_position_best_effort(&overlay_window, clamped);
+        if let Some(state) = app.try_state::<OverlayState>() {
+            state.set_cached(clamped);
+        }
     }
 
     Ok(())
+}
+
+/// Rescales the persisted media overlay rectangle when the global UI scale
+/// changes. Called by the UI scale module after updating the scale state.
+pub(crate) fn apply_ui_scale_transition(app: &AppHandle, old_scale: f64, new_scale: f64) {
+    let Some(overlay_window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) else {
+        return;
+    };
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return;
+    };
+    let monitors = collect_monitors_from_webview(&overlay_window);
+    let current = clamp_overlay_to_monitors(state.cached_position(), &monitors);
+    let next = crate::ui_scale::rescale_overlay_for_ui_scale(
+        current,
+        old_scale,
+        new_scale,
+        &monitors,
+    );
+    apply_position_best_effort(&overlay_window, next);
+    state.set_cached(next);
+    let _ = state.persist_now(next);
 }
 
 /// Handles `WindowEvent::Moved` and `WindowEvent::Resized` for the overlay window,
@@ -797,7 +831,8 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
         if is_recent_programmatic {
             next.target_area_logical = previous.and_then(|p| p.target_area_logical);
         } else {
-            let raw_scale = window.scale_factor().unwrap_or(1.0);
+            let raw_scale = window.scale_factor().unwrap_or(1.0)
+                * crate::ui_scale::current_scale(&window.app_handle());
             let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
                 raw_scale
             } else {
@@ -914,7 +949,8 @@ pub fn resize_overlay_for_aspect(
     };
 
     let monitor = pick_monitor_for_rect(current, &monitors);
-    let scale_factor = overlay_window.scale_factor().unwrap_or(1.0);
+    let scale_factor = overlay_window.scale_factor().unwrap_or(1.0)
+        * crate::ui_scale::current_scale(app);
     let aspect_ratio = f64::from(media_width) / f64::from(media_height);
 
     let next = compute_constant_area_overlay_rect(current, monitor, aspect_ratio, scale_factor);

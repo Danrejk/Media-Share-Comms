@@ -8,10 +8,14 @@ const STORAGE_KEYS = {
   theme: "msc:theme",
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
+  uiScale: "msc:uiScale",
 } as const;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
 export const DEFAULT_SFX_VOLUME = 0.75;
+export const DEFAULT_UI_SCALE = 1.0;
+export const MIN_UI_SCALE = 0.6;
+export const MAX_UI_SCALE = 1.2;
 
 export type AeroTheme = "vista" | "dark";
 
@@ -196,6 +200,27 @@ export function loadPresenceStatus(): ActivePresenceStatus {
 
 export function savePresenceStatus(status: ActivePresenceStatus): void {
   safeSetItem(STORAGE_KEYS.presence, status);
+}
+
+export function clampUiScale(scale: number): number {
+  if (!Number.isFinite(scale)) {
+    return DEFAULT_UI_SCALE;
+  }
+  const rounded = Math.round(scale * 100) / 100;
+  return Math.max(MIN_UI_SCALE, Math.min(MAX_UI_SCALE, rounded));
+}
+
+export function loadUiScale(): number {
+  const raw = safeGetItem(STORAGE_KEYS.uiScale);
+  if (raw === null) {
+    return DEFAULT_UI_SCALE;
+  }
+  const parsed = Number.parseFloat(raw);
+  return clampUiScale(parsed);
+}
+
+export function saveUiScale(scale: number): void {
+  safeSetItem(STORAGE_KEYS.uiScale, String(clampUiScale(scale)));
 }
 
 export function loadLastRoomId(): string | null {

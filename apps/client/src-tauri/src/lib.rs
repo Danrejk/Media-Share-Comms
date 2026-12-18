@@ -5,6 +5,7 @@ mod overlay;
 mod quick_send;
 mod toast_overlay;
 mod tray;
+mod ui_scale;
 
 use tauri::{Manager, WindowEvent};
 
@@ -67,16 +68,20 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build());
 
-    let mut builder = builder.manage(tray::TrayState::default());
+    let mut builder = builder
+        .manage(tray::TrayState::default())
+        .manage(ui_scale::create_initial_ui_scale_state());
     if let Some(overlay_state) = overlay::create_initial_overlay_state() {
         builder = builder.manage(overlay_state);
     }
 
     builder
         .setup(|app| {
+            let scale = ui_scale::current_scale(app.handle());
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
             toast_overlay::init_toast_overlay(app.handle())?;
+            ui_scale::apply_ui_scale(app.handle(), scale)?;
             tray::init_tray(app.handle())?;
             context_menu::init_context_menu(app.handle());
 
@@ -126,6 +131,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
+            commands::get_ui_scale,
+            commands::set_ui_scale,
             commands::show_overlay,
             commands::hide_overlay,
             commands::get_overlay_position,

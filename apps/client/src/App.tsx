@@ -61,6 +61,7 @@ import type { TrayActionEvent } from "./services/nativeBridge";
 import { retroSounds } from "./services/retroSounds";
 import {
   applyDocumentTheme,
+  clampUiScale,
   clearAuthToken,
   loadAudioSettings,
   loadAuthToken,
@@ -69,12 +70,16 @@ import {
   loadServerUrl,
   loadSfxVolume,
   loadTheme,
+  loadUiScale,
+  MAX_UI_SCALE,
+  MIN_UI_SCALE,
   saveAudioSettings,
   saveAuthToken,
   saveLastRoomId,
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
+  saveUiScale,
 } from "./services/storage";
 import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
@@ -130,6 +135,7 @@ function MainApp() {
   const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+  const [uiScale, setUiScale] = useState<number>(() => loadUiScale());
   const [contextMenuSupported, setContextMenuSupported] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(false);
   const [contextMenuTargets, setContextMenuTargets] = useState<string[]>([]);
@@ -538,6 +544,15 @@ function MainApp() {
     retroSounds.setSfxVolume(clamped);
   }, []);
 
+  const applyUiScale = useCallback((nextScale: number) => {
+    const clamped = clampUiScale(nextScale);
+    setUiScale(clamped);
+    saveUiScale(clamped);
+    void nativeBridge.setUiScale(clamped).catch(() => {
+      // Ignore scale application errors outside desktop runtime.
+    });
+  }, []);
+
   const applyPresence = useCallback(
     (nextPresence: ActivePresenceStatus) => {
       setPresence(nextPresence);
@@ -596,10 +611,52 @@ function MainApp() {
     }
   }, [showUpdateFeedback]);
 
-  // --- Initial SFX, theme, tray & autostart sync on mount ---
+  // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
     retroSounds.setSfxVolume(sfxVolume);
   }, [sfxVolume]);
+
+  useEffect(() => {
+    if (isTauri) {
+      void nativeBridge
+        .getUiScale()
+        .then((scale) => {
+          const clamped = clampUiScale(scale);
+          setUiScale(clamped);
+          saveUiScale(clamped);
+        })
+        .catch(() => {
+          // Ignore UI scale read failures and keep local fallback.
+        });
+    } else if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.style.zoom = String(clampUiScale(loadUiScale()));
+    }
+  }, [isTauri]);
+
+  useEffect(() => {
+    if (!isTauri) {
+      return;
+    }
+    const handleUiScaleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+        return;
+      }
+      if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        applyUiScale(uiScale - 0.05);
+      } else if (event.key === "=" || event.key === "+") {
+        event.preventDefault();
+        applyUiScale(uiScale + 0.05);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        applyUiScale(1);
+      }
+    };
+    window.addEventListener("keydown", handleUiScaleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleUiScaleKeyDown);
+    };
+  }, [isTauri, uiScale, applyUiScale]);
 
   useEffect(() => {
     applyDocumentTheme(theme);
@@ -1858,6 +1915,85 @@ function MainApp() {
                           </TactileKey>
                         </div>
                       )}
+                    </div>
+                  </div>
+
+                  {/* Skala interfejsu */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span className="hw-silkscreen">Skala interfejsu</span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <span style={{ fontSize: 12, color: "#d6dce2" }}>
+                          Skala okien i nakładek
+                        </span>
+                        <span
+                          style={{
+                            fontFamily: "var(--hw-font-mono)",
+                            fontSize: 11,
+                            color: "#f5a623",
+                            minWidth: 38,
+                            textAlign: "right",
+                          }}
+                        >
+                          {Math.round(uiScale * 100)}%
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <TactileKey
+                          disabled={uiScale <= MIN_UI_SCALE + 0.001}
+                          onClick={() => applyUiScale(uiScale - 0.05)}
+                          style={{ minHeight: 26, padding: "2px 10px" }}
+                        >
+                          −
+                        </TactileKey>
+                        <input
+                          type="range"
+                          min={Math.round(MIN_UI_SCALE * 100)}
+                          max={Math.round(MAX_UI_SCALE * 100)}
+                          step={5}
+                          value={Math.round(uiScale * 100)}
+                          onChange={(event) =>
+                            applyUiScale(Number(event.target.value) / 100)
+                          }
+                          aria-label="Skala interfejsu"
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            accentColor: "#f5a623",
+                          }}
+                        />
+                        <TactileKey
+                          disabled={uiScale >= MAX_UI_SCALE - 0.001}
+                          onClick={() => applyUiScale(uiScale + 0.05)}
+                          style={{ minHeight: 26, padding: "2px 10px" }}
+                        >
+                          +
+                        </TactileKey>
+                        <TactileKey
+                          onClick={() => applyUiScale(1)}
+                          style={{ minHeight: 26, padding: "2px 10px" }}
+                        >
+                          100%
+                        </TactileKey>
+                      </div>
+                      <span style={{ fontSize: 10.5, color: "#8b939c" }}>
+                        Skróty: Ctrl + − / Ctrl + + / Ctrl + 0
+                      </span>
                     </div>
                   </div>
 
