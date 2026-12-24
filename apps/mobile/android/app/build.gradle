@@ -6,8 +6,9 @@ def keystorePropsFile = rootProject.file('keystore.properties')
 if (keystorePropsFile.exists()) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
-def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
-def hasReleaseSigning = keystorePropsFile.exists() || (envKeystorePath != null && file(envKeystorePath).exists())
+def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')?.trim()
+def hasEnvKeystore = Boolean.valueOf(envKeystorePath != null && !envKeystorePath.isEmpty() && file(envKeystorePath).exists())
+def hasReleaseSigning = keystorePropsFile.exists() || hasEnvKeystore
 
 android {
     namespace "com.fra.mediasharecomms"
@@ -39,7 +40,7 @@ android {
                 storePassword keystoreProps['storePassword']
                 keyAlias keystoreProps['keyAlias']
                 keyPassword keystoreProps['keyPassword']
-            } else if (envKeystorePath != null && file(envKeystorePath).exists()) {
+            } else if (hasEnvKeystore) {
                 storeFile file(envKeystorePath)
                 storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
                 keyAlias System.getenv('ANDROID_KEY_ALIAS')
