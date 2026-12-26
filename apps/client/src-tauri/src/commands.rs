@@ -665,7 +665,7 @@ mod tests {
         let available = UpdateCheckResult {
             available: true,
             version: Some("0.2.0".to_string()),
-            notes: Some("Bug fixes and Aero polish".to_string()),
+            notes: Some("Bug fixes and transceiver UI polish".to_string()),
         };
         let available_json = serde_json::to_value(&available).expect("serialize available");
         assert_eq!(
@@ -673,7 +673,7 @@ mod tests {
             serde_json::json!({
                 "available": true,
                 "version": "0.2.0",
-                "notes": "Bug fixes and Aero polish"
+                "notes": "Bug fixes and transceiver UI polish"
             })
         );
         assert_eq!(

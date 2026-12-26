@@ -1,0 +1,104 @@
+/* ==========================================================================
+   Global Reset, Overlay Transparency, Window-Hidden Pause & Nudge Animation
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--hw-font-sans, "JetBrains Mono", "Consolas", monospace);
+  font-size: 13px;
+  color: var(--hw-key-ink, #d6dce2);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background: transparent;
+  overflow: hidden;
+}
+
+body.overlay-mode,
+body.chat-overlay-mode,
+body.toast-overlay-mode,
+body.subscribe-overlay-mode {
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+}
+
+html.subscribe-overlay-mode,
+html.subscribe-overlay-mode body,
+html.subscribe-overlay-mode #root {
+  background: transparent !important;
+  overflow: hidden !important;
+  width: 100%;
+  height: 100%;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+html.subscribe-overlay-mode ::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Default subtle dark scrollbars matching the hardware chassis palette */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(8, 10, 9, 0.45);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(245, 166, 35, 0.32);
+  border: 1px solid rgba(11, 13, 15, 0.7);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 166, 35, 0.52);
+}
+
+/* Incoming nudge shake on the main transceiver viewport */
+.nudge-shake {
+  animation: nudge-shake 0.56s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes nudge-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  12%,
+  36%,
+  60%,
+  84% {
+    transform: translate3d(-6px, 2px, 0);
+  }
+  24%,
+  48%,
+  72% {
+    transform: translate3d(6px, -2px, 0);
+  }
+}
+
+/* Pause continuous GPU animations and backdrop blur while main window is hidden in tray. */
+html.msc-window-hidden *,
+html.msc-window-hidden *::before,
+html.msc-window-hidden *::after {
+  animation-play-state: paused !important;
+  backdrop-filter: none !important;
+}

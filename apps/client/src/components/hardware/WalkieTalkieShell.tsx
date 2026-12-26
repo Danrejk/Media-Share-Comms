@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import { loadAntennaState, saveAntennaState } from "../../services/storage";
 import {
   ANTENNA_DEFAULT_MAST_HEIGHT,
@@ -14,6 +14,13 @@ import {
   isNearAntennaMount,
   type AntennaState,
 } from "../../utils/antenna";
+import type { WsConnectionStatus } from "../../services/wsClient";
+import { nativeBridge } from "../../services/nativeBridge";
+import { isAndroidMobile } from "../../services/platform";
+import { LedPip } from "./LedPip";
+import { MobileHardwareSwitches } from "./MobileHardwareSwitches";
+import { PlutometerGauge } from "./PlutometerGauge";
+import { TactileKey } from "./TactileKey";
 
 const MIN_TOP_ZONE_HEIGHT = 58;
 
@@ -26,13 +33,6 @@ function computeTopZoneHeight(state: AntennaState): number {
     Math.min(ANTENNA_TOP_ZONE_HEIGHT, antennaTotalHeight(state.mastHeight) + 8),
   );
 }
-import type { WsConnectionStatus } from "../../services/wsClient";
-import { nativeBridge } from "../../services/nativeBridge";
-import { isAndroidMobile } from "../../services/platform";
-import { LedPip } from "./LedPip";
-import { MobileHardwareSwitches } from "./MobileHardwareSwitches";
-import { PlutometerGauge } from "./PlutometerGauge";
-import { TactileKey } from "./TactileKey";
 
 type ResizeDirection =
   | "East"
@@ -183,7 +183,7 @@ function RotaryKnob({
             return;
           }
           if (isOff) {
-            retroSounds.playDetentClick();
+            soundEffects.playDetentClick();
             void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
@@ -194,7 +194,7 @@ function RotaryKnob({
           const rawNext = Math.round((effectiveValue - 0.05) * 20) / 20;
           const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
           if (next === 0) {
-            retroSounds.playDetentClick();
+            soundEffects.playDetentClick();
             void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
@@ -240,7 +240,7 @@ function RotaryKnob({
           drag.anchorVal = UNMUTE_LAND_VALUE;
           drag.lastVal = UNMUTE_LAND_VALUE;
           setTensionPct(0);
-          retroSounds.playDetentClick();
+          soundEffects.playDetentClick();
           void nativeBridge.triggerHaptic("click");
           onChange(UNMUTE_LAND_VALUE);
           return;
@@ -255,7 +255,7 @@ function RotaryKnob({
           drag.anchorVal = 0;
           drag.lastVal = 0;
           setTensionPct(0);
-          retroSounds.playDetentClick();
+          soundEffects.playDetentClick();
           void nativeBridge.triggerHaptic("click");
           onChange(0);
           return;
@@ -287,7 +287,7 @@ function RotaryKnob({
       onDoubleClick={(e) => {
         e.preventDefault();
         setTensionPct(0);
-        retroSounds.playDetentClick();
+        soundEffects.playDetentClick();
         onDoubleClick();
       }}
     >
@@ -470,7 +470,7 @@ export function WalkieTalkieShell({
     updateAntenna(() => next);
     commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
-    retroSounds.playDetentClick();
+    soundEffects.playDetentClick();
     onKnobOsd?.(
       next.detached
         ? "Antena odkręcona — przeciągnij ją"
@@ -547,11 +547,11 @@ export function WalkieTalkieShell({
       if (isNearAntennaMount(current.x, current.y, current.mastHeight)) {
         const mount = antennaMountPosition(current.mastHeight);
         next = { ...current, detached: false, x: mount.x, y: mount.y };
-        retroSounds.playDetentClick();
+        soundEffects.playDetentClick();
         onKnobOsd?.("Antena przykręcona");
       }
     } else if (drag.mode === "extend" && current.mastHeight !== drag.startMastHeight) {
-      retroSounds.playDetentClick();
+      soundEffects.playDetentClick();
       onKnobOsd?.(
         `Antena: ${Math.round((current.mastHeight / ANTENNA_MAX_MAST_HEIGHT) * 100)}%`,
       );
@@ -582,7 +582,7 @@ export function WalkieTalkieShell({
     updateAntenna(() => next);
     commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
-    retroSounds.playDetentClick();
+    soundEffects.playDetentClick();
     onKnobOsd?.(
       nextHeight >= ANTENNA_MAX_MAST_HEIGHT - 2
         ? "Antena maksymalnie wysunięta"

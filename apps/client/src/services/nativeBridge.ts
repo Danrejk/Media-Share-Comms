@@ -31,7 +31,6 @@ import {
   saveAndroidHudScale,
   saveUiScale,
 } from "./storage";
-import type { AeroTheme } from "./storage";
 
 export type {
   AndroidRadioActionEvent,
@@ -236,10 +235,6 @@ export interface NativeBridge {
   ): Unsubscribe;
   onPresenceToastClear(handler: () => void): Unsubscribe;
 
-  // Theme sync between Main, Media Overlay, and Chat Overlay windows
-  broadcastTheme(theme: AeroTheme): Promise<void>;
-  onThemeChange(handler: (theme: AeroTheme) => void): Unsubscribe;
-
   // Two-way Tray <-> Main Window sync (AFK/DND, volume/mute, update trigger)
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
@@ -282,9 +277,7 @@ export interface NativeBridge {
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
 const CHAT_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:chat-overlay";
 const TOAST_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:toast-overlay";
-const THEME_BROADCAST_CHANNEL = "media-share-comms:theme";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
-const THEME_STORAGE_KEY = "msc:theme";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
 const OVERLAY_PRESENTED_EVENT = "overlay:presented";
 const OVERLAY_PRESENTED_BROADCAST_CHANNEL = "media-share-comms:overlay-presented";
@@ -301,7 +294,6 @@ const SUBSCRIBE_OVERLAY_WINDOW_LABEL = "subscribe_overlay";
 const SUBSCRIBE_OVERLAY_TRIGGER_EVENT = "subscribe_overlay:trigger";
 const SUBSCRIBE_OVERLAY_CLEAR_EVENT = "subscribe_overlay:clear";
 const SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:subscribe-overlay";
-const THEME_CHANGE_EVENT = "ui:theme";
 const TRAY_ACTION_EVENT = "tray:action";
 const UPDATER_PROGRESS_EVENT = "updater:progress";
 const OVERLAY_WINDOW_LABEL = "overlay";
@@ -1240,93 +1232,6 @@ export const nativeBridge: NativeBridge = {
     return () => {
       channel.removeEventListener("message", listener);
       channel.close();
-    };
-  },
-
-  async broadcastTheme(theme) {
-    if (isTauriEnvironment()) {
-      try {
-        await emitTo(OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
-      } catch {
-        // Ignore if overlay webview is not yet listening.
-      }
-      try {
-        await emitTo(CHAT_OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
-      } catch {
-        // Ignore if chat_overlay webview is not yet listening.
-      }
-      try {
-        await emitTo(TOAST_OVERLAY_WINDOW_LABEL, THEME_CHANGE_EVENT, { theme });
-      } catch {
-        // Ignore if toast_overlay webview is not yet listening.
-      }
-    }
-    if (typeof BroadcastChannel !== "undefined") {
-      const channel = new BroadcastChannel(THEME_BROADCAST_CHANNEL);
-      channel.postMessage(theme);
-      channel.close();
-    }
-  },
-
-  onThemeChange(handler) {
-    const cleanups: Unsubscribe[] = [];
-
-    if (isTauriEnvironment()) {
-      const currentLabel = getCurrentTauriWindowLabel();
-      const targetLabels =
-        currentLabel !== null
-          ? [currentLabel]
-          : [
-            OVERLAY_WINDOW_LABEL,
-            CHAT_OVERLAY_WINDOW_LABEL,
-            TOAST_OVERLAY_WINDOW_LABEL,
-          ];
-
-      for (const targetLabel of targetLabels) {
-        cleanups.push(
-          subscribeTauriEvent<{ theme?: unknown }>(
-            THEME_CHANGE_EVENT,
-            targetLabel,
-            (payload) => {
-              if (payload?.theme === "dark" || payload?.theme === "vista") {
-                handler(payload.theme);
-              }
-            },
-          ),
-        );
-      }
-    }
-
-    if (typeof BroadcastChannel !== "undefined") {
-      const channel = new BroadcastChannel(THEME_BROADCAST_CHANNEL);
-      const listener = (event: MessageEvent<unknown>) => {
-        if (event.data === "dark" || event.data === "vista") {
-          handler(event.data);
-        }
-      };
-      channel.addEventListener("message", listener);
-      cleanups.push(() => {
-        channel.removeEventListener("message", listener);
-        channel.close();
-      });
-    }
-
-    if (typeof window !== "undefined") {
-      const storageListener = (event: StorageEvent) => {
-        if (event.key === THEME_STORAGE_KEY) {
-          handler(event.newValue === "dark" ? "dark" : "vista");
-        }
-      };
-      window.addEventListener("storage", storageListener);
-      cleanups.push(() => {
-        window.removeEventListener("storage", storageListener);
-      });
-    }
-
-    return () => {
-      for (const cleanup of cleanups) {
-        cleanup();
-      }
     };
   },
 

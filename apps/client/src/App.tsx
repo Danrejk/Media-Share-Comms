@@ -38,7 +38,7 @@ import type {
   ActiveLiveVoiceCard,
   ChatOverlaySignalMessage,
 } from "./components/ChatOverlayWindow";
-import type { ActiveMediaJob } from "./components/MediaComposer";
+import type { ActiveMediaJob } from "./utils/uploadBatch";
 import {
   CreateRoomModal,
   JoinPasswordModal,
@@ -46,7 +46,7 @@ import {
   UpdateAvailableModal,
 } from "./components/Modals";
 import type { PendingUpdateInfo } from "./components/Modals";
-import { OverlayWindow } from "./components/OverlayWindow";
+import { MediaOverlayWindow } from "./components/MediaOverlayWindow";
 import {
   attachRadioFilterToMediaElement,
   type AttachedMediaElementRadioFilter,
@@ -112,11 +112,10 @@ import {
   sharedFileToBrowserFile,
 } from "./services/androidShareHelper";
 import { isAndroidMobile } from "./services/platform";
-import { retroSounds } from "./services/retroSounds";
+import { soundEffects } from "./services/soundEffects";
 import { ServerWaiter } from "./services/serverWaiter";
 import { ttsPlayer } from "./services/ttsPlayer";
 import {
-  applyDocumentTheme,
   clampAndroidHudScale,
   clampUiScale,
   clearAuthToken,
@@ -141,7 +140,6 @@ import {
   loadSavedCredentials,
   loadServerUrl,
   loadSfxVolume,
-  loadTheme,
   loadTtsEnabled,
   loadTtsVolume,
   loadUiScale,
@@ -173,7 +171,6 @@ import {
   saveUiScale,
   saveVideoVolume,
 } from "./services/storage";
-import type { AeroTheme } from "./services/storage";
 import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus, WsReconnectState } from "./services/wsClient";
 import {
@@ -279,7 +276,6 @@ function MainApp() {
   const [audioTone, setAudioTone] = useState<number>(() => loadAudioTone());
   const [lcdLevel, setLcdLevel] = useState<number>(() => loadLcdLevel());
   const [ttsVolume, setTtsVolume] = useState<number>(() => loadTtsVolume());
-  const [theme] = useState<AeroTheme>(() => loadTheme());
   const [presence, setPresence] = useState<ActivePresenceStatus>(initialPresence);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
   const [liveBroadcastMode, setLiveBroadcastMode] = useState<boolean>(() =>
@@ -569,7 +565,7 @@ function MainApp() {
             setIncomingDropFile({ id: dropFileSeqRef.current, file });
           })
           .catch((err: unknown) => {
-            retroSounds.playErrorBonk();
+            soundEffects.playError();
             setBannerError(
               err instanceof Error && err.message.trim().length > 0
                 ? err.message
@@ -681,7 +677,7 @@ function MainApp() {
       return;
     }
     hologramInPlayedEntryIdsRef.current.add(entryId);
-    retroSounds.playHologramIn();
+    soundEffects.playHologramIn();
   }, []);
 
   const playHologramOutOnce = useCallback((entryId: string | null) => {
@@ -689,7 +685,7 @@ function MainApp() {
       return;
     }
     hologramOutPlayedEntryIdsRef.current.add(entryId);
-    retroSounds.playHologramOut();
+    soundEffects.playHologramOut();
   }, []);
 
   const clearChatOverlayOutTimers = useCallback(() => {
@@ -728,7 +724,7 @@ function MainApp() {
           (id) => id !== messageId,
         );
         if (presenceRef.current !== "afk") {
-          retroSounds.playMessageOut();
+          soundEffects.playMessageOut();
         }
       }, delayMs);
 
@@ -748,7 +744,7 @@ function MainApp() {
       (id) => id !== messageId,
     );
     if (presenceRef.current !== "afk") {
-      retroSounds.playMessageOut();
+      soundEffects.playMessageOut();
     }
   }, []);
 
@@ -1277,7 +1273,7 @@ function MainApp() {
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
     const master = audioRef.current.muted ? 0 : audioRef.current.volume;
-    retroSounds.setSfxVolume(clamped * master);
+    soundEffects.setSfxVolume(clamped * master);
   }, []);
 
   const applyTtsVolume = useCallback((nextTtsVolume: number) => {
@@ -1617,7 +1613,7 @@ function MainApp() {
   // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
     const master = muted ? 0 : volume;
-    retroSounds.setSfxVolume(sfxVolume * master);
+    soundEffects.setSfxVolume(sfxVolume * master);
   }, [sfxVolume, volume, muted]);
 
   useEffect(() => {
@@ -1683,10 +1679,6 @@ function MainApp() {
       window.removeEventListener("keydown", handleUiScaleKeyDown);
     };
   }, [isTauri, uiScale, applyUiScale]);
-
-  useEffect(() => {
-    applyDocumentTheme(theme);
-  }, [theme]);
 
   useEffect(() => {
     if (nudgeCooldownSec <= 0) {
@@ -1927,7 +1919,7 @@ function MainApp() {
         case "replay_last": {
           const lastEntry = selectLastPlayedEntry(historyRef.current);
           if (activeRoomRef.current && lastEntry) {
-            retroSounds.playClick();
+            soundEffects.playClick();
             handlePreviewHistoryItemRef.current?.(lastEntry);
           }
           break;
@@ -2183,7 +2175,7 @@ function MainApp() {
 
       if (shouldFocus || !activeRoomIdRef.current) {
         if (activeRoomIdRef.current && activeRoomIdRef.current !== joined.room.id) {
-          retroSounds.playRoomSwitch();
+          soundEffects.playRoomSwitch();
         }
         setFocusedRoomId(joined.room.id);
         setNudgeCooldownSec(0);
@@ -2252,7 +2244,7 @@ function MainApp() {
         roomId,
       });
       removeLocalRoomMembership(roomId);
-      retroSounds.playRoomSwitch();
+      soundEffects.playRoomSwitch();
     },
     [removeLocalRoomMembership],
   );
@@ -2413,7 +2405,7 @@ function MainApp() {
         case "room:ejected": {
           const roomName = resolveRoomNameById(msg.roomId) ?? "kanału";
           removeLocalRoomMembership(msg.roomId);
-          retroSounds.playErrorBonk();
+          soundEffects.playError();
           const verb = msg.action === "banned" ? "Zostałeś zbanowany" : "Zostałeś wyrzucony";
           setBannerError(
             msg.reason
@@ -2490,7 +2482,7 @@ function MainApp() {
             const playTts = playAudio && !msg.muteTts;
             if (msg.status === "offline") {
               if (playAudio) {
-                const sfxDone = retroSounds.playBuddyOffline();
+                const sfxDone = soundEffects.playUserOffline();
                 if (playTts) {
                   ttsPlayer.enqueue("offline", msg.username, sfxDone);
                 }
@@ -2498,7 +2490,7 @@ function MainApp() {
               pushPresenceToast(msg.username, "wyszedł(a) offline.", "offline");
             } else {
               if (playAudio) {
-                const sfxDone = retroSounds.playBuddyOnline();
+                const sfxDone = soundEffects.playUserOnline();
                 if (playTts) {
                   ttsPlayer.enqueue("online", msg.username, sfxDone);
                 }
@@ -2587,7 +2579,7 @@ function MainApp() {
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
-            const sfxDone = retroSounds.playPtt();
+            const sfxDone = soundEffects.playPtt();
             ttsPlayer.enqueue("ptt", msg.from.username, sfxDone);
             pushPresenceToast(msg.from.username, "szturchnął(a) kanał!", "nudge");
           }
@@ -2602,7 +2594,7 @@ function MainApp() {
             if (msg.kind === "subscribe") {
               triggerSubscribeEffect(false);
             } else if (msg.kind === "ack") {
-              void retroSounds.playAck();
+              void soundEffects.playAck();
               pushChatOverlaySignal({
                 tone: "ack",
                 direction: "in",
@@ -2613,7 +2605,7 @@ function MainApp() {
             } else {
               const variant: 1 | 2 | 3 =
                 msg.kind === "call2" ? 2 : msg.kind === "call3" ? 3 : 1;
-              void retroSounds.playCall(variant);
+              void soundEffects.playCall(variant);
               pushChatOverlaySignal({
                 tone: "call",
                 direction: "in",
@@ -2645,7 +2637,7 @@ function MainApp() {
               (!msg.message.audio &&
                 msg.message.text.startsWith("● Głosówka na żywo"));
             if (presenceRef.current !== "afk" && !isLiveVoiceArchive) {
-              retroSounds.playMessageIn();
+              soundEffects.playMessageIn();
               scheduleChatOverlayExitSound(
                 msg.message.id,
                 computeChatOverlayTtlMs(msg.message),
@@ -3008,12 +3000,12 @@ function MainApp() {
           });
 
           if (msg.status === "ready" || msg.stage === "enqueued") {
-            retroSounds.playSuccess();
+            soundEffects.playSuccess();
             window.setTimeout(() => {
               setActiveJobs((prev) => prev.filter((j) => j.jobId !== msg.jobId));
             }, 2500);
           } else if (msg.status === "failed") {
-            retroSounds.playErrorBonk();
+            soundEffects.playError();
           }
           break;
         }
@@ -3036,7 +3028,7 @@ function MainApp() {
         }
 
         case "error": {
-          retroSounds.playErrorBonk();
+          soundEffects.playError();
           setBannerError(msg.message);
           if (
             msg.code.toUpperCase().includes("KICK") ||
@@ -3218,7 +3210,7 @@ function MainApp() {
       setFocusedRoomId(room.id);
       setNudgeCooldownSec(0);
       saveLastRoomId(room.id);
-      retroSounds.playRoomSwitch();
+      soundEffects.playRoomSwitch();
     }
   }
 
@@ -3237,7 +3229,7 @@ function MainApp() {
     void performJoinRoom(room.id, undefined, {
       focus: joinedRoomIdsRef.current.size === 0,
     }).catch((err: unknown) => {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
@@ -3258,7 +3250,7 @@ function MainApp() {
       });
       setJoinPasswordRoom(null);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setJoinPasswordError(
         err instanceof ApiClientError
           ? err.message
@@ -3276,12 +3268,12 @@ function MainApp() {
     setBannerError(null);
     try {
       await apiClient.deleteRoom(serverBaseUrl, token, room.id);
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       removeLocalRoomMembership(room.id);
       setRooms((prev) => prev.filter((r) => r.id !== room.id));
       showTransientNotice(`Usunięto kanał "${room.name}".`);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
@@ -3303,7 +3295,7 @@ function MainApp() {
         queueEntryId ? { queueEntryId } : {},
       );
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError ? err.message : "Błąd pomijania klipu.",
       );
@@ -3318,7 +3310,7 @@ function MainApp() {
     try {
       await apiClient.modClearQueue(serverBaseUrl, token, activeRoom.id);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError ? err.message : "Błąd czyszczenia kolejki.",
       );
@@ -3334,13 +3326,13 @@ function MainApp() {
       await apiClient.modKick(serverBaseUrl, token, activeRoom.id, {
         userId: member.userId,
       });
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       updateRoomState(activeRoom.id, (prev) => ({
         ...prev,
         members: prev.members.filter((m) => m.userId !== member.userId),
       }));
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError ? err.message : "Nie udało się wyrzucić użytkownika.",
       );
@@ -3356,13 +3348,13 @@ function MainApp() {
       await apiClient.modBan(serverBaseUrl, token, activeRoom.id, {
         userId: member.userId,
       });
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       updateRoomState(activeRoom.id, (prev) => ({
         ...prev,
         members: prev.members.filter((m) => m.userId !== member.userId),
       }));
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError ? err.message : "Nie udało się zbanować użytkownika.",
       );
@@ -3451,11 +3443,11 @@ function MainApp() {
           displaySec: clampImageDisplaySec(entry.media.durationMs / 1000),
         });
       }
-      retroSounds.playMessageOut();
+      soundEffects.playMessageOut();
       showTransientNotice(`Ponownie dodano: ${entry.media.title}`, 4000);
       return true;
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
@@ -3486,7 +3478,7 @@ function MainApp() {
         }
       : { username: "Ty" };
     if (kind === "ack") {
-      void retroSounds.playAck();
+      void soundEffects.playAck();
       pushChatOverlaySignal({
         tone: "ack",
         direction: "out",
@@ -3497,7 +3489,7 @@ function MainApp() {
     } else {
       const variant: 1 | 2 | 3 =
         kind === "call2" ? 2 : kind === "call3" ? 3 : 1;
-      void retroSounds.playCall(variant);
+      void soundEffects.playCall(variant);
       pushChatOverlaySignal({
         tone: "call",
         direction: "out",
@@ -3519,7 +3511,7 @@ function MainApp() {
       void nativeBridge
         .pushSubscribeOverlay({ id: nextId })
         .then(() => {
-          void retroSounds.playSubscribe();
+          void soundEffects.playSubscribe();
         })
         .catch((err: unknown) => {
           const message =
@@ -3530,7 +3522,7 @@ function MainApp() {
                 subscribeSendTimesRef.current = previousTimes;
               }
               setSubscribeLockedUntilMs(Date.now() + 3000);
-              retroSounds.playErrorBonk();
+              soundEffects.playError();
               showTransientNotice(
                 `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
                 3000,
@@ -3546,7 +3538,7 @@ function MainApp() {
               const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
               const safeRetrySec = Number.isFinite(retrySec) && retrySec > 0 ? retrySec : 60;
               setSubscribeLockedUntilMs(Date.now() + safeRetrySec * 1000);
-              retroSounds.playErrorBonk();
+              soundEffects.playError();
               showTransientNotice(
                 `Limit SUBSCRIBE: odczekaj ${safeRetrySec}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
                 3000,
@@ -3555,7 +3547,7 @@ function MainApp() {
             return;
           }
           // Fallback to the in-window effect if the native window cannot open.
-          void retroSounds.playSubscribe();
+          void soundEffects.playSubscribe();
           setSubscribeEffects((prev) => [...prev, nextId]);
         });
       return;
@@ -3563,7 +3555,7 @@ function MainApp() {
     if (isAndroid) {
       return;
     }
-    void retroSounds.playSubscribe();
+    void soundEffects.playSubscribe();
     setSubscribeEffects((prev) => [...prev, nextId]);
   }
 
@@ -3571,7 +3563,7 @@ function MainApp() {
     const roomId = activeRoomIdRef.current;
     const client = wsClientRef.current;
     if (!roomId || !client) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       showTransientNotice(
         !roomId
           ? "Dołącz do kanału, aby wysłać SUBSCRIBE."
@@ -3590,7 +3582,7 @@ function MainApp() {
     );
     subscribeSendTimesRef.current = check.recent;
     if (!check.allowed) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       if (check.reason === "active") {
         showTransientNotice(
           `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
@@ -3607,7 +3599,7 @@ function MainApp() {
     }
 
     if (!client.send({ type: "room:signal", roomId, kind: "subscribe" })) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       showTransientNotice(
         "Brak połączenia z kanałem — SUBSCRIBE nie został wysłany.",
         3000,
@@ -3633,10 +3625,10 @@ function MainApp() {
     setAutostartEnabled(enabled);
     try {
       await nativeBridge.setAutostartEnabled(enabled);
-      retroSounds.playClick();
+      soundEffects.playClick();
     } catch {
       setAutostartEnabled(!enabled);
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError("Nie udało się zmienić ustawienia autostartu.");
     }
   }
@@ -3648,10 +3640,10 @@ function MainApp() {
       setContextMenuSupported(status.supported);
       setContextMenuEnabled(status.enabled);
       setContextMenuTargets(status.targets);
-      retroSounds.playClick();
+      soundEffects.playClick();
     } catch (err) {
       setContextMenuEnabled(!enabled);
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       const message =
         err instanceof Error && err.message.trim().length > 0
           ? err.message
@@ -3678,7 +3670,7 @@ function MainApp() {
         queue: prev.queue.filter((item) => item.id !== queueEntryId),
       }));
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
@@ -3738,7 +3730,7 @@ function MainApp() {
         });
       }
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setBannerError(
         err instanceof ApiClientError
           ? err.message
@@ -3762,10 +3754,10 @@ function MainApp() {
         token,
         activeRoom.id,
       );
-      retroSounds.playPtt();
+      soundEffects.playPtt();
       setNudgeCooldownSec(Math.max(1, result.cooldownSec));
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       if (err instanceof ApiClientError && err.status === 429) {
         const retryDetails = err.details;
         const detailsRetry =
@@ -4098,7 +4090,7 @@ function MainApp() {
         setIncomingDropFile({ id: dropFileSeqRef.current, file });
         showTransientNotice(`Wstawiono plik: ${file.name}`, 2600);
       } catch {
-        retroSounds.playErrorBonk();
+        soundEffects.playError();
         setBannerError("Nie udało się odczytać udostępnionego pliku.");
       }
     });
@@ -4146,11 +4138,11 @@ function MainApp() {
         endSec,
         ...(payload.title ? { title: payload.title } : {}),
       });
-      retroSounds.playMessageOut();
+      soundEffects.playMessageOut();
       showTransientNotice("Dodano link do kolejki.", 3000);
       return true;
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setTransientNotice(null);
       setBannerError(
         err instanceof ApiClientError
@@ -4191,11 +4183,11 @@ function MainApp() {
           ? { displaySec: clampImageDisplaySec(payload.displaySec ?? 6) }
           : { startSec, endSec }),
       });
-      retroSounds.playMessageOut();
+      soundEffects.playMessageOut();
       showTransientNotice(`Dodano plik: ${displayTitle}`, 3000);
       return true;
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setTransientNotice(null);
       setBannerError(
         err instanceof ApiClientError
@@ -4249,11 +4241,11 @@ function MainApp() {
           ? { waveform: payload.waveform }
           : {}),
       });
-      retroSounds.playMessageOut();
+      soundEffects.playMessageOut();
       showTransientNotice("Wysłano wiadomość głosową.", 2500);
       return true;
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setTransientNotice(null);
       setBannerError(
         err instanceof ApiClientError
@@ -4402,21 +4394,21 @@ function MainApp() {
         }
         onSendNudge={() => void handleSendNudge()}
         onOpenSettings={() => {
-          retroSounds.playClick();
+          soundEffects.playClick();
           setSettingsOpen(true);
         }}
         onOpenAccount={() => {
-          retroSounds.playClick();
+          soundEffects.playClick();
           setAccountOpen(true);
         }}
         onVolumeChange={(nextVol) => applyAudio(nextVol, nextVol <= 0.001)}
         onToggleMute={() => {
-          retroSounds.playClick();
+          soundEffects.playClick();
           applyAudio(volume, !muted);
         }}
         onSfxVolumeChange={applySfxVolume}
         onTogglePresence={() => {
-          retroSounds.playClick();
+          soundEffects.playClick();
           applyPresence(presence === "online" ? "afk" : "online");
         }}
         androidOverlayEnabled={androidOverlayEnabled}
@@ -4493,7 +4485,7 @@ function MainApp() {
                         disabled={Boolean(wsReconnectState?.checking)}
                         style={{ flex: 1, minHeight: 34 }}
                         onClick={() => {
-                          retroSounds.playClick();
+                          soundEffects.playClick();
                           handleRetryWsNow();
                         }}
                       >
@@ -4504,7 +4496,7 @@ function MainApp() {
                         variant="default"
                         style={{ flex: 1, minHeight: 34 }}
                         onClick={() => {
-                          retroSounds.playClick();
+                          soundEffects.playClick();
                           handleSwitchServer();
                         }}
                       >
@@ -5150,7 +5142,7 @@ function MainApp() {
                           <TactileKey
                             disabled={checkingUpdate}
                             onClick={() => {
-                              retroSounds.playClick();
+                              soundEffects.playClick();
                               void handleCheckForUpdates();
                             }}
                             style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5, whiteSpace: "nowrap" }}
@@ -5334,12 +5326,12 @@ function MainApp() {
           members={members}
           channelsModeOpen={channelsModeOpen}
           onToggleChannelsMode={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             setChannelsModeOpen((prev) => !prev);
           }}
           onSelectRoom={handleSelectRoom}
           onOpenCreateRoom={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             setCreateRoomOpen(true);
           }}
         />
@@ -5351,13 +5343,13 @@ function MainApp() {
               setChannelsModeOpen(false);
             }
             if (nextTab !== activeTab) {
-              retroSounds.playClick();
+              soundEffects.playClick();
               setActiveTab(nextTab);
             }
           }}
           channelsModeOpen={channelsModeOpen}
           onCloseChannelsMode={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             setChannelsModeOpen(false);
           }}
           currentUser={user}
@@ -5372,7 +5364,7 @@ function MainApp() {
           onToggleJoinRoom={handleToggleJoinRoom}
           onDeleteRoom={(room) => void handleDeleteRoom(room)}
           onOpenCreateRoom={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             setCreateRoomOpen(true);
           }}
           onKickMember={(member) => void handleKickMember(member)}
@@ -5416,7 +5408,7 @@ function MainApp() {
             setActiveJobs((prev) => prev.filter((job) => job.jobId !== jobId))
           }
           onRefreshHistory={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             if (activeRoom) {
               void fetchRoomHistory(activeRoom.id);
             }
@@ -5424,26 +5416,26 @@ function MainApp() {
           onReplayHistoryItem={(entry) => handleReplayHistoryItem(entry)}
           onPreviewHistoryItem={handlePreviewHistoryItem}
           onCancelQueueEntry={(entryId) => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             void handleCancelQueueEntry(entryId);
           }}
           onVoteSkip={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             void handleVoteSkip();
           }}
           onModSkip={(entryId) => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             void handleModSkip(entryId);
           }}
           onModClearQueue={() => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             void handleModClearQueue();
           }}
           onSendChatMessage={handleSendChatMessage}
           onSendVoiceMessage={handleSendVoiceMessage}
           liveBroadcastMode={liveBroadcastMode}
           onLiveBroadcastModeChange={(enabled) => {
-            retroSounds.playClick();
+            soundEffects.playClick();
             applyLiveBroadcastMode(enabled);
           }}
           onLiveStart={handleLiveStart}
@@ -5509,11 +5501,6 @@ export function App() {
   const mode = detectWindowMode();
 
   useEffect(() => {
-    applyDocumentTheme(loadTheme());
-    const unsubscribeTheme = nativeBridge.onThemeChange((nextTheme) => {
-      applyDocumentTheme(nextTheme);
-    });
-
     document.documentElement.classList.remove("subscribe-overlay-mode");
     document.body.classList.remove(
       "overlay-mode",
@@ -5533,7 +5520,6 @@ export function App() {
     }
 
     return () => {
-      unsubscribeTheme();
       document.documentElement.classList.remove("subscribe-overlay-mode");
       document.body.classList.remove(
         "overlay-mode",
@@ -5545,7 +5531,7 @@ export function App() {
   }, [mode]);
 
   if (mode === "overlay") {
-    return <OverlayWindow />;
+    return <MediaOverlayWindow />;
   }
   if (mode === "chat-overlay") {
     return <ChatOverlayWindow />;

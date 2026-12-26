@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import subscribeSheetUrl from "../assets/sounds/subscribe-sheet.webp";
 import { nativeBridge } from "../services/nativeBridge";
 import type { SubscribeOverlayTrigger } from "../services/nativeBridge";
-import { retroSounds } from "../services/retroSounds";
+import { soundEffects } from "../services/soundEffects";
 
 export interface SubscribeEffectOverlayProps {
   onDone: () => void;
@@ -36,7 +36,7 @@ export function SubscribeEffectOverlay({
 
   useEffect(() => {
     if (playSound) {
-      void retroSounds.playSubscribe();
+      void soundEffects.playSubscribe();
     }
   }, [playSound]);
 

@@ -270,7 +270,7 @@ describe("Server -> Client WebSocket schemas", () => {
       {
         type: "client:update_available",
         version: "0.2.0",
-        notes: "New Frutiger Aero theme!",
+        notes: "Transceiver UI polish!",
         mandatory: false,
         publishedAt: ISO,
       },

@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
-import { RETRO_SOUND_ASSETS } from "../services/retroSounds";
+import { SOUND_EFFECT_ASSETS } from "../services/soundEffects";
 import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
@@ -963,7 +963,7 @@ function TacticalSignalPacketCard({
       return;
     }
     const soundId = variant === 2 ? "call2" : variant === 3 ? "call3" : "call1";
-    const soundUrl = RETRO_SOUND_ASSETS[soundId];
+    const soundUrl = SOUND_EFFECT_ASSETS[soundId];
     let cancelled = false;
     void extractSpeechEnvelopeFromUrl(soundUrl, 30)
       .then((env) => {

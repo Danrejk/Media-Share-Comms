@@ -1,6 +1,6 @@
 /* ============================================================================
  * Amber Phosphor HUD v2 (Radio-Matched FUI HUD) — Standalone Overlays
- * Scoped strictly to OverlayWindow (?window=overlay) and ChatOverlayWindow
+ * Scoped strictly to MediaOverlayWindow (?window=overlay) and ChatOverlayWindow
  * (?window=chat-overlay). Zero collision with .hw-* main-window classes.
  * ========================================================================== */
 

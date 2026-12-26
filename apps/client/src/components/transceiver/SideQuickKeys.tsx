@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { QueueEntry, RoomSignalKind, RoomSummary } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import { pickRandomCallVariant, type CallVariant } from "../../utils/sideSignals";
 import { selectLastPlayedEntry } from "../../utils/mediaLimits";
 import { LedPip } from "../hardware/LedPip";
@@ -203,7 +203,7 @@ export function SideQuickKeys({
           if (isSubDisabled) {
             return;
           }
-          retroSounds.playClick();
+          soundEffects.playClick();
           onTriggerSubscribe();
           setSubFlashing(true);
           if (subTimerRef.current !== null) {
@@ -280,7 +280,7 @@ export function SideRepeatKey({
         if (replayDisabled || !lastPlayedEntry) {
           return;
         }
-        retroSounds.playClick();
+        soundEffects.playClick();
         onOpenPreview(lastPlayedEntry);
         setReplayDone(true);
         if (replayTimerRef.current !== null) {

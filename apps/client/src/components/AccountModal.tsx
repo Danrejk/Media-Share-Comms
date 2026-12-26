@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from "react";
 import { usernameSchema } from "@media-share/shared";
 import type { AvatarPhase, UserPublic } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
-import { retroSounds } from "../services/retroSounds";
+import { soundEffects } from "../services/soundEffects";
 import { loadDefaultVideoInputId } from "../services/storage";
 import {
   AvatarSpeechAnimator,
@@ -296,7 +296,7 @@ export function AccountModal({
 
     const parsed = usernameSchema.safeParse(trimmed);
     if (!parsed.success) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setUsernameError(
         parsed.error.issues[0]?.message ?? "Nieprawidłowy format loginu.",
       );
@@ -310,11 +310,11 @@ export function AccountModal({
         token,
         parsed.data,
       );
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onUserUpdated(res.user);
       setUsernameNotice("Zapisano nowy login.");
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       if (err instanceof ApiClientError && err.code === "USERNAME_TAKEN") {
         setUsernameError("Ten login jest już zajęty przez inne konto.");
       } else {
@@ -345,7 +345,7 @@ export function AccountModal({
         blob,
         `avatar-${phase}.${ext}`,
       );
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onUserUpdated(res.user);
       setAvatarNotice(
         phase === "closed"
@@ -353,7 +353,7 @@ export function AccountModal({
           : "Zapisano awatar (otwarta buzia).",
       );
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setAvatarError(
         err instanceof ApiClientError
           ? err.message
@@ -380,7 +380,7 @@ export function AccountModal({
       const { blob, ext } = await cropImageFileToSquareBlob(file);
       await uploadPhaseBlob(phase, blob, ext);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setAvatarError(
         err instanceof Error
           ? err.message
@@ -400,7 +400,7 @@ export function AccountModal({
         token,
         phase,
       );
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onUserUpdated(res.user);
       setAvatarNotice(
         phase === "closed"
@@ -408,7 +408,7 @@ export function AccountModal({
           : "Przywrócono domyślny awatar (otwarta buzia).",
       );
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setAvatarError(
         err instanceof ApiClientError
           ? err.message
@@ -429,7 +429,7 @@ export function AccountModal({
       const { blob, ext } = await captureVideoFrameToSquareBlob(videoRef.current);
       await uploadPhaseBlob(cameraPhase, blob, ext);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setAvatarError(
         err instanceof Error
           ? err.message

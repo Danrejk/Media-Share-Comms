@@ -31,7 +31,7 @@ import { isAndroidMobile } from "../../services/platform";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import {
   extractWaveformFromAudioFile,
   sliceWaveformForTrim,
@@ -39,8 +39,7 @@ import {
 import { extractPastedMedia } from "../../utils/clipboardMedia";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
-import type { ActiveMediaJob } from "../MediaComposer";
-import type { UploadBatchItem } from "../../utils/uploadBatch";
+import type { ActiveMediaJob, UploadBatchItem } from "../../utils/uploadBatch";
 import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
@@ -48,7 +47,7 @@ import { TactileKey } from "../hardware/TactileKey";
 import {
   ChannelListLcdPanel,
   ChannelMembersLcdPanel,
-} from "./ChannelSidebar";
+} from "./ChannelLcdPanels";
 import { BatchUploadPanel } from "./BatchUploadPanel";
 import { ChatComposer } from "./ChatComposer";
 import { CommsTerminal } from "./CommsTerminal";
@@ -510,13 +509,13 @@ export function MediaDeck({
     liveStreaming: liveBroadcastMode,
     timesliceMs: 250,
     onRecordingStart: () => {
-      void retroSounds.playVoiceStart();
+      void soundEffects.playVoiceStart();
     },
     onRecordingEnd: () => {
-      void retroSounds.playVoiceEnd();
+      void soundEffects.playVoiceEnd();
     },
     onStreamStart: ({ mimeType }) => {
-      void retroSounds.playVoiceStart();
+      void soundEffects.playVoiceStart();
       const streamId = createStreamId();
       activeLiveVoiceStreamIdRef.current = streamId;
       liveVoiceEncodeChainRef.current = Promise.resolve();
@@ -554,7 +553,7 @@ export function MediaDeck({
         });
     },
     onStreamStop: () => {
-      void retroSounds.playVoiceEnd();
+      void soundEffects.playVoiceEnd();
       const streamId = activeLiveVoiceStreamIdRef.current;
       activeLiveVoiceStreamIdRef.current = null;
       if (!streamId) {
@@ -1008,7 +1007,7 @@ export function MediaDeck({
       if (!activeRoom || mediaSubmitting || voiceSubmitting) {
         return;
       }
-      if (document.querySelector(".aero-modal-backdrop")) {
+      if (document.querySelector(".hw-modal-backdrop")) {
         return;
       }
 
@@ -3582,12 +3581,12 @@ export function MediaDeck({
                   }
                 }}
                 onPlay={() => {
-                  void retroSounds.playVoiceStart();
+                  void soundEffects.playVoiceStart();
                   setVoicePreviewPlaying(true);
                 }}
                 onPause={() => setVoicePreviewPlaying(false)}
                 onEnded={() => {
-                  void retroSounds.playVoiceEnd();
+                  void soundEffects.playVoiceEnd();
                   setVoicePreviewPlaying(false);
                 }}
                 onTimeUpdate={(e) => {

@@ -1,10 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  applyDocumentTheme,
   clampAndroidHudScale,
   loadAndroidHudScale,
-  loadTheme,
 } from "./services/storage";
 import { isAndroidMobile, isAndroidOverlayWebview, isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
@@ -91,15 +89,14 @@ async function setupAndroidHudScale(mode: string | null) {
 }
 
 async function bootstrap() {
-  applyDocumentTheme(loadTheme());
   void setupAndroidHudScale(winMode);
 
   if (winMode === "overlay") {
     document.body.classList.add("overlay-mode");
-    const { OverlayWindow } = await import("./components/OverlayWindow");
+    const { MediaOverlayWindow } = await import("./components/MediaOverlayWindow");
     createRoot(rootEl!).render(
       <StrictMode>
-        <OverlayWindow />
+        <MediaOverlayWindow />
       </StrictMode>,
     );
     return;
@@ -137,7 +134,7 @@ async function bootstrap() {
     document.documentElement.classList.add("subscribe-overlay-mode");
     document.body.classList.add("subscribe-overlay-mode");
     await Promise.all([
-      import("./styles/aero.css"),
+      import("./styles/base.css"),
       import("./styles/hardware-tokens.css"),
       import("./styles/hardware-surfaces.css"),
     ]);
@@ -155,7 +152,7 @@ async function bootstrap() {
   void setupMainWindowVisibilityClass();
 
   const [, , , , , { App }] = await Promise.all([
-    import("./styles/aero.css"),
+    import("./styles/base.css"),
     import("./styles/mobile-transceiver.css"),
     import("./styles/hardware-toggles.css"),
     import("./styles/uplink-deck.css"),

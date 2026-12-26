@@ -5,7 +5,7 @@ import type { PlaybackPayload } from "@media-share/shared";
 import {
   getEffectiveClipDurationMs,
   getEffectiveMediaAudio,
-} from "../src/components/OverlayWindow";
+} from "../src/components/MediaOverlayWindow";
 import {
   MAX_PERSONAL_VIDEO_DURATION_SEC,
   MIN_PERSONAL_VIDEO_DURATION_SEC,
@@ -111,7 +111,7 @@ describe("personal max video duration storage & duration cap", () => {
     expect(branchStart).toBeGreaterThan(-1);
     const branchBody = mainSource.slice(branchStart, branchStart + 500);
     expect(branchBody).toContain('document.documentElement.classList.add("subscribe-overlay-mode")');
-    expect(branchBody).toContain("./styles/aero.css");
+    expect(branchBody).toContain("./styles/base.css");
     expect(branchBody).toContain("./styles/hardware-surfaces.css");
   });
 
@@ -364,7 +364,7 @@ describe("TTS player warning logs & subscribe sound gating", () => {
     expect(fnEnd).toBeGreaterThan(fnStart);
     const body = appSource.slice(fnStart, fnEnd);
     const pushIdx = body.indexOf(".pushSubscribeOverlay(");
-    const firstPlayIdx = body.indexOf("retroSounds.playSubscribe()");
+    const firstPlayIdx = body.indexOf("soundEffects.playSubscribe()");
     expect(pushIdx).toBeGreaterThan(-1);
     expect(firstPlayIdx).toBeGreaterThan(pushIdx);
   });

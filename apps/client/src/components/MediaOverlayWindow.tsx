@@ -159,7 +159,7 @@ export function isHologramVideoClip(
   );
 }
 
-export function OverlayWindow() {
+export function MediaOverlayWindow() {
   const [phase, setPhase] = useState<OverlayPhase>("idle");
   const [activeClip, setActiveClip] = useState<ActiveOverlayClip | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(0);

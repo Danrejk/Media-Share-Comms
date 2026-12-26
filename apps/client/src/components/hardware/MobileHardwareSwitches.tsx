@@ -1,6 +1,6 @@
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { nativeBridge } from "../../services/nativeBridge";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import { LedPip } from "./LedPip";
 
 export interface MobileHardwareSwitchesProps {
@@ -82,7 +82,7 @@ export function MobileHardwareSwitches({
         }`}
         onClick={() => {
           void nativeBridge.triggerHaptic("click");
-          retroSounds.playClick();
+          soundEffects.playClick();
           onToggleAndroidOverlay?.();
         }}
       >
@@ -98,7 +98,7 @@ export function MobileHardwareSwitches({
         className={`hw-vtoggle hw-vtoggle--pwr${pwrOn ? " is-on" : ""}`}
         onClick={() => {
           void nativeBridge.triggerHaptic("heavy");
-          retroSounds.playClick();
+          soundEffects.playClick();
           onToggleAndroidRadioPower?.();
         }}
       >

@@ -72,14 +72,6 @@
   border-bottom: 1px solid var(--hw-seam-bevel);
 }
 
-.hw-seam-vertical {
-  width: 0;
-  height: auto;
-  align-self: stretch;
-  border-left: 1px solid var(--hw-seam-dark);
-  border-right: 1px solid var(--hw-seam-bevel);
-}
-
 /* === Silkscreen Labels === */
 .hw-silkscreen {
   font-family: var(--hw-font-sans);
@@ -177,20 +169,6 @@
 
 .hw-lcd-dim {
   color: var(--hw-amber-dim);
-}
-
-/* === Speaker Grille === */
-.hw-grille {
-  position: relative;
-  background-color: #101316;
-  background-image:
-          radial-gradient(circle at center, #050607 1.35px, transparent 1.45px),
-          radial-gradient(circle at center, rgba(255, 255, 255, 0.06) 1.35px, transparent 1.45px);
-  background-size: 6px 6px;
-  background-position: 0 0, 0 0.75px;
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: var(--hw-radius-well);
-  box-shadow: var(--hw-shadow-recessed);
 }
 
 /* === Tactile Keys === */
@@ -339,179 +317,6 @@
 
 .hw-led-lens--pulse {
   animation: hw-led-pulse 1.3s ease-in-out infinite;
-}
-
-/* === Hardware Fader === */
-.hw-fader {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.hw-fader-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.hw-fader-header .hw-silkscreen {
-  white-space: nowrap;
-}
-
-.hw-fader-readout {
-  font-family: var(--hw-font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--hw-amber);
-  background-color: var(--hw-lcd-cavity);
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: 2px;
-  padding: 1px 5px;
-  box-shadow: var(--hw-shadow-recessed);
-  flex-shrink: 0;
-}
-
-.hw-fader-track-wrap {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 4px 6px 8px;
-  background-color: #16191d;
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: var(--hw-radius-well);
-  box-shadow: var(--hw-shadow-recessed);
-}
-
-.hw-fader-ticks {
-  display: flex;
-  justify-content: space-between;
-  padding: 0 7px;
-  margin-top: 2px;
-  pointer-events: none;
-}
-
-.hw-fader-tick {
-  width: 1px;
-  height: 4px;
-  background-color: var(--hw-silkscreen-dim);
-}
-
-.hw-fader-tick--major {
-  height: 6px;
-  background-color: var(--hw-silkscreen);
-}
-
-.hw-fader-input {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 18px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.hw-fader-input:focus-visible {
-  outline: 1px solid var(--hw-amber);
-  outline-offset: 2px;
-}
-
-.hw-fader-input::-webkit-slider-runnable-track {
-  height: 5px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
-  border: 1px solid #050607;
-  box-shadow:
-          inset 0 1px 3px rgba(0, 0, 0, 0.9),
-          0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.hw-fader-input::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 18px;
-  margin-top: -7px;
-  border-radius: 2px;
-  border: 1px solid #090b0d;
-  background:
-          repeating-linear-gradient(
-                  90deg,
-                  rgba(0, 0, 0, 0.35) 0px,
-                  rgba(0, 0, 0, 0.35) 1px,
-                  rgba(255, 255, 255, 0.14) 1px,
-                  rgba(255, 255, 255, 0.14) 2px
-          ),
-          linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
-  box-shadow: var(--hw-shadow-raised);
-}
-
-.hw-fader-input::-moz-range-track {
-  height: 5px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #090b0c 0%, #171a1e 100%);
-  border: 1px solid #050607;
-  box-shadow:
-          inset 0 1px 3px rgba(0, 0, 0, 0.9),
-          0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.hw-fader-input::-moz-range-thumb {
-  width: 16px;
-  height: 18px;
-  border-radius: 2px;
-  border: 1px solid #090b0d;
-  background:
-          repeating-linear-gradient(
-                  90deg,
-                  rgba(0, 0, 0, 0.35) 0px,
-                  rgba(0, 0, 0, 0.35) 1px,
-                  rgba(255, 255, 255, 0.14) 1px,
-                  rgba(255, 255, 255, 0.14) 2px
-          ),
-          linear-gradient(180deg, #4b535d 0%, #2a3037 100%);
-  box-shadow: var(--hw-shadow-raised);
-}
-
-.hw-fader--compact {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-
-.hw-fader--compact .hw-fader-header {
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.hw-fader--compact .hw-fader-track-wrap {
-  flex: 1;
-  min-width: 72px;
-  padding: 2px 5px;
-}
-
-.hw-fader--compact .hw-fader-ticks {
-  display: none;
-}
-
-.hw-fader--deck {
-  gap: 3px;
-}
-
-.hw-fader--deck .hw-fader-track-wrap {
-  padding: 2px 5px 5px;
-}
-
-.hw-fader--deck .hw-fader-tick {
-  height: 3px;
-}
-
-.hw-fader--deck .hw-fader-tick--major {
-  height: 5px;
 }
 
 /* === Frameless Transparent Window Root === */
@@ -1989,25 +1794,6 @@ body:not(.overlay-mode) #root {
           0 1px 1px rgba(0, 0, 0, 0.6);
 }
 
-/* Channel Dropdown Popover (floats over LCD without pushing layout) */
-.hw-channel-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 45;
-  max-height: 320px;
-  display: flex;
-  flex-direction: column;
-  padding: 8px;
-  background-color: #16191d;
-  border: 1px solid #07090b;
-  border-radius: 6px;
-  box-shadow:
-          0 12px 24px rgba(0, 0, 0, 0.85),
-          inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-
 /* Inline 1-line LCD Status / Error / OSD Toast (zero layout shift) */
 .hw-lcd-toast {
   position: absolute;
@@ -2408,86 +2194,6 @@ body:not(.overlay-mode) #root {
   100% {
     transform: translateX(260%);
   }
-}
-
-/* ==========================================================================
-   Hardware Admin / Diagnostics Panel (compact chassis width)
-   ========================================================================== */
-
-.hw-admin-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  font-family: var(--hw-font-mono);
-}
-
-.hw-admin-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  min-width: 0;
-  background-color: #16191d;
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: var(--hw-radius-well);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.hw-admin-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.hw-admin-stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.hw-admin-stat-box {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  min-width: 0;
-  background-color: #0d110e;
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: 4px;
-  box-shadow: var(--hw-shadow-recessed);
-}
-
-.hw-admin-stat-val {
-  font-size: 11px;
-  font-weight: 700;
-  color: #f5a623;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hw-admin-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.hw-admin-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  min-width: 0;
-  background-color: #0d110e;
-  border: 1px solid var(--hw-seam-dark);
-  border-radius: 4px;
 }
 
 /* ==========================================================================

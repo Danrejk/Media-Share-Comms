@@ -204,7 +204,7 @@ describe("Auth REST module", () => {
       method: "POST",
       url: "/api/auth/register",
       payload: {
-        username: "alice_aero",
+        username: "alice_radio",
         password: "password1234",
         serverPassword: "join-secret-123",
       },
@@ -216,7 +216,7 @@ describe("Auth REST module", () => {
       method: "POST",
       url: "/api/auth/login",
       payload: {
-        username: "alice_aero",
+        username: "alice_radio",
         password: "wrongpassword",
       },
     });
@@ -227,7 +227,7 @@ describe("Auth REST module", () => {
       method: "POST",
       url: "/api/auth/login",
       payload: {
-        username: "alice_aero",
+        username: "alice_radio",
         password: "password1234",
       },
     });
@@ -242,7 +242,7 @@ describe("Auth REST module", () => {
     });
     expect(meBearer.statusCode).toBe(200);
     const meData = meResponseSchema.parse(meBearer.json());
-    expect(meData.user.username).toBe("alice_aero");
+    expect(meData.user.username).toBe("alice_radio");
     expect(meData.serverVersion).toBe("0.1.0");
     expect(meData.latestClientVersion).toBe("0.3.1");
 

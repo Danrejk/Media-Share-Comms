@@ -412,16 +412,6 @@ html.msc-android .hw-wt-mobile-dnd.is-active {
   background: linear-gradient(180deg, #4b1d1a 0%, #2b110f 100%);
 }
 
-html.msc-android .hw-wt-hud-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 0 8px;
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
-}
-
 html.msc-android .hw-key {
   touch-action: manipulation;
 }

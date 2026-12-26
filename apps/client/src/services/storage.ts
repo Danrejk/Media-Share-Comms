@@ -14,7 +14,6 @@ const STORAGE_KEYS = {
   rememberCredentials: "msc:rememberCredentials",
   audioSettings: "msc:audioSettings",
   sfxVolume: "msc:sfxVolume",
-  theme: "msc:theme",
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
   joinedRoomIds: "msc:joinedRoomIds",
@@ -50,8 +49,6 @@ export const MAX_UI_SCALE = 1.2;
 export const DEFAULT_ANDROID_HUD_SCALE = 0.5;
 export const MIN_ANDROID_HUD_SCALE = 0.3;
 export const MAX_ANDROID_HUD_SCALE = 1.1;
-
-export type AeroTheme = "vista" | "dark";
 
 export interface SavedCredentials {
   username: string;
@@ -380,20 +377,6 @@ export function saveMutedClipIds(ids: Iterable<string>): void {
     STORAGE_KEYS.mutedClipIds,
     JSON.stringify(Array.from(unique).slice(-MAX_MUTED_CLIP_IDS)),
   );
-}
-
-export function loadTheme(): AeroTheme {
-  return safeGetItem(STORAGE_KEYS.theme) === "dark" ? "dark" : "vista";
-}
-
-export function saveTheme(theme: AeroTheme): void {
-  safeSetItem(STORAGE_KEYS.theme, theme);
-}
-
-export function applyDocumentTheme(theme: AeroTheme): void {
-  if (typeof document !== "undefined" && document.documentElement) {
-    document.documentElement.dataset.theme = theme;
-  }
 }
 
 export function loadPresenceStatus(): ActivePresenceStatus {
