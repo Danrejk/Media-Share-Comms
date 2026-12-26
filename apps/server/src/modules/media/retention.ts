@@ -1,9 +1,16 @@
 import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { and, asc, inArray, isNull, lte } from "drizzle-orm";
+import {
+  MAX_FILE_SIZE_BYTES,
+  MAX_VIDEO_DURATION_SEC,
+  MIN_VIDEO_DURATION_SEC,
+  ROOM_CHAT_RETENTION_LIMIT,
+  ROOM_MEDIA_RETENTION_LIMIT,
+} from "@media-share/shared";
+import { and, asc, desc, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { AppDatabase } from "../../db/index.js";
-import { mediaItems } from "../../db/schema.js";
+import { chatMessages, mediaItems, queueEntries } from "../../db/schema.js";
 import type { ServerEventBus } from "../../types.js";
 import {
   StoragePathError,
@@ -14,8 +21,12 @@ import {
 export const DEFAULT_RETENTION_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 export const STALE_TEMP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 
+const MIN_MEDIA_DURATION_MS = MIN_VIDEO_DURATION_SEC * 1000;
+const MAX_MEDIA_DURATION_MS = MAX_VIDEO_DURATION_SEC * 1000;
+
 export interface RetentionMediaRow {
   id: string;
+  roomId?: string;
   filePath: string;
   sizeBytes: number;
   createdAt: Date;
@@ -23,15 +34,28 @@ export interface RetentionMediaRow {
   deletedAt: Date | null;
 }
 
+export interface MediaRepairResult {
+  clampedDurationCount: number;
+  softDeletedInvalidSizeCount: number;
+}
+
 export interface RetentionStore {
   findExpiredActive: (now: Date) => Promise<RetentionMediaRow[]>;
   findRemainingActiveOldestFirst: () => Promise<RetentionMediaRow[]>;
   markDeleted: (ids: readonly string[], deletedAt: Date) => Promise<void>;
+  findOverLimitActiveByRoom?: (
+    limitPerRoom: number,
+  ) => Promise<RetentionMediaRow[]>;
+  pruneChatMessagesPerRoom?: (limitPerRoom: number) => Promise<number>;
+  repairMalformedMediaRows?: (now: Date) => Promise<MediaRepairResult>;
 }
 
 export interface RetentionCleanupResult {
   expiredIds: string[];
   evictedIds: string[];
+  prunedChatCount: number;
+  repairedDurationCount: number;
+  softDeletedInvalidCount: number;
   unlinkedFiles: number;
   freedBytes: number;
   remainingBytes: number;
@@ -48,27 +72,112 @@ function isRetentionStore(
   );
 }
 
+/**
+ * Selects active media items exceeding `limitPerRoom` newest items per room,
+ * never returning items currently referenced by `queue_entries` with status
+ * `playing` or `queued`.
+ */
+export function selectOverLimitMediaRows(
+  rows: readonly RetentionMediaRow[],
+  limitPerRoom: number,
+  protectedMediaIds: ReadonlySet<string>,
+): RetentionMediaRow[] {
+  const byRoom = new Map<string, RetentionMediaRow[]>();
+  for (const row of rows) {
+    if (row.deletedAt !== null) {
+      continue;
+    }
+    const key = row.roomId ?? "__global__";
+    const bucket = byRoom.get(key);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      byRoom.set(key, [row]);
+    }
+  }
+
+  const overLimit: RetentionMediaRow[] = [];
+  for (const roomRows of byRoom.values()) {
+    roomRows.sort((a, b) => {
+      const timeDiff = b.createdAt.getTime() - a.createdAt.getTime();
+      if (timeDiff !== 0) {
+        return timeDiff;
+      }
+      return b.id.localeCompare(a.id);
+    });
+
+    for (let i = limitPerRoom; i < roomRows.length; i += 1) {
+      const candidate = roomRows[i]!;
+      if (!protectedMediaIds.has(candidate.id)) {
+        overLimit.push(candidate);
+      }
+    }
+  }
+
+  overLimit.sort((a, b) => {
+    const timeDiff = a.createdAt.getTime() - b.createdAt.getTime();
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  return overLimit;
+}
+
+function extractAffectedRowCount(result: unknown): number {
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "rowCount" in result &&
+    typeof (result as { rowCount?: unknown }).rowCount === "number"
+  ) {
+    return (result as { rowCount: number }).rowCount;
+  }
+  return 0;
+}
+
 export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
   return {
-    async findExpiredActive(now: Date): Promise<RetentionMediaRow[]> {
-      return db
-        .select({
-          id: mediaItems.id,
-          filePath: mediaItems.filePath,
-          sizeBytes: mediaItems.sizeBytes,
-          createdAt: mediaItems.createdAt,
-          expiresAt: mediaItems.expiresAt,
-          deletedAt: mediaItems.deletedAt,
-        })
-        .from(mediaItems)
-        .where(and(isNull(mediaItems.deletedAt), lte(mediaItems.expiresAt, now)))
-        .orderBy(asc(mediaItems.createdAt), asc(mediaItems.id));
+    async findExpiredActive(_now: Date): Promise<RetentionMediaRow[]> {
+      // 24h TTL expiry is replaced by per-room count-based retention.
+      return [];
+    },
+
+    async findOverLimitActiveByRoom(
+      limitPerRoom: number,
+    ): Promise<RetentionMediaRow[]> {
+      const [activeRows, protectedQueueRows] = await Promise.all([
+        db
+          .select({
+            id: mediaItems.id,
+            roomId: mediaItems.roomId,
+            filePath: mediaItems.filePath,
+            sizeBytes: mediaItems.sizeBytes,
+            createdAt: mediaItems.createdAt,
+            expiresAt: mediaItems.expiresAt,
+            deletedAt: mediaItems.deletedAt,
+          })
+          .from(mediaItems)
+          .where(isNull(mediaItems.deletedAt))
+          .orderBy(desc(mediaItems.createdAt), desc(mediaItems.id)),
+        db
+          .select({ mediaItemId: queueEntries.mediaItemId })
+          .from(queueEntries)
+          .where(inArray(queueEntries.status, ["playing", "queued"])),
+      ]);
+
+      const protectedIds = new Set(
+        protectedQueueRows.map((row) => row.mediaItemId),
+      );
+      return selectOverLimitMediaRows(activeRows, limitPerRoom, protectedIds);
     },
 
     async findRemainingActiveOldestFirst(): Promise<RetentionMediaRow[]> {
       return db
         .select({
           id: mediaItems.id,
+          roomId: mediaItems.roomId,
           filePath: mediaItems.filePath,
           sizeBytes: mediaItems.sizeBytes,
           createdAt: mediaItems.createdAt,
@@ -89,10 +198,72 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
         .set({ deletedAt })
         .where(inArray(mediaItems.id, [...ids]));
     },
+
+    async pruneChatMessagesPerRoom(limitPerRoom: number): Promise<number> {
+      const result = await db.execute(sql`
+        DELETE FROM ${chatMessages}
+        WHERE ${chatMessages.id} IN (
+          SELECT id FROM (
+            SELECT
+              ${chatMessages.id} AS id,
+              ROW_NUMBER() OVER (
+                PARTITION BY ${chatMessages.roomId}
+                ORDER BY ${chatMessages.createdAt} DESC, ${chatMessages.id} DESC
+              ) AS rn
+            FROM ${chatMessages}
+          ) ranked
+          WHERE ranked.rn > ${limitPerRoom}
+        )
+      `);
+      return extractAffectedRowCount(result);
+    },
+
+    async repairMalformedMediaRows(now: Date): Promise<MediaRepairResult> {
+      const clampedHigh = await db
+        .update(mediaItems)
+        .set({ durationMs: MAX_MEDIA_DURATION_MS })
+        .where(
+          and(
+            isNull(mediaItems.deletedAt),
+            gt(mediaItems.durationMs, MAX_MEDIA_DURATION_MS),
+          ),
+        )
+        .returning({ id: mediaItems.id });
+
+      const clampedLow = await db
+        .update(mediaItems)
+        .set({ durationMs: MIN_MEDIA_DURATION_MS })
+        .where(
+          and(
+            isNull(mediaItems.deletedAt),
+            lt(mediaItems.durationMs, MIN_MEDIA_DURATION_MS),
+          ),
+        )
+        .returning({ id: mediaItems.id });
+
+      const invalidSize = await db
+        .update(mediaItems)
+        .set({ deletedAt: now })
+        .where(
+          and(
+            isNull(mediaItems.deletedAt),
+            or(
+              lte(mediaItems.sizeBytes, 0),
+              gt(mediaItems.sizeBytes, MAX_FILE_SIZE_BYTES),
+            ),
+          ),
+        )
+        .returning({ id: mediaItems.id });
+
+      return {
+        clampedDurationCount: clampedHigh.length + clampedLow.length,
+        softDeletedInvalidSizeCount: invalidSize.length,
+      };
+    },
   };
 }
 
-async function safeUnlinkStoredFile(
+export async function safeUnlinkStoredFile(
   storageDir: string,
   filePath: string,
 ): Promise<boolean> {
@@ -109,8 +280,12 @@ async function safeUnlinkStoredFile(
 
 /**
  * Pure testable retention worker enforcing:
- * 1. 24-hour TTL expiration (`expiresAt <= now` and `deletedAt IS NULL`).
- * 2. Disk storage quota (`maxStorageBytes`, default 2 GB) via oldest-first FIFO eviction.
+ * 0. Self-heal malformed `media_items` rows (clamp out-of-range `duration_ms`,
+ *    soft-delete invalid `size_bytes`).
+ * 1. Per-room media count retention (`ROOM_MEDIA_RETENTION_LIMIT`, keeping newest
+ *    50 active items per room and never deleting `playing`/`queued` items).
+ * 2. Global disk storage quota (`maxStorageBytes`, default 2 GB) via oldest-first FIFO eviction.
+ * 3. Per-room `chat_messages` count retention (`ROOM_CHAT_RETENTION_LIMIT`, 150 newest rows per room).
  *
  * Unlinks files safely (ignoring ENOENT), marks `deletedAt = now`, and emits
  * `media:deleted` events when `events` is supplied.
@@ -126,12 +301,24 @@ export async function runRetentionCleanup(
 
   let unlinkedFiles = 0;
   let freedBytes = 0;
+  let repairedDurationCount = 0;
+  let softDeletedInvalidCount = 0;
+  let prunedChatCount = 0;
 
-  // Step 1: Expire items past their retention TTL
-  const expiredRows = await store.findExpiredActive(now);
+  // Step 0: Self-heal any pre-existing malformed rows in media_items
+  if (store.repairMalformedMediaRows) {
+    const repair = await store.repairMalformedMediaRows(now);
+    repairedDurationCount = repair.clampedDurationCount;
+    softDeletedInvalidCount = repair.softDeletedInvalidSizeCount;
+  }
+
+  // Step 1: Prune older active media items beyond per-room limit (never deleting playing/queued)
+  const overLimitRows = store.findOverLimitActiveByRoom
+    ? await store.findOverLimitActiveByRoom(ROOM_MEDIA_RETENTION_LIMIT)
+    : await store.findExpiredActive(now);
   const expiredIds: string[] = [];
 
-  for (const row of expiredRows) {
+  for (const row of overLimitRows) {
     const removed = await safeUnlinkStoredFile(storageDir, row.filePath);
     if (removed) {
       unlinkedFiles += 1;
@@ -175,9 +362,19 @@ export async function runRetentionCleanup(
     }
   }
 
+  // Step 3: Enforce per-room chat_messages retention (newest 150 per room)
+  if (store.pruneChatMessagesPerRoom) {
+    prunedChatCount = await store.pruneChatMessagesPerRoom(
+      ROOM_CHAT_RETENTION_LIMIT,
+    );
+  }
+
   return {
     expiredIds,
     evictedIds,
+    prunedChatCount,
+    repairedDurationCount,
+    softDeletedInvalidCount,
     unlinkedFiles,
     freedBytes,
     remainingBytes: Math.max(0, totalBytes),
@@ -239,7 +436,8 @@ export interface ScheduleRetentionOptions {
 }
 
 /**
- * Schedules periodic retention cleanup (`.unref()` so it never blocks graceful exit)
+ * Schedules periodic retention cleanup (`.unref()` so it never blocks graceful exit),
+ * runs a startup self-heal pass for malformed `media_items` rows,
  * and registers an `onClose` hook to cancel the timer.
  */
 export function scheduleRetentionWorker(
@@ -248,6 +446,32 @@ export function scheduleRetentionWorker(
   const intervalMs = options.intervalMs ?? DEFAULT_RETENTION_INTERVAL_MS;
   const nowFn = options.now ?? (() => new Date());
   let running = false;
+
+  const store = isRetentionStore(options.db)
+    ? options.db
+    : createDrizzleRetentionStore(options.db);
+
+  if (store.repairMalformedMediaRows) {
+    void store
+      .repairMalformedMediaRows(nowFn())
+      .then((repair) => {
+        if (
+          repair.clampedDurationCount > 0 ||
+          repair.softDeletedInvalidSizeCount > 0
+        ) {
+          options.logger?.warn(
+            repair,
+            "Startup media_items self-heal repaired malformed rows",
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        options.logger?.error(
+          { err },
+          "Startup media_items self-heal failed",
+        );
+      });
+  }
 
   const tick = async (): Promise<void> => {
     if (running) {
@@ -268,15 +492,24 @@ export function scheduleRetentionWorker(
         STALE_TEMP_MAX_AGE_MS,
         currentNow,
       );
-      if (result.expiredIds.length > 0 || result.evictedIds.length > 0) {
+      if (
+        result.expiredIds.length > 0 ||
+        result.evictedIds.length > 0 ||
+        result.prunedChatCount > 0 ||
+        result.repairedDurationCount > 0 ||
+        result.softDeletedInvalidCount > 0
+      ) {
         options.logger?.info(
           {
-            expiredCount: result.expiredIds.length,
+            prunedOverLimitCount: result.expiredIds.length,
             evictedCount: result.evictedIds.length,
+            prunedChatCount: result.prunedChatCount,
+            repairedDurationCount: result.repairedDurationCount,
+            softDeletedInvalidCount: result.softDeletedInvalidCount,
             freedBytes: result.freedBytes,
             remainingBytes: result.remainingBytes,
           },
-          "Media retention cleanup completed",
+          "Media and chat retention cleanup completed",
         );
       }
     } catch (err) {

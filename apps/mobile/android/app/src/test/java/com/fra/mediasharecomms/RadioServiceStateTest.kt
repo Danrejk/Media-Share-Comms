@@ -144,4 +144,98 @@ class RadioServiceStateTest {
             }
         }
     }
+
+    @Test
+    fun computesMiniModeOverlayDimensionsWithinBounds() {
+        val (defaultW, defaultH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = null,
+            heightDp = null,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(400, defaultW)
+        assertEquals(252, defaultH)
+
+        val (clampedW, clampedH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = 900,
+            heightDp = 1500,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(1048, clampedW)
+        assertEquals(2296, clampedH)
+
+        val (minW, minH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = 10,
+            heightDp = 10,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(200, minW)
+        assertEquals(128, minH)
+    }
+
+    @Test
+    fun deduplicatesNetworkCapabilityEventsAndKeepsServiceConstants() {
+        assertEquals("msc:radio-cpu-lock", RadioForegroundService.WAKE_LOCK_TAG)
+        assertEquals(20_000L, RadioForegroundService.WEBVIEW_HEARTBEAT_INTERVAL_MS)
+        assertEquals("""{"type":"network_available"}""", RadioForegroundService.EVENT_NETWORK_AVAILABLE_JSON)
+
+        assertEquals(
+            false,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 1L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 1L,
+                currentTransportMask = 2,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 2L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = false,
+                currentHandle = 1L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+    }
 }

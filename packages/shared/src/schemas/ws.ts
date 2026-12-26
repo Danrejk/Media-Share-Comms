@@ -229,6 +229,8 @@ export const wsServerPresenceUpdateSchema = z.object({
   notifyToast: z.boolean(),
   /** True when the user's presence audio (SFX + TTS) is flap-muted, while still showing the toast. */
   muteSound: z.boolean().optional(),
+  /** True when only TTS should be suppressed (SFX still plays) due to presence flapping. */
+  muteTts: z.boolean().optional(),
   serverTimeMs: epochMsSchema,
 });
 

@@ -124,8 +124,6 @@ export interface MediaDeckProps {
   voteSkipSubmitting: boolean;
   cancellingEntryId: string | null;
   history: QueueEntry[];
-  mutedClipIds: ReadonlySet<string>;
-  onToggleClipMute: (mediaId: string) => void;
   historyLoading: boolean;
   historyError: string | null;
   replayingId: string | null;
@@ -312,8 +310,6 @@ export function MediaDeck({
   voteSkipSubmitting,
   cancellingEntryId,
   history,
-  mutedClipIds,
-  onToggleClipMute,
   historyLoading,
   historyError,
   replayingId,
@@ -1473,19 +1469,8 @@ export function MediaDeck({
         }}
       />
 
-      {/* Rigid Dual Equal-Height Amber LCDs (compact lower MED bay when idle) */}
-      <div
-        className={
-          activeTab === "media" &&
-          !channelsModeOpen &&
-          !stagedClip &&
-          !isVideoRecordingActive &&
-          videoRecorder.status !== "error" &&
-          batchItems.length === 0
-            ? "hw-dual-lcd-grid hw-dual-lcd-grid--compact-lower"
-            : "hw-dual-lcd-grid"
-        }
-      >
+      {/* Rigid Dual Equal-Height Amber LCDs (always 50% / 50%) */}
+      <div className="hw-dual-lcd-grid">
         {/* TOP LCD — MED: Preview (when staged) or Queue+History | MSG: Message History */}
         <LcdBay flush>
           <div
@@ -2225,8 +2210,31 @@ export function MediaDeck({
                   }}
                 >
                   {historyError ? (
-                    <div style={{ color: "#e55248", padding: "8px 4px", fontSize: 11 }}>
-                      {historyError}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        color: "#e55248",
+                        padding: "8px 4px",
+                        fontSize: 11,
+                      }}
+                    >
+                      <span style={{ minWidth: 0, flex: 1 }}>{historyError}</span>
+                      <TactileKey
+                        type="button"
+                        onClick={onRefreshHistory}
+                        style={{
+                          minHeight: 22,
+                          padding: "1px 8px",
+                          fontSize: 9.5,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        Ponów
+                      </TactileKey>
                     </div>
                   ) : historyLoading && history.length === 0 ? (
                     <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
@@ -2239,7 +2247,6 @@ export function MediaDeck({
                   ) : (
                     chronologicalHistory.map((entry) => {
                       const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
-                      const isEntryMuted = mutedClipIds.has(entry.media.id);
                       return (
                         <div
                           key={entry.id}
@@ -2254,7 +2261,7 @@ export function MediaDeck({
                             const cssZoom =
                               Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
                             const menuW = 176;
-                            const menuH = entry.media.kind === "video" ? 104 : 72;
+                            const menuH = 72;
                             const viewW = window.innerWidth / cssZoom;
                             const viewH = window.innerHeight / cssZoom;
                             const pointerX = e.clientX / cssZoom;
@@ -2301,19 +2308,10 @@ export function MediaDeck({
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
-                              color: isLiveEntry
-                                ? "#ff9b93"
-                                : isEntryMuted
-                                  ? "#8b939c"
-                                  : undefined,
+                              color: isLiveEntry ? "#ff9b93" : undefined,
                             }}
-                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie / wyciszenie)" : ""}`}
+                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie)" : ""}`}
                           >
-                            {isEntryMuted && (
-                              <span style={{ color: "#ff8f87", marginRight: 4 }}>
-                                MUTE
-                              </span>
-                            )}
                             {entry.media.title ?? entry.media.id}
                           </span>
                           <span style={{ whiteSpace: "nowrap" }}>
@@ -2444,45 +2442,6 @@ export function MediaDeck({
                       <span>◎</span>
                       <span>Podgląd lokalny</span>
                     </button>
-                    {historyContextMenu.entry.media.kind === "video" && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          const target = historyContextMenu.entry;
-                          setHistoryContextMenu(null);
-                          onToggleClipMute(target.media.id);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          width: "100%",
-                          textAlign: "left",
-                          padding: "5px 8px",
-                          background: "transparent",
-                          border: "1px solid transparent",
-                          borderRadius: 2,
-                          color: mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "#ff9b93"
-                            : "#c8d0d8",
-                          fontFamily: "var(--hw-font-mono)",
-                          fontSize: 10.5,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <span>
-                          {mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "🔊"
-                            : "🔇"}
-                        </span>
-                        <span>
-                          {mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "Odcisz ten film"
-                            : "Wycisz ten film"}
-                        </span>
-                      </button>
-                    )}
                   </div>,
                   document.body,
                 )}
@@ -2547,15 +2506,7 @@ export function MediaDeck({
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
-            padding:
-              activeTab === "media" &&
-              !channelsModeOpen &&
-              !stagedClip &&
-              !isVideoRecordingActive &&
-              videoRecorder.status !== "error" &&
-              batchItems.length === 0
-                ? "6px 7px"
-                : "8px 9px",
+            padding: "8px 9px",
           }}
         >
           <BatchUploadPanel
@@ -3068,8 +3019,19 @@ export function MediaDeck({
                 )}
               </form>
 
-              {/* Middle Scrollable Zone & Bottom Action Bar (rendered only when a clip is staged) */}
-              {stagedClip && (
+              {/* Middle Scrollable Zone & Bottom Action Bar */}
+              {!stagedClip ? (
+                <div className="hw-uplink-idle-bay" aria-hidden="true">
+                  <span className="hw-uplink-idle-title">
+                    {activeRoom ? "Gotowy do nadawania" : "Wybierz kanał"}
+                  </span>
+                  <span className="hw-uplink-idle-hint">
+                    {isAndroidMobile()
+                      ? "Wklej link, wybierz plik lub nagraj klip"
+                      : "Wklej link (Ctrl+V), upuść plik lub użyj REC / Folder"}
+                  </span>
+                </div>
+              ) : (
                 <>
                   <div
                     className="hw-lcd-scroll"

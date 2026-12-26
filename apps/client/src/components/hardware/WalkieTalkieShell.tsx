@@ -6,12 +6,26 @@ import { loadAntennaState, saveAntennaState } from "../../services/storage";
 import {
   ANTENNA_DEFAULT_MAST_HEIGHT,
   ANTENNA_MAX_MAST_HEIGHT,
+  ANTENNA_TOP_ZONE_HEIGHT,
   antennaMountPosition,
+  antennaTotalHeight,
   clampAntennaMastHeight,
   clampAntennaPosition,
   isNearAntennaMount,
   type AntennaState,
 } from "../../utils/antenna";
+
+const MIN_TOP_ZONE_HEIGHT = 58;
+
+function computeTopZoneHeight(state: AntennaState): number {
+  if (state.detached) {
+    return MIN_TOP_ZONE_HEIGHT;
+  }
+  return Math.max(
+    MIN_TOP_ZONE_HEIGHT,
+    Math.min(ANTENNA_TOP_ZONE_HEIGHT, antennaTotalHeight(state.mastHeight) + 8),
+  );
+}
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { nativeBridge } from "../../services/nativeBridge";
 import { isAndroidMobile } from "../../services/platform";
@@ -325,6 +339,32 @@ export function WalkieTalkieShell({
   const [antenna, setAntenna] = useState<AntennaState>(() => loadAntennaState());
   const antennaRef = useRef(antenna);
   antennaRef.current = antenna;
+  const [committedTopZoneHeight, setCommittedTopZoneHeight] = useState<number>(
+    () => (isAndroid ? MIN_TOP_ZONE_HEIGHT : computeTopZoneHeight(antenna)),
+  );
+  const prevTopZoneHeightRef = useRef<number>(ANTENNA_TOP_ZONE_HEIGHT);
+
+  const commitTopZoneHeight = (nextHeight: number) => {
+    if (isAndroid) {
+      return;
+    }
+    setCommittedTopZoneHeight(nextHeight);
+    const prev = prevTopZoneHeightRef.current;
+    if (prev === nextHeight) {
+      return;
+    }
+    const delta = nextHeight - prev;
+    prevTopZoneHeightRef.current = nextHeight;
+    void nativeBridge.setMainWindowTopZoneHeight(delta, nextHeight);
+  };
+
+  // Sync window height once on initial mount if saved antenna state differs from default.
+  useEffect(() => {
+    if (isAndroid) {
+      return;
+    }
+    commitTopZoneHeight(computeTopZoneHeight(antennaRef.current));
+  }, [isAndroid]);
   const antennaDragRef = useRef<{
     mode: "extend" | "move";
     pointerId: number;
@@ -399,6 +439,7 @@ export function WalkieTalkieShell({
       ? { ...current, detached: false, x: mount.x, y: mount.y }
       : { ...current, detached: true, x: mount.x, y: mount.y };
     updateAntenna(() => next);
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
     retroSounds.playDetentClick();
     onKnobOsd?.(
@@ -489,6 +530,7 @@ export function WalkieTalkieShell({
     if (next !== current) {
       updateAntenna(() => next);
     }
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
   };
 
@@ -509,6 +551,7 @@ export function WalkieTalkieShell({
         : ANTENNA_MAX_MAST_HEIGHT;
     const next = { ...current, mastHeight: nextHeight };
     updateAntenna(() => next);
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
     retroSounds.playDetentClick();
     onKnobOsd?.(
@@ -536,6 +579,7 @@ export function WalkieTalkieShell({
         mastHeight: clampAntennaMastHeight(current.mastHeight + delta),
       };
       updateAntenna(() => next);
+      commitTopZoneHeight(computeTopZoneHeight(next));
       saveAntennaState(next);
     }
   };
@@ -641,8 +685,11 @@ export function WalkieTalkieShell({
 
   return (
     <div className="hw-wt-shell" ref={shellRef}>
-      {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
-      <div className="hw-wt-top-zone">
+      {/* Top transparent zone: height commits only on pointer release / toggle / mount */}
+      <div
+        className="hw-wt-top-zone"
+        style={isAndroid ? undefined : { height: committedTopZoneHeight }}
+      >
         {isAntennaDetached ? (
           <div className="hw-wt-antenna-socket" aria-hidden="true" />
         ) : (

@@ -1,5 +1,6 @@
 package com.fra.mediasharecomms
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -8,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import org.json.JSONObject
 
@@ -70,6 +72,30 @@ class OverlayWindowManager(private val context: Context) {
 
     fun resizeMediaOverlay(width: Int, height: Int) = runOnMain {
         mediaPool.resize(width, height, hudScale)
+    }
+
+    fun setOverlayMiniMode(enabled: Boolean, widthDp: Int? = null, heightDp: Int? = null) = runOnMain {
+        mediaPool.setMiniMode(enabled, widthDp, heightDp, hudScale)
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) = runOnMain {
+        mediaPool.trimMemory(level)
+        val isCritical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        val auxSlots = listOf(chatSlot, toastSlot, subscribeSlot)
+        for (slot in auxSlots) {
+            val wv = slot.webView ?: continue
+            if (wv.visibility != View.VISIBLE) {
+                slot.destroy()
+            } else if (isCritical) {
+                runCatching { wv.clearCache(false) }
+            }
+        }
+        if (isCritical && subscribeSlot.webView != null) {
+            hideSubscribeOverlay()
+        }
     }
 
     private fun updateSlotHeight(slot: OverlaySlot, heightPx: Int, label: String) {

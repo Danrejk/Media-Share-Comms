@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import type { PlaybackPayload } from "@media-share/shared";
+import type { PlaybackPayload, VoteSkipState } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
 import { isAndroidOverlayWebview } from "../services/platform";
@@ -8,7 +8,7 @@ import {
   loadAudioSettings,
   loadAudioTone,
   loadAuthToken,
-  loadMutedClipIds,
+  loadPersonalMaxVideoDurationSec,
   loadServerUrl,
   loadVideoVolume,
 } from "../services/storage";
@@ -45,8 +45,8 @@ interface OverlayAudioState {
   volume: number;
   muted: boolean;
   videoVolume: number;
-  mutedClipIds: string[];
   tone: number;
+  personalMaxVideoDurationSec: number | null;
 }
 
 function clampUnit(value: number | undefined, fallback: number): number {
@@ -56,19 +56,42 @@ function clampUnit(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function getEffectiveMediaAudio(
+export function getEffectiveClipDurationMs(
+  clip: ActiveOverlayClip | null,
+  personalMaxVideoDurationSec: number | null,
+): number {
+  if (!clip) {
+    return 0;
+  }
+  const baseMs = clip.payload.durationMs;
+  const isLocalPreview = clip.payload.queueEntryId.startsWith("preview:");
+  if (
+    personalMaxVideoDurationSec === null ||
+    isLocalPreview ||
+    clip.isLive ||
+    clip.payload.mediaType !== "video"
+  ) {
+    return baseMs;
+  }
+  return Math.min(baseMs, personalMaxVideoDurationSec * 1000);
+}
+
+export function getEffectiveMediaAudio(
   audioState: OverlayAudioState,
   clip: ActiveOverlayClip | null,
   autoplayBlocked: boolean,
+  localMutedEntryId: string | null,
+  isMiniMode: boolean,
 ): { volume: number; muted: boolean } {
   const clipMuted = Boolean(
-    clip && audioState.mutedClipIds.includes(clip.payload.clipId),
+    clip && localMutedEntryId === clip.payload.queueEntryId,
   );
   return {
     volume: clampUnit(audioState.volume * audioState.videoVolume, 0),
     muted:
       Boolean(clip?.forceMuted) ||
       clipMuted ||
+      isMiniMode ||
       audioState.muted ||
       autoplayBlocked,
   };
@@ -144,9 +167,16 @@ export function OverlayWindow() {
   const [audio, setAudio] = useState<OverlayAudioState>(() => ({
     ...loadAudioSettings(),
     videoVolume: loadVideoVolume(),
-    mutedClipIds: loadMutedClipIds(),
     tone: loadAudioTone(),
+    personalMaxVideoDurationSec: loadPersonalMaxVideoDurationSec(),
   }));
+  const [localMutedEntryId, setLocalMutedEntryId] = useState<string | null>(null);
+  const [isMiniMode, setIsMiniMode] = useState<boolean>(false);
+  const [activeVoteSkip, setActiveVoteSkip] = useState<VoteSkipState | null>(null);
+  const [dismissedVoteSkipEntryId, setDismissedVoteSkipEntryId] = useState<
+    string | null
+  >(null);
+  const [localVotedEntryId, setLocalVotedEntryId] = useState<string | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioFocusYielded, setAudioFocusYielded] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
@@ -167,6 +197,11 @@ export function OverlayWindow() {
     null,
   );
   const audioRef = useRef<OverlayAudioState>(audio);
+  const localMutedEntryIdRef = useRef<string | null>(localMutedEntryId);
+  localMutedEntryIdRef.current = localMutedEntryId;
+  const isMiniModeRef = useRef<boolean>(isMiniMode);
+  isMiniModeRef.current = isMiniMode;
+  const lastExtraHeightRef = useRef<number>(0);
   const autoplayBlockedRef = useRef(false);
   const audioFocusYieldedRef = useRef(false);
   const clipRef = useRef<ActiveOverlayClip | null>(null);
@@ -340,6 +375,20 @@ export function OverlayWindow() {
     lastReportedAspectRef.current = null;
     autoplayBlockedRef.current = false;
     audioFocusYieldedRef.current = false;
+    if (isMiniModeRef.current) {
+      isMiniModeRef.current = false;
+      setIsMiniMode(false);
+      void nativeBridge.setOverlayMiniMode(false);
+    }
+    if (lastExtraHeightRef.current !== 0) {
+      lastExtraHeightRef.current = 0;
+      void nativeBridge.setOverlayExtraHeight(0);
+    }
+    localMutedEntryIdRef.current = null;
+    setLocalMutedEntryId(null);
+    setActiveVoteSkip(null);
+    setDismissedVoteSkipEntryId(null);
+    setLocalVotedEntryId(null);
     setActiveClip(null);
     setPhase("idle");
     setRemainingMs(0);
@@ -369,6 +418,8 @@ export function OverlayWindow() {
       audioRef.current,
       clipRef.current,
       false,
+      localMutedEntryIdRef.current,
+      isMiniModeRef.current,
     );
     applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
     void video.play().catch((err: unknown) => {
@@ -397,15 +448,19 @@ export function OverlayWindow() {
       clockOffsetMs,
       Date.now(),
     );
+    const effectiveDurationMs = getEffectiveClipDurationMs(
+      clip,
+      audioRef.current.personalMaxVideoDurationSec,
+    );
 
-    if (elapsedNowMs >= payload.durationMs) {
+    if (elapsedNowMs >= effectiveDurationMs) {
       stopAndReset(true);
       return;
     }
 
     const startRemaining = Math.max(
       0,
-      payload.durationMs - Math.max(0, elapsedNowMs),
+      effectiveDurationMs - Math.max(0, elapsedNowMs),
     );
     setRemainingMs(startRemaining);
 
@@ -440,6 +495,8 @@ export function OverlayWindow() {
           audioRef.current,
           clipRef.current,
           autoplayBlockedRef.current,
+          localMutedEntryIdRef.current,
+          isMiniModeRef.current,
         );
         applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
 
@@ -477,10 +534,17 @@ export function OverlayWindow() {
           clockOffsetMs,
           Date.now(),
         );
-        const rem = Math.max(0, payload.durationMs - Math.max(0, expectedMs));
+        const capDurationMs = getEffectiveClipDurationMs(
+          clipRef.current,
+          audioRef.current.personalMaxVideoDurationSec,
+        );
+        const rem = Math.max(0, capDurationMs - Math.max(0, expectedMs));
         setRemainingMs(rem);
 
-        if (expectedMs >= payload.durationMs + 250) {
+        const isPersonalCapped =
+          audioRef.current.personalMaxVideoDurationSec !== null &&
+          capDurationMs < payload.durationMs;
+        if (expectedMs >= capDurationMs + (isPersonalCapped ? 0 : 250)) {
           stopAndReset(true);
           return;
         }
@@ -570,11 +634,11 @@ export function OverlayWindow() {
               command.videoVolume,
               prevAudio.videoVolume,
             ),
-            mutedClipIds:
-              command.mutedClipIds !== undefined
-                ? command.mutedClipIds
-                : prevAudio.mutedClipIds,
             tone: clampUnit(command.tone, prevAudio.tone),
+            personalMaxVideoDurationSec:
+              command.personalMaxVideoDurationSec !== undefined
+                ? command.personalMaxVideoDurationSec
+                : prevAudio.personalMaxVideoDurationSec,
           };
           audioRef.current = nextAudio;
           setAudio(nextAudio);
@@ -583,6 +647,8 @@ export function OverlayWindow() {
             nextAudio,
             clipRef.current,
             autoplayBlockedRef.current,
+            localMutedEntryIdRef.current,
+            isMiniModeRef.current,
           );
           applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
           if (livePlayerRef.current) {
@@ -591,6 +657,11 @@ export function OverlayWindow() {
               effectiveAudio.muted,
             );
           }
+          break;
+        }
+
+        case "vote_skip_state": {
+          setActiveVoteSkip(command.voteSkip);
           break;
         }
 
@@ -610,6 +681,18 @@ export function OverlayWindow() {
           startedEntryIdRef.current = null;
           autoplayBlockedRef.current = false;
           audioFocusYieldedRef.current = false;
+          if (isMiniModeRef.current) {
+            isMiniModeRef.current = false;
+            setIsMiniMode(false);
+            void nativeBridge.setOverlayMiniMode(false);
+          }
+          localMutedEntryIdRef.current = null;
+          setLocalMutedEntryId(null);
+          setDismissedVoteSkipEntryId(null);
+          setLocalVotedEntryId(null);
+          setActiveVoteSkip((prev) =>
+            prev?.queueEntryId === command.payload.queueEntryId ? prev : null,
+          );
           setAutoplayBlocked(false);
           setAudioFocusYielded(false);
 
@@ -669,6 +752,8 @@ export function OverlayWindow() {
                 audioRef.current,
                 liveClip,
                 autoplayBlockedRef.current,
+                localMutedEntryIdRef.current,
+                isMiniModeRef.current,
               );
               const initialAudio = liveInfo.forceMuted
                 ? { volume: 0, muted: true }
@@ -697,7 +782,12 @@ export function OverlayWindow() {
           clipRef.current = nextClip;
           setActiveClip(nextClip);
           setPhase("prepared");
-          setRemainingMs(command.payload.durationMs);
+          setRemainingMs(
+            getEffectiveClipDurationMs(
+              nextClip,
+              audioRef.current.personalMaxVideoDurationSec,
+            ),
+          );
           setWaitingToStartMs(0);
           setPlaybackNotice(null);
           updateSyncLockState("syncing");
@@ -729,6 +819,23 @@ export function OverlayWindow() {
           const runId = activeRunIdRef.current;
           clearPlaybackTimers();
           autoplayBlockedRef.current = false;
+          if (
+            clipRef.current?.payload.queueEntryId !==
+            command.payload.queueEntryId
+          ) {
+            if (isMiniModeRef.current) {
+              isMiniModeRef.current = false;
+              setIsMiniMode(false);
+              void nativeBridge.setOverlayMiniMode(false);
+            }
+            localMutedEntryIdRef.current = null;
+            setLocalMutedEntryId(null);
+            setDismissedVoteSkipEntryId(null);
+            setLocalVotedEntryId(null);
+            setActiveVoteSkip((prev) =>
+              prev?.queueEntryId === command.payload.queueEntryId ? prev : null,
+            );
+          }
           setAutoplayBlocked(false);
 
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
@@ -747,7 +854,11 @@ export function OverlayWindow() {
             Date.now(),
           );
 
-          if (targetOffsetMs >= command.payload.durationMs) {
+          const effectiveStartDurationMs = getEffectiveClipDurationMs(
+            nextClip,
+            audioRef.current.personalMaxVideoDurationSec,
+          );
+          if (targetOffsetMs >= effectiveStartDurationMs) {
             stopAndReset(true);
             return;
           }
@@ -755,7 +866,7 @@ export function OverlayWindow() {
           if (targetOffsetMs < 0) {
             const waitMs = Math.abs(targetOffsetMs);
             setPhase("prepared");
-            setRemainingMs(command.payload.durationMs);
+            setRemainingMs(effectiveStartDurationMs);
             setWaitingToStartMs(waitMs);
             updateSyncLockState("syncing");
 
@@ -842,7 +953,6 @@ export function OverlayWindow() {
               volume: initState.volume,
               muted: initState.muted,
               videoVolume: initState.videoVolume ?? undefined,
-              mutedClipIds: initState.mutedClipIds ?? undefined,
               tone: initState.tone ?? undefined,
             },
             true,
@@ -948,6 +1058,8 @@ export function OverlayWindow() {
       audioRef.current,
       activeClip,
       autoplayBlocked,
+      localMutedEntryId,
+      isMiniMode,
     );
     const shouldFilter =
       Boolean(isHologramVideo) &&
@@ -981,6 +1093,8 @@ export function OverlayWindow() {
           audioRef.current,
           clipRef.current,
           autoplayBlockedRef.current,
+          localMutedEntryIdRef.current,
+          isMiniModeRef.current,
         );
         attached.setVolume(latest.volume, latest.muted);
         attached.setTone(audioRef.current.tone);
@@ -1003,8 +1117,9 @@ export function OverlayWindow() {
     autoplayBlocked,
     audio.muted,
     audio.videoVolume,
-    audio.mutedClipIds,
     audio.tone,
+    localMutedEntryId,
+    isMiniMode,
   ]);
 
   useEffect(() => {
@@ -1013,6 +1128,8 @@ export function OverlayWindow() {
         audioRef.current,
         clipRef.current,
         autoplayBlockedRef.current,
+        localMutedEntryIdRef.current,
+        isMiniModeRef.current,
       );
       radioFilterRef.current.setVolume(
         effectiveAudio.volume,
@@ -1024,8 +1141,9 @@ export function OverlayWindow() {
     audio.volume,
     audio.muted,
     audio.videoVolume,
-    audio.mutedClipIds,
     audio.tone,
+    localMutedEntryId,
+    isMiniMode,
     activeClip?.payload.clipId,
     activeClip?.forceMuted,
   ]);
@@ -1047,6 +1165,8 @@ export function OverlayWindow() {
       audioRef.current,
       activeClip,
       autoplayBlocked,
+      localMutedEntryId,
+      isMiniMode,
     );
     applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
     void video.play().catch((err: unknown) => {
@@ -1155,6 +1275,46 @@ export function OverlayWindow() {
     }
   };
 
+  const isLocalPreview = Boolean(
+    activeClip?.payload.queueEntryId.startsWith("preview:"),
+  );
+  const activeClipMuted = Boolean(
+    activeClip && localMutedEntryId === activeClip.payload.queueEntryId,
+  );
+  const matchingVoteSkip =
+    activeClip &&
+    !isLocalPreview &&
+    activeVoteSkip?.queueEntryId === activeClip.payload.queueEntryId
+      ? activeVoteSkip
+      : null;
+  const showVoteSkipPopup = Boolean(
+    matchingVoteSkip &&
+      !isMiniMode &&
+      activeClip &&
+      localVotedEntryId !== activeClip.payload.queueEntryId &&
+      dismissedVoteSkipEntryId !== activeClip.payload.queueEntryId,
+  );
+
+  // Expand overlay window downward by 40px (36px dock + 4px gap) when the Vote
+  // Skip dock is visible so the video area itself keeps its exact size.
+  useEffect(() => {
+    const targetExtraPx = showVoteSkipPopup ? 40 : 0;
+    if (lastExtraHeightRef.current === targetExtraPx) {
+      return;
+    }
+    lastExtraHeightRef.current = targetExtraPx;
+    void nativeBridge.setOverlayExtraHeight(targetExtraPx);
+  }, [showVoteSkipPopup]);
+
+  useEffect(() => {
+    return () => {
+      if (lastExtraHeightRef.current !== 0) {
+        lastExtraHeightRef.current = 0;
+        void nativeBridge.setOverlayExtraHeight(0);
+      }
+    };
+  }, []);
+
   if (!activeClip && nativeBridge.isTauriRuntime()) {
     return null;
   }
@@ -1166,21 +1326,49 @@ export function OverlayWindow() {
       : syncLockState === "locking"
         ? " is-locking"
         : "";
-
-  const isLocalPreview = Boolean(
-    activeClip?.payload.queueEntryId.startsWith("preview:"),
-  );
-  const activeClipMuted = Boolean(
-    activeClip && audio.mutedClipIds.includes(activeClip.payload.clipId),
-  );
   const opticVideoClass = isHologramVideo
     ? ` is-optic${activeClip?.isLive ? " is-optic-live" : ""}`
     : "";
 
+  const handleToggleMiniMode = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!activeClip) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select")
+    ) {
+      return;
+    }
+    const nextMini = !isMiniModeRef.current;
+    isMiniModeRef.current = nextMini;
+    setIsMiniMode(nextMini);
+    void nativeBridge.setOverlayMiniMode(nextMini);
+    const effectiveAudio = getEffectiveMediaAudio(
+      audioRef.current,
+      clipRef.current,
+      autoplayBlockedRef.current,
+      localMutedEntryIdRef.current,
+      nextMini,
+    );
+    applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
+    if (livePlayerRef.current) {
+      livePlayerRef.current.setAudio(
+        effectiveAudio.volume,
+        effectiveAudio.muted,
+      );
+    }
+  };
+
+  const handleOverlayVoteSkipClick = (entryId: string) => {
+    setLocalVotedEntryId(entryId);
+    void nativeBridge.notifyOverlayVoteSkip(entryId);
+  };
+
   return (
     <main
       key={playInstanceKey}
-      className="hud-media-frame"
+      className={`hud-media-frame${isMiniMode ? " is-mini" : ""}`}
       data-window="overlay"
     >
       <div
@@ -1244,19 +1432,20 @@ export function OverlayWindow() {
             />
 
             <div className="hud-media-dragbar-right" data-tauri-drag-region>
-              {activeClipMuted && (
+              {!isMiniMode && activeClipMuted && (
                 <span className="hud-muted-tag" data-tauri-drag-region>
                   [WYCISZONY]
                 </span>
               )}
-              {!activeClipMuted &&
+              {!isMiniMode &&
+                !activeClipMuted &&
                 !activeClip?.forceMuted &&
                 (audio.muted || autoplayBlocked) && (
                   <span className="hud-muted-tag" data-tauri-drag-region>
                     [WYCISZONO]
                   </span>
                 )}
-              {activeClip?.isLive && (
+              {activeClip?.isLive && !isMiniMode && (
                 <span
                   className="hud-sender-tag"
                   data-tauri-drag-region
@@ -1278,16 +1467,36 @@ export function OverlayWindow() {
                       : formatCountdownMs(remainingMs)
                   : "--:--"}
               </span>
-              {(isLocalPreview || isAndroidOverlay) && (
+              {activeClip && isLocalPreview && (
                 <button
                   type="button"
                   className="hud-preview-close-btn"
                   onClick={() => stopAndReset(true)}
-                  aria-label={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
-                  title={isLocalPreview ? "Zamknij podgląd" : "Ukryj nakładkę"}
+                  aria-label="Zamknij podgląd"
+                  title="Zamknij podgląd"
                 >
                   ×
                 </button>
+              )}
+              {activeClip && !isLocalPreview && (
+                <>
+                  {matchingVoteSkip && (
+                    <span className="hud-voteskip-count" data-tauri-drag-region>
+                      {matchingVoteSkip.votes}/{matchingVoteSkip.required}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="hud-preview-close-btn"
+                    onClick={() =>
+                      handleOverlayVoteSkipClick(activeClip.payload.queueEntryId)
+                    }
+                    aria-label="Głosuj pomiń (Vote Skip)"
+                    title="Głosuj pomiń (Vote Skip)"
+                  >
+                    ×
+                  </button>
+                </>
               )}
             </div>
           </header>
@@ -1295,6 +1504,7 @@ export function OverlayWindow() {
           <section
             className="hud-media-stage"
             aria-label="Odtwarzacz overlay"
+            onDoubleClick={handleToggleMiniMode}
             onContextMenu={(e) => {
               if (
                 activeClip &&
@@ -1302,7 +1512,25 @@ export function OverlayWindow() {
                 !activeClip.isLive
               ) {
                 e.preventDefault();
-                void nativeBridge.notifyClipMuteToggle(activeClip.payload.clipId);
+                const entryId = activeClip.payload.queueEntryId;
+                const nextMutedEntryId =
+                  localMutedEntryIdRef.current === entryId ? null : entryId;
+                localMutedEntryIdRef.current = nextMutedEntryId;
+                setLocalMutedEntryId(nextMutedEntryId);
+                const effectiveAudio = getEffectiveMediaAudio(
+                  audioRef.current,
+                  clipRef.current,
+                  autoplayBlockedRef.current,
+                  nextMutedEntryId,
+                  isMiniModeRef.current,
+                );
+                applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
+                if (livePlayerRef.current) {
+                  livePlayerRef.current.setAudio(
+                    effectiveAudio.volume,
+                    effectiveAudio.muted,
+                  );
+                }
               }
             }}
           >
@@ -1359,6 +1587,7 @@ export function OverlayWindow() {
                     (isAndroidOverlay && !activeClip.isLive) ||
                     Boolean(activeClip.forceMuted) ||
                     activeClipMuted ||
+                    isMiniMode ||
                     phase !== "playing" ||
                     audio.muted ||
                     autoplayBlocked ||
@@ -1518,6 +1747,38 @@ export function OverlayWindow() {
           </section>
         </div>
       </div>
+
+      {showVoteSkipPopup && matchingVoteSkip && activeClip && (
+        <div
+          className="hud-voteskip-popup"
+          role="dialog"
+          aria-label="Głosowanie za pominięciem klipu"
+        >
+          <span className="hud-voteskip-text">
+            POMIŃ? ({matchingVoteSkip.votes}/{matchingVoteSkip.required})
+          </span>
+          <div className="hud-voteskip-actions">
+            <button
+              type="button"
+              className="hud-voteskip-btn hud-voteskip-btn--yes"
+              onClick={() =>
+                handleOverlayVoteSkipClick(activeClip.payload.queueEntryId)
+              }
+            >
+              TAK
+            </button>
+            <button
+              type="button"
+              className="hud-voteskip-btn hud-voteskip-btn--no"
+              onClick={() =>
+                setDismissedVoteSkipEntryId(activeClip.payload.queueEntryId)
+              }
+            >
+              NIE
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

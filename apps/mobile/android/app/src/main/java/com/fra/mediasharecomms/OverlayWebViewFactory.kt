@@ -22,6 +22,7 @@ interface OverlayHostCallbacks {
     fun onHideOverlay(queueEntryId: String) {}
     fun onOverlayPresented(queueEntryId: String) {}
     fun onClipMuteToggle(mediaId: String) {}
+    fun onOverlayVoteSkip(queueEntryId: String) {}
     fun onResizeOverlay(width: Int, height: Int) {}
 }
 
@@ -163,6 +164,11 @@ object OverlayWebViewFactory {
         @JavascriptInterface
         fun notifyClipMuteToggle(mediaId: String) {
             callbacks.onClipMuteToggle(mediaId)
+        }
+
+        @JavascriptInterface
+        fun notifyOverlayVoteSkip(queueEntryId: String) {
+            callbacks.onOverlayVoteSkip(queueEntryId)
         }
 
         @JavascriptInterface

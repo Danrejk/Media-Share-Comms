@@ -2,6 +2,7 @@ import type {
   ActivePresenceStatus,
   ChatMessage,
   PlaybackPayload,
+  VoteSkipState,
 } from "@media-share/shared";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
@@ -115,7 +116,9 @@ export type OverlayCommandEvent =
       videoVolume?: number;
       mutedClipIds?: string[];
       tone?: number;
+      personalMaxVideoDurationSec?: number | null;
     }
+  | { type: "vote_skip_state"; voteSkip: VoteSkipState | null }
   | { type: "live_chunk"; streamId: string; seq: number; data: string }
   | { type: "live_stop"; streamId: string };
 
@@ -187,6 +190,11 @@ export interface NativeBridge {
   onOverlayPresented(handler: (queueEntryId: string) => void): Unsubscribe;
   notifyClipMuteToggle(mediaId: string): Promise<void>;
   onClipMuteToggle(handler: (mediaId: string) => void): Unsubscribe;
+  setMainWindowTopZoneHeight(deltaLogicalPx: number, targetTopZonePx: number): Promise<void>;
+  setOverlayMiniMode(enabled: boolean, width?: number, height?: number): Promise<void>;
+  setOverlayExtraHeight(extraLogicalPx: number): Promise<void>;
+  notifyOverlayVoteSkip(queueEntryId: string): Promise<void>;
+  onOverlayVoteSkip(cb: (queueEntryId: string) => void): () => void;
 
   // Dedicated transparent always-on-top subscribe effect window
   pushSubscribeOverlay(payload: SubscribeOverlayTrigger): Promise<void>;
@@ -281,6 +289,8 @@ const OVERLAY_PRESENTED_EVENT = "overlay:presented";
 const OVERLAY_PRESENTED_BROADCAST_CHANNEL = "media-share-comms:overlay-presented";
 const OVERLAY_CLIP_MUTE_EVENT = "overlay:clip_mute_toggle";
 const OVERLAY_CLIP_MUTE_BROADCAST_CHANNEL = "media-share-comms:overlay-clip-mute";
+const OVERLAY_VOTE_SKIP_EVENT = "overlay:vote_skip";
+const OVERLAY_VOTE_SKIP_BROADCAST_CHANNEL = "media-share-comms:overlay-vote-skip";
 const CHAT_OVERLAY_MESSAGE_EVENT = "chat_overlay:message";
 const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
@@ -1547,6 +1557,155 @@ export const nativeBridge: NativeBridge = {
       return;
     }
     await androidBridge.triggerHaptic(style);
+  },
+
+  async setMainWindowTopZoneHeight(deltaLogicalPx, targetTopZonePx) {
+    if (!Number.isFinite(deltaLogicalPx) || !Number.isFinite(targetTopZonePx)) {
+      return;
+    }
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("set_main_window_antenna_height", {
+          deltaLogicalPx,
+          targetTopZonePx,
+        });
+      } catch {
+        // Ignore non-fatal resize failures (e.g. Wayland without window positioning).
+      }
+    }
+  },
+
+  async setOverlayMiniMode(enabled, width, height) {
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("set_overlay_mini_mode", {
+          enabled: Boolean(enabled),
+          width:
+            typeof width === "number" && Number.isFinite(width) && width > 0
+              ? Math.round(width)
+              : null,
+          height:
+            typeof height === "number" && Number.isFinite(height) && height > 0
+              ? Math.round(height)
+              : null,
+        });
+      } catch {
+        // Ignore transient mini-mode errors if the overlay window is closing.
+      }
+      return;
+    }
+    if (isAndroidRuntime()) {
+      const bridge = androidBridge as typeof androidBridge & {
+        setOverlayMiniMode?: (
+          enabled: boolean,
+          width?: number,
+          height?: number,
+        ) => Promise<void>;
+      };
+      await bridge.setOverlayMiniMode?.(Boolean(enabled), width, height);
+    }
+  },
+
+  async setOverlayExtraHeight(extraLogicalPx) {
+    if (!Number.isFinite(extraLogicalPx)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(160, Math.round(extraLogicalPx)));
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("set_overlay_extra_height", {
+          extraLogicalPx: clamped,
+        });
+      } catch {
+        // Ignore transient errors if the overlay window is closing or unsupported.
+      }
+    }
+  },
+
+  async notifyOverlayVoteSkip(queueEntryId) {
+    if (typeof queueEntryId !== "string" || queueEntryId.length === 0) {
+      return;
+    }
+    if (isTauriEnvironment()) {
+      try {
+        await invoke<void>("notify_overlay_vote_skip", { queueEntryId });
+      } catch {
+        // Ignore if main webview is tearing down.
+      }
+      return;
+    }
+    if (isAndroidRuntime()) {
+      const bridge = androidBridge as typeof androidBridge & {
+        notifyOverlayVoteSkip?: (id: string) => Promise<void>;
+      };
+      await bridge.notifyOverlayVoteSkip?.(queueEntryId);
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(OVERLAY_VOTE_SKIP_BROADCAST_CHANNEL);
+      channel.postMessage({ queueEntryId });
+      channel.close();
+    }
+  },
+
+  onOverlayVoteSkip(cb) {
+    const extractId = (payload: unknown): string | null => {
+      if (typeof payload === "string" && payload.length > 0) {
+        return payload;
+      }
+      if (
+        payload &&
+        typeof payload === "object" &&
+        "queueEntryId" in payload &&
+        typeof (payload as { queueEntryId?: unknown }).queueEntryId === "string" &&
+        (payload as { queueEntryId: string }).queueEntryId.length > 0
+      ) {
+        return (payload as { queueEntryId: string }).queueEntryId;
+      }
+      return null;
+    };
+
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<unknown>(
+        OVERLAY_VOTE_SKIP_EVENT,
+        MAIN_WINDOW_LABEL,
+        (payload) => {
+          const id = extractId(payload);
+          if (id) {
+            cb(id);
+          }
+        },
+      );
+    }
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<unknown>("radio:action", (payload) => {
+        if (
+          payload &&
+          typeof payload === "object" &&
+          (payload as { type?: unknown }).type === "overlay_vote_skip"
+        ) {
+          const id = extractId(payload);
+          if (id) {
+            cb(id);
+          }
+        }
+      });
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(OVERLAY_VOTE_SKIP_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const id = extractId(event.data);
+      if (id) {
+        cb(id);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
   },
 };
 

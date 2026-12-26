@@ -36,6 +36,8 @@ export type AndroidRadioActionEvent =
   | { type: "toggle_dnd" }
   | { type: "power_off" }
   | { type: "focus_main" }
+  | { type: "network_available" }
+  | { type: "overlay_vote_skip"; queueEntryId: string }
   | { type: "overlay_dismissed"; queueEntryId?: string }
   | { type: "overlay_permission_changed"; granted: boolean }
   | { type: "screen_state_changed"; interactive: boolean };
@@ -67,6 +69,12 @@ export interface RadioBridgeNativePlugin {
   sendOverlayCommand(options: { command: unknown }): Promise<void>;
   notifyOverlayPresented(options: { queueEntryId: string }): Promise<void>;
   notifyClipMuteToggle(options: { mediaId: string }): Promise<void>;
+  notifyOverlayVoteSkip?(options: { queueEntryId: string }): Promise<void>;
+  setOverlayMiniMode?(options: {
+    enabled: boolean;
+    width?: number;
+    height?: number;
+  }): Promise<void>;
   pushChatOverlay(options: { payload: ChatMessage }): Promise<void>;
   hideChatOverlay(): Promise<void>;
   pushChatLiveVoice(options: { payload: unknown }): Promise<void>;
@@ -96,6 +104,7 @@ declare global {
       hideOverlay?: (queueEntryId: string) => void;
       notifyOverlayPresented?: (queueEntryId: string) => void;
       notifyClipMuteToggle?: (mediaId: string) => void;
+      notifyOverlayVoteSkip?: (queueEntryId: string) => void;
       resizeOverlay?: (width: number, height: number) => void;
     };
   }

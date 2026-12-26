@@ -1,5 +1,6 @@
 package com.fra.mediasharecomms
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -24,6 +25,8 @@ class MediaOverlayPool(
         var lastAspect: Pair<Int, Int>,
         val slotIndex: Int,
         var userMoved: Boolean = false,
+        var miniMode: Boolean = false,
+        var preMiniSize: Pair<Int, Int>? = null,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -144,15 +147,104 @@ class MediaOverlayPool(
         entry ?: return@runOnMain
         entry.lastAspect = width.coerceAtLeast(1) to height.coerceAtLeast(1)
         val (screenW, screenH) = screenSize()
+        if (entry.miniMode) {
+            val (fitW, fitH) = OverlayBounds.computeFittedSize(
+                entry.lastAspect.first,
+                entry.lastAspect.second,
+                screenW,
+                screenH,
+                hudScale,
+            )
+            entry.preMiniSize = fitW to (fitH + dp(32))
+            return@runOnMain
+        }
         applySize(entry, screenW, screenH, hudScale)
+    }
+
+    fun setMiniMode(enabled: Boolean, widthDp: Int? = null, heightDp: Int? = null, hudScale: Float, entryId: String? = null) = runOnMain {
+        val entry = if (!entryId.isNullOrBlank()) entries[entryId] else entries.values.lastOrNull()
+        entry ?: return@runOnMain
+        val view = entry.slot.webView ?: return@runOnMain
+        val params = entry.slot.layoutParams ?: return@runOnMain
+        val (screenW, screenH) = screenSize()
+
+        if (enabled) {
+            if (!entry.miniMode) {
+                entry.preMiniSize = params.width to params.height
+                entry.miniMode = true
+            }
+            val density = context.resources.displayMetrics.density
+            val (miniW, miniH) = computeMiniDimensionsPx(
+                widthDp = widthDp,
+                heightDp = heightDp,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                marginX = marginX(),
+                marginTop = marginTop(),
+                marginBottom = marginBottom(),
+            )
+            params.width = miniW
+            params.height = miniH
+        } else {
+            val restore = entry.preMiniSize
+            entry.miniMode = false
+            entry.preMiniSize = null
+            if (restore != null) {
+                params.width = restore.first
+                params.height = restore.second
+            } else {
+                applySize(entry, screenW, screenH, hudScale)
+                return@runOnMain
+            }
+        }
+
+        params.x = OverlayBounds.clampRange(params.x, params.width, screenW, marginX(), marginX())
+        params.y = OverlayBounds.clampRange(params.y, params.height, screenH, marginTop(), marginBottom())
+        // Intentionally do NOT persist mini-mode size or adjusted position in OverlayPrefs.
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (err: Exception) {
+            Log.e("MediaOverlayPool", "Failed to apply mini mode=$enabled on '${entry.entryId}'", err)
+        }
     }
 
     fun setHudScale(hudScale: Float) = runOnMain {
         val (screenW, screenH) = screenSize()
         val scaleJson = JSONObject().put("scale", hudScale.toDouble()).toString()
         for (entry in entries.values) {
-            applySize(entry, screenW, screenH, hudScale)
+            if (entry.miniMode) {
+                val (fitW, fitH) = OverlayBounds.computeFittedSize(
+                    entry.lastAspect.first,
+                    entry.lastAspect.second,
+                    screenW,
+                    screenH,
+                    hudScale,
+                )
+                entry.preMiniSize = fitW to (fitH + dp(32))
+            } else {
+                applySize(entry, screenW, screenH, hudScale)
+            }
             entry.slot.dispatchIfReady("ui:hud_scale", scaleJson)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) = runOnMain {
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            val wv = entry.slot.webView
+            if (wv == null || wv.visibility != View.VISIBLE) {
+                entry.slot.destroy()
+                iterator.remove()
+            } else if (
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            ) {
+                runCatching { wv.clearCache(false) }
+            }
         }
     }
 
@@ -218,6 +310,11 @@ class MediaOverlayPool(
             override fun onClipMuteToggle(mediaId: String) {
                 RadioBridgePlugin.emitRawEvent("overlay:clip_mute_toggle", JSONObject().put("mediaId", mediaId).toString())
             }
+            override fun onOverlayVoteSkip(queueEntryId: String) {
+                if (queueEntryId.isNotBlank()) {
+                    RadioBridgePlugin.emitOverlayVoteSkip(queueEntryId)
+                }
+            }
             override fun onResizeOverlay(width: Int, height: Int) = resize(width, height, hudScale, entryId)
         }
         val webView = slot.ensureAttached(params, callbacks)
@@ -279,6 +376,32 @@ class MediaOverlayPool(
     companion object {
         const val MAX_MEDIA_OVERLAYS = 3
         const val CASCADE_STEP_DP = 24
+        const val DEFAULT_MINI_WIDTH_DP = 200
+        const val DEFAULT_MINI_HEIGHT_DP = 126
+        const val MIN_MINI_WIDTH_DP = 100
+        const val MIN_MINI_HEIGHT_DP = 64
+
+        fun computeMiniDimensionsPx(
+            widthDp: Int?,
+            heightDp: Int?,
+            density: Float,
+            screenW: Int,
+            screenH: Int,
+            marginX: Int,
+            marginTop: Int,
+            marginBottom: Int,
+        ): Pair<Int, Int> {
+            val safeDensity = if (density > 0f && density.isFinite()) density else 1f
+            val targetWDp = if (widthDp != null && widthDp > 0) widthDp else DEFAULT_MINI_WIDTH_DP
+            val targetHDp = if (heightDp != null && heightDp > 0) heightDp else DEFAULT_MINI_HEIGHT_DP
+            val minW = (MIN_MINI_WIDTH_DP * safeDensity).toInt().coerceAtLeast(1)
+            val minH = (MIN_MINI_HEIGHT_DP * safeDensity).toInt().coerceAtLeast(1)
+            val maxW = (screenW - marginX * 2).coerceAtLeast(minW)
+            val maxH = (screenH - marginTop - marginBottom).coerceAtLeast(minH)
+            val w = (targetWDp * safeDensity).toInt().coerceIn(minW, maxW)
+            val h = (targetHDp * safeDensity).toInt().coerceIn(minH, maxH)
+            return w to h
+        }
 
         fun evictOverflowKeys(keys: List<String>, maxRemaining: Int): List<String> {
             val safeMax = maxRemaining.coerceAtLeast(0)

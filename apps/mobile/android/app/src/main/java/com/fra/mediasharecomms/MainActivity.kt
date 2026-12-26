@@ -1,6 +1,7 @@
 package com.fra.mediasharecomms
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebChromeClient
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 class MainActivity : BridgeActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -44,9 +46,30 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(RadioBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
+        activityRef = WeakReference(this)
         configureWebView()
         handleShareIntent(intent)
         handlePreviewIntent(intent)
+    }
+
+    override fun onDestroy() {
+        if (activityRef?.get() === this) {
+            activityRef = null
+        }
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        ) {
+            runOnUiThread {
+                runCatching { bridge?.webView?.clearCache(false) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -168,5 +191,21 @@ class MainActivity : BridgeActivity() {
         if (raw.isNullOrBlank()) return
         intent.removeExtra(RadioNotificationBuilder.EXTRA_PREVIEW_PAYLOAD)
         RadioBridgePlugin.emitPreviewIntent(raw)
+    }
+
+    companion object {
+        @Volatile
+        private var activityRef: WeakReference<MainActivity>? = null
+
+        fun ensureWebViewTimersActive() {
+            if (!RadioForegroundService.isRunning) return
+            val activity = activityRef?.get() ?: return
+            activity.runOnUiThread {
+                if (RadioForegroundService.isRunning && !activity.isFinishing && !activity.isDestroyed) {
+                    activity.bridge?.webView?.onResume()
+                    activity.bridge?.webView?.resumeTimers()
+                }
+            }
+        }
     }
 }

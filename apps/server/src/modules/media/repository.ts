@@ -9,7 +9,7 @@ import {
   and,
   desc,
   eq,
-  gt,
+  inArray,
   isNull,
   lt,
   max,
@@ -89,6 +89,11 @@ export interface MediaRepository {
     cursor?: Date;
     now: Date;
   }) => Promise<{ rows: RoomHistoryRecord[]; hasMore: boolean }>;
+  pruneExcessMediaForRoom?: (
+    roomId: string,
+    limit: number,
+    deletedAt: Date,
+  ) => Promise<Array<{ id: string; filePath: string }>>;
 }
 
 export function toMediaItemSummary(
@@ -359,7 +364,6 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
       const conditions = [
         eq(queueEntries.roomId, input.roomId),
         isNull(mediaItems.deletedAt),
-        gt(mediaItems.expiresAt, input.now),
       ];
 
       if (input.cursor) {
@@ -403,6 +407,62 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
           ),
         })),
       };
+    },
+
+    async pruneExcessMediaForRoom(
+      roomId: string,
+      limit: number,
+      deletedAt: Date,
+    ): Promise<Array<{ id: string; filePath: string }>> {
+      const [activeRows, protectedQueueRows] = await Promise.all([
+        db
+          .select({
+            id: mediaItems.id,
+            filePath: mediaItems.filePath,
+            createdAt: mediaItems.createdAt,
+          })
+          .from(mediaItems)
+          .where(
+            and(eq(mediaItems.roomId, roomId), isNull(mediaItems.deletedAt)),
+          )
+          .orderBy(desc(mediaItems.createdAt), desc(mediaItems.id)),
+        db
+          .select({ mediaItemId: queueEntries.mediaItemId })
+          .from(queueEntries)
+          .where(
+            and(
+              eq(queueEntries.roomId, roomId),
+              inArray(queueEntries.status, ["playing", "queued"]),
+            ),
+          ),
+      ]);
+
+      if (activeRows.length <= limit) {
+        return [];
+      }
+
+      const protectedIds = new Set(
+        protectedQueueRows.map((row) => row.mediaItemId),
+      );
+      const toDelete = activeRows
+        .slice(limit)
+        .filter((row) => !protectedIds.has(row.id));
+
+      if (toDelete.length === 0) {
+        return [];
+      }
+
+      await db
+        .update(mediaItems)
+        .set({ deletedAt })
+        .where(
+          inArray(
+            mediaItems.id,
+            toDelete.map((row) => row.id),
+          ),
+        );
+
+      return toDelete.map((row) => ({ id: row.id, filePath: row.filePath }));
     },
   };
 }

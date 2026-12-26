@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -238,6 +238,7 @@ async function runArchiveLiveFramesToWebm(
 
     const info = await stat(options.outputPath);
     if (info.size <= 0) {
+      await unlink(options.outputPath).catch(() => undefined);
       return null;
     }
     return {
@@ -245,7 +246,10 @@ async function runArchiveLiveFramesToWebm(
       frameCount: extracted.frames.length,
       hasAudio,
     };
+  } catch (err) {
+    await unlink(options.outputPath).catch(() => undefined);
+    throw err;
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

@@ -498,7 +498,7 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(body.title).toBe("Funny Retro Clip");
     expect(body.durationSec).toBe(185);
     expect(body.defaultStartSec).toBe(90);
-    expect(body.defaultEndSec).toBe(150);
+    expect(body.defaultEndSec).toBe(185);
     expect(body.previewStreamUrl).toBeNull();
 
     expect(runnerCalls).toHaveLength(1);

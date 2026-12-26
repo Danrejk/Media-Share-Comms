@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { archiveLiveFramesToWebm } from "./liveFrameArchiver.js";
 import {
   CHAT_RATE_LIMIT_MAX_MESSAGES,
   CHAT_RATE_LIMIT_WINDOW_MS,
   CHAT_ROOM_HISTORY_LIMIT,
+  MAX_FILE_SIZE_BYTES,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
@@ -14,6 +15,7 @@ import {
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
   ROOM_CALL_COOLDOWN_MS,
+  ROOM_MEDIA_RETENTION_LIMIT,
   ROOM_SUBSCRIBE_MAX_PER_WINDOW,
   ROOM_SUBSCRIBE_RATE_WINDOW_MS,
   clientWsMessageSchema,
@@ -56,6 +58,7 @@ import type {
   WsHubCoordinator,
 } from "./coordinator.js";
 import type { WsQueueEntryRecord, WsRepository } from "./repository.js";
+import { safeUnlinkStoredFile } from "../media/retention.js";
 import { PresenceFlapGuard } from "./presenceFlapGuard.js";
 import { isSemverOlder } from "./semver.js";
 
@@ -163,6 +166,9 @@ function downsampleLiveWaveform(samples: readonly number[], bins = 32): number[]
 }
 
 function clampDurationMs(rawDurationMs: number): number {
+  if (!Number.isFinite(rawDurationMs)) {
+    return MIN_DURATION_MS;
+  }
   const rounded = Math.round(rawDurationMs);
   return Math.min(MAX_DURATION_MS, Math.max(MIN_DURATION_MS, rounded));
 }
@@ -1460,9 +1466,9 @@ export class WsHub implements WsHubCoordinator {
       }
     }
 
-    const muteSound = wasOffline
-      ? this.presenceFlapGuard.shouldMuteSound(user.id)
-      : false;
+    const audioDecision = wasOffline
+      ? this.presenceFlapGuard.evaluate(user.id)
+      : { muteSound: false, muteTts: false };
 
     const joinedRoomIds = this.getUserJoinedRoomIds(user.id);
     this.broadcastPresenceUpdate(
@@ -1473,7 +1479,8 @@ export class WsHub implements WsHubCoordinator {
         roomId: joinedRoomIds[0] ?? null,
         roomIds: joinedRoomIds,
         notifyToast: wasOffline,
-        muteSound,
+        muteSound: audioDecision.muteSound,
+        muteTts: audioDecision.muteTts,
       },
       wasOffline ? user.id : undefined,
     );
@@ -2549,7 +2556,7 @@ export class WsHub implements WsHubCoordinator {
               // Ignore secondary room state refresh errors
             });
           }
-          const muteSound = this.presenceFlapGuard.shouldMuteSound(user.id);
+          const audioDecision = this.presenceFlapGuard.evaluate(user.id);
           this.broadcastPresenceUpdate(
             {
               userId: user.id,
@@ -2558,7 +2565,8 @@ export class WsHub implements WsHubCoordinator {
               roomId: null,
               roomIds: [],
               notifyToast: true,
-              muteSound,
+              muteSound: audioDecision.muteSound,
+              muteTts: audioDecision.muteTts,
             },
             user.id,
           );
@@ -2631,6 +2639,7 @@ export class WsHub implements WsHubCoordinator {
       roomIds?: string[];
       notifyToast: boolean;
       muteSound?: boolean;
+      muteTts?: boolean;
     },
     excludeUserId?: string,
   ): void {
@@ -2646,6 +2655,7 @@ export class WsHub implements WsHubCoordinator {
       ...(payload.roomIds !== undefined ? { roomIds: payload.roomIds } : {}),
       notifyToast: payload.notifyToast,
       ...(payload.muteSound ? { muteSound: true } : {}),
+      ...(payload.muteTts ? { muteTts: true } : {}),
       serverTimeMs: this.now(),
     };
     const encoded = JSON.stringify(message);
@@ -2732,6 +2742,13 @@ export class WsHub implements WsHubCoordinator {
     const room = await this.repo.findRoomById(message.roomId);
     if (conn.closed || !conn.roomIds.has(message.roomId)) {
       return;
+    }
+
+    // Re-check after await so concurrent live:start calls from the same user
+    // or with a colliding streamId never leave orphaned timers or corrupt state.
+    this.stopLiveStreamsForUser(user.id, "ended");
+    if (this.activeLiveStreams.has(message.streamId)) {
+      this.stopLiveStream(message.streamId, "ended");
     }
 
     const maxSec =
@@ -2936,17 +2953,18 @@ export class WsHub implements WsHubCoordinator {
     endedAtMs: number,
     durationMs: number,
   ): Promise<void> {
-    const clampedDurationMs = Math.max(1_000, Math.round(durationMs));
+    const clampedDurationMs = clampDurationMs(durationMs);
     const canPersist =
       Boolean(this.mediaStorageDir) &&
       typeof this.repo.saveLiveRecording === "function" &&
       active.recordedChunks.length > 0;
 
     if (canPersist && this.mediaStorageDir && this.repo.saveLiveRecording) {
+      let outputPath: string | null = null;
       try {
         const mediaId = randomUUID();
         const fileName = `live-${mediaId}.webm`;
-        const outputPath = join(this.mediaStorageDir, fileName);
+        outputPath = join(this.mediaStorageDir, fileName);
         await mkdir(this.mediaStorageDir, { recursive: true });
 
         let sizeBytes: number;
@@ -2961,13 +2979,46 @@ export class WsHub implements WsHubCoordinator {
             totalDurationMs: clampedDurationMs,
           });
           if (!archived) {
+            await unlink(outputPath).catch(() => undefined);
             return;
           }
           sizeBytes = archived.sizeBytes;
         } else {
           const fullBuffer = Buffer.concat(active.recordedChunks);
-          await writeFile(outputPath, fullBuffer);
           sizeBytes = fullBuffer.byteLength;
+          if (sizeBytes < 1 || sizeBytes > MAX_FILE_SIZE_BYTES) {
+            this.logger?.warn(
+              {
+                streamId: active.streamId,
+                roomId: active.roomId,
+                kind: active.kind,
+                sizeBytes,
+                maxBytes: MAX_FILE_SIZE_BYTES,
+              },
+              "Skipping live stream recording with invalid sizeBytes",
+            );
+            return;
+          }
+          await writeFile(outputPath, fullBuffer);
+        }
+
+        if (
+          !Number.isFinite(sizeBytes) ||
+          sizeBytes < 1 ||
+          sizeBytes > MAX_FILE_SIZE_BYTES
+        ) {
+          await unlink(outputPath).catch(() => undefined);
+          this.logger?.warn(
+            {
+              streamId: active.streamId,
+              roomId: active.roomId,
+              kind: active.kind,
+              sizeBytes,
+              maxBytes: MAX_FILE_SIZE_BYTES,
+            },
+            "Removed live stream archive with invalid sizeBytes",
+          );
+          return;
         }
 
         const baseMime = active.kind === "video" ? "video/webm" : "audio/webm";
@@ -2976,10 +3027,11 @@ export class WsHub implements WsHubCoordinator {
         const expiresAt = new Date(
           endedAtMs + this.mediaRetentionHours * 60 * 60 * 1000,
         );
-        const title =
+        const rawTitle =
           active.kind === "video"
-            ? (active.title?.trim() || "Transmisja na żywo").slice(0, 255)
+            ? (active.title?.trim() || "Transmisja na żywo")
             : "Głosówka na żywo";
+        const title = rawTitle.slice(0, 255).trim() || "Transmisja na żywo";
 
         await this.repo.saveLiveRecording({
           id: mediaId,
@@ -2995,6 +3047,28 @@ export class WsHub implements WsHubCoordinator {
           endedAt,
           expiresAt,
         });
+
+        if (this.repo.pruneExcessMediaForRoom) {
+          try {
+            const pruned = await this.repo.pruneExcessMediaForRoom(
+              active.roomId,
+              ROOM_MEDIA_RETENTION_LIMIT,
+              endedAt,
+            );
+            for (const item of pruned) {
+              await safeUnlinkStoredFile(
+                this.mediaStorageDir,
+                item.filePath,
+              ).catch(() => false);
+              this.events.emit("media:deleted", { mediaItemId: item.id });
+            }
+          } catch (pruneErr) {
+            this.logger?.warn(
+              { err: pruneErr, roomId: active.roomId },
+              "Failed to prune excess room media after live recording",
+            );
+          }
+        }
 
         if (active.kind === "audio" && !this.shuttingDown) {
           const audioAttachment: ChatAudioAttachment = {
@@ -3023,6 +3097,9 @@ export class WsHub implements WsHubCoordinator {
         }
         return;
       } catch (err) {
+        if (outputPath) {
+          await unlink(outputPath).catch(() => undefined);
+        }
         this.logger?.warn(
           { err, streamId: active.streamId, kind: active.kind },
           "Failed to persist live stream recording",

@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION_SEC } from "@media-share/shared";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import {
   defaultAntennaState,
@@ -34,7 +35,11 @@ const STORAGE_KEYS = {
   androidRadioActive: "msc:androidRadioActive",
   androidHudScale: "msc:androidHudScale",
   androidShareAutoSend: "msc:android-share-auto-send",
+  personalMaxVideoDurationSec: "msc:personalMaxVideoDurationSec",
 } as const;
+
+export const MIN_PERSONAL_VIDEO_DURATION_SEC = 5;
+export const MAX_PERSONAL_VIDEO_DURATION_SEC = MAX_VIDEO_DURATION_SEC;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
 export const DEFAULT_MOBILE_SERVER_URL = "https://media-share-comms.404fra.pl";
@@ -651,4 +656,37 @@ export function loadAndroidShareAutoSend(): boolean {
 
 export function saveAndroidShareAutoSend(enabled: boolean): void {
   safeSetItem(STORAGE_KEYS.androidShareAutoSend, enabled ? "1" : "0");
+}
+
+export function clampPersonalMaxVideoDurationSec(sec: number): number {
+  if (!Number.isFinite(sec)) {
+    return MAX_PERSONAL_VIDEO_DURATION_SEC;
+  }
+  return Math.max(
+    MIN_PERSONAL_VIDEO_DURATION_SEC,
+    Math.min(MAX_PERSONAL_VIDEO_DURATION_SEC, Math.round(sec)),
+  );
+}
+
+export function loadPersonalMaxVideoDurationSec(): number | null {
+  const raw = safeGetItem(STORAGE_KEYS.personalMaxVideoDurationSec);
+  if (raw === null || raw.trim() === "" || raw === "null") {
+    return null;
+  }
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return clampPersonalMaxVideoDurationSec(parsed);
+}
+
+export function savePersonalMaxVideoDurationSec(sec: number | null): void {
+  if (sec === null) {
+    safeRemoveItem(STORAGE_KEYS.personalMaxVideoDurationSec);
+    return;
+  }
+  safeSetItem(
+    STORAGE_KEYS.personalMaxVideoDurationSec,
+    String(clampPersonalMaxVideoDurationSec(sec)),
+  );
 }

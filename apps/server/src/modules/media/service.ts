@@ -7,11 +7,12 @@ import {
   MAX_FILE_SIZE_MB,
   MAX_VOICE_FILE_SIZE_BYTES,
   MAX_VOICE_FILE_SIZE_MB,
+  ROOM_MEDIA_RETENTION_LIMIT,
   chatAudioAttachmentSchema,
   enqueueJobResponseSchema,
   enqueueMediaResponseSchema,
   linkPreviewResponseSchema,
-  roomHistoryResponseSchema,
+  queueEntrySchema,
   uploadMediaFieldsSchema,
   uploadMediaResponseSchema,
   wsServerMediaStatusSchema,
@@ -20,6 +21,7 @@ import {
   type EnqueueMediaResponse,
   type LinkPreviewResponse,
   type MediaSender,
+  type QueueEntry,
   type RoomHistoryResponse,
   type UploadMediaResponse,
   type WsServerMediaStatus,
@@ -54,6 +56,7 @@ import {
   type MediaRepository,
   type RoomAccessRecord,
 } from "./repository.js";
+import { safeUnlinkStoredFile } from "./retention.js";
 import {
   ProcessExecutionError,
   buildVReddItFallbackUrls,
@@ -226,6 +229,30 @@ export class MediaPipelineService {
     }
 
     return room;
+  }
+
+  private async pruneRoomMediaLimit(roomId: string, now: Date): Promise<void> {
+    if (!this.repository.pruneExcessMediaForRoom) {
+      return;
+    }
+    try {
+      const pruned = await this.repository.pruneExcessMediaForRoom(
+        roomId,
+        ROOM_MEDIA_RETENTION_LIMIT,
+        now,
+      );
+      for (const item of pruned) {
+        await safeUnlinkStoredFile(this.storageDir, item.filePath).catch(
+          () => false,
+        );
+        this.events.emit("media:deleted", { mediaItemId: item.id });
+      }
+    } catch (err) {
+      this.logger?.warn(
+        { err, roomId },
+        "Failed to prune excess room media after persistence",
+      );
+    }
   }
 
   async previewLink(rawUrl: string): Promise<LinkPreviewResponse> {
@@ -572,6 +599,8 @@ export class MediaPipelineService {
         queueEntryId: queueEntry.id,
       });
 
+      await this.pruneRoomMediaLimit(input.roomId, now);
+
       return uploadMediaResponseSchema.parse({
         mediaItem: toMediaItemSummary(mediaItem, input.user),
         queueEntry: toQueueEntryDto(queueEntry, mediaItem, input.user),
@@ -725,6 +754,8 @@ export class MediaPipelineService {
           : {}),
       });
 
+      await this.pruneRoomMediaLimit(input.roomId, now);
+
       return {
         roomId: input.roomId,
         audio,
@@ -753,8 +784,7 @@ export class MediaPipelineService {
     if (
       !record ||
       record.media.roomId !== input.roomId ||
-      record.media.deletedAt !== null ||
-      record.media.expiresAt.getTime() <= this.now().getTime()
+      record.media.deletedAt !== null
     ) {
       throw new MediaHttpError(
         404,
@@ -1032,6 +1062,8 @@ export class MediaPipelineService {
         roomId: params.roomId,
         queueEntryId: queueEntry.id,
       });
+
+      await this.pruneRoomMediaLimit(params.roomId, now);
     } catch (err) {
       if (err instanceof ProcessExecutionError) {
         this.logger?.warn(
@@ -1088,18 +1120,33 @@ export class MediaPipelineService {
       now: this.now(),
     });
 
-    const items = rows.map((row) =>
-      toQueueEntryDto(row.queueEntry, row.media, row.sender),
-    );
+    const items: QueueEntry[] = [];
+    for (const row of rows) {
+      const dto = toQueueEntryDto(row.queueEntry, row.media, row.sender);
+      const parsed = queueEntrySchema.safeParse(dto);
+      if (!parsed.success) {
+        this.logger?.warn(
+          {
+            roomId: input.roomId,
+            queueEntryId: row.queueEntry.id,
+            mediaItemId: row.media.id,
+            issues: parsed.error.issues,
+          },
+          "Skipping malformed room history entry",
+        );
+        continue;
+      }
+      items.push(parsed.data);
+    }
     const lastRow = rows[rows.length - 1];
     const nextCursor =
       hasMore && lastRow ? lastRow.queueEntry.createdAt.toISOString() : null;
 
-    return roomHistoryResponseSchema.parse({
+    return {
       roomId: input.roomId,
       items,
       nextCursor,
-    });
+    };
   }
 
   async resolveMediaForStreaming(input: {
@@ -1107,11 +1154,7 @@ export class MediaPipelineService {
     userId: string;
   }): Promise<StreamableMediaAsset> {
     const record = await this.repository.getMediaItemWithSender(input.mediaId);
-    if (
-      !record ||
-      record.media.deletedAt !== null ||
-      record.media.expiresAt.getTime() <= this.now().getTime()
-    ) {
+    if (!record || record.media.deletedAt !== null) {
       throw new MediaHttpError(
         404,
         "MEDIA_NOT_FOUND",

@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebView
+import android.webkit.WebViewClient
 
 class OverlaySlot(
     private val context: Context,
@@ -50,6 +52,10 @@ class OverlaySlot(
 
             override fun onClipMuteToggle(mediaId: String) {
                 hostCallbacks?.onClipMuteToggle(mediaId)
+            }
+
+            override fun onOverlayVoteSkip(queueEntryId: String) {
+                hostCallbacks?.onOverlayVoteSkip(queueEntryId)
             }
 
             override fun onResizeOverlay(width: Int, height: Int) {
@@ -104,18 +110,25 @@ class OverlaySlot(
         fallbackReadyRunnable?.let { mainHandler.removeCallbacks(it) }
         fallbackReadyRunnable = null
         val view = webView ?: return
+        webView = null
+        layoutParams = null
+        ready = false
+        pending.clear()
+        runCatching { view.stopLoading() }
+        runCatching { view.onPause() }
+        runCatching { view.clearHistory() }
+        runCatching { view.loadUrl("about:blank") }
+        runCatching { view.removeJavascriptInterface("__MSC_OVERLAY_HOST__") }
+        runCatching { view.webChromeClient = null }
+        runCatching { view.webViewClient = WebViewClient() }
+        runCatching { view.setOnTouchListener(null) }
         try {
             windowManager.removeView(view)
         } catch (err: Exception) {
             Log.e("OverlaySlot", "Failed to remove overlay window '$windowParam'", err)
         }
-        runCatching {
-            view.stopLoading()
-            view.destroy()
-        }
-        webView = null
-        layoutParams = null
-        ready = false
-        pending.clear()
+        runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+        runCatching { view.removeAllViews() }
+        runCatching { view.destroy() }
     }
 }

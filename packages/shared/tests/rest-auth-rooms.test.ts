@@ -106,7 +106,7 @@ describe("Rooms & Moderation REST schemas", () => {
       name: "Piątkowy chill",
       password: "tajne",
     });
-    expect(created.maxClipSec).toBe(60);
+    expect(created.maxClipSec).toBe(300);
     expect(created.fifoQueue).toBe(false);
 
     const createdFifo = createRoomRequestSchema.parse({
@@ -115,6 +115,12 @@ describe("Rooms & Moderation REST schemas", () => {
       fifoQueue: true,
     });
     expect(createdFifo.fifoQueue).toBe(true);
+
+    const createdLong = createRoomRequestSchema.parse({
+      name: "Długie filmy",
+      maxClipSec: 300,
+    });
+    expect(createdLong.maxClipSec).toBe(300);
 
     expect(
       updateRoomSettingsRequestSchema.safeParse({ fifoQueue: true }).success,
@@ -148,11 +154,11 @@ describe("Rooms & Moderation REST schemas", () => {
   });
 
   it("rejects invalid room limits and empty settings updates", () => {
-    // Clip limit > 60s
+    // Clip limit > 300s
     expect(
       createRoomRequestSchema.safeParse({
         name: "Za długie",
-        maxClipSec: 61,
+        maxClipSec: 301,
       }).success,
     ).toBe(false);
 

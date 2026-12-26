@@ -171,4 +171,69 @@ describe("androidOverlayAudioMixer", () => {
     expect(created[2].removedSrc).toBe(true);
     expect(created[3].removedSrc).toBe(true);
   });
+
+  it("suspends AudioContext when no clips are active and resumes on play", () => {
+    const fakeCtx = {
+      state: "suspended" as "suspended" | "running" | "closed",
+      suspend: vi.fn(async () => {
+        fakeCtx.state = "suspended";
+      }),
+      resume: vi.fn(async () => {
+        fakeCtx.state = "running";
+      }),
+    };
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] }),
+      createAudioElement: () => createFakeAudio(),
+      getAudioContext: () => fakeCtx,
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e1", clipId: "c1" }), 0);
+    expect(fakeCtx.resume).toHaveBeenCalledTimes(1);
+    expect(fakeCtx.state).toBe("running");
+
+    mixer.stop("e1");
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(fakeCtx.suspend).toHaveBeenCalledTimes(1);
+    expect(fakeCtx.state).toBe("suspended");
+  });
+
+  it("ignores persisted mutedClipIds in localStorage by default (Issue #5)", () => {
+    const data = new Map<string, string>([
+      ["msc:mutedClipIds", JSON.stringify(["c-stale"])],
+    ]);
+    vi.stubGlobal("window", {
+      location: { search: "" },
+      localStorage: {
+        get length() { return data.size; },
+        clear: () => data.clear(),
+        getItem: (k: string) => data.get(k) ?? null,
+        key: (i: number) => [...data.keys()][i] ?? null,
+        removeItem: (k: string) => data.delete(k),
+        setItem: (k: string, v: string) => data.set(k, v),
+      },
+    });
+    vi.stubGlobal("localStorage", (window as unknown as { localStorage: Storage }).localStorage);
+
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 1_000,
+      resolveUrl: (u) => u,
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e-stale", clipId: "c-stale" }), 0);
+    expect(created).toHaveLength(1);
+    expect(created[0].muted).toBe(false);
+    mixer.stop();
+    vi.unstubAllGlobals();
+  });
 });

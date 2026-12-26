@@ -86,7 +86,7 @@ export async function registerMediaModuleWithDeps(
  * Routes:
  * - POST /api/media/preview-link    (SSRF-safe yt-dlp metadata/preview lookup)
  * - POST /api/media/upload          (multipart <= 50 MB, magic-bytes check, ffmpeg transcode/sanitize)
- * - POST /api/media/enqueue         (link section download <= 60s or replay existing upload)
+ * - POST /api/media/enqueue         (link section download <= 300s or replay existing upload)
  * - GET  /api/rooms/:roomId/history (recent room clips & queue history with cursor pagination)
  * - GET  /api/media/:mediaId        (Range-capable authenticated media streaming)
  *

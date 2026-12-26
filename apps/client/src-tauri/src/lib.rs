@@ -190,6 +190,9 @@ pub fn run() {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     overlay::handle_overlay_window_moved_or_resized(window);
                 }
+                WindowEvent::Destroyed => {
+                    overlay::handle_overlay_window_destroyed(window);
+                }
                 _ => {}
             },
             label if chat_overlay::is_chat_overlay_window_label(label) => {
@@ -214,15 +217,19 @@ pub fn run() {
             commands::quit_app,
             commands::get_ui_scale,
             commands::set_ui_scale,
+            commands::set_main_window_antenna_height,
             commands::show_overlay,
             commands::hide_overlay,
             commands::get_overlay_position,
             commands::save_overlay_position,
             commands::resize_overlay_for_aspect,
+            commands::set_overlay_mini_mode,
+            commands::set_overlay_extra_height,
             commands::move_overlay_window_by,
             commands::is_layer_shell_active,
             commands::send_overlay_command,
             commands::get_overlay_window_state,
+            commands::notify_overlay_vote_skip,
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
             commands::set_chat_overlay_hit_rects,

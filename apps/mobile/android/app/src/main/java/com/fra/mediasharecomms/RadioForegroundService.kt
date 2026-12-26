@@ -7,22 +7,45 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import org.json.JSONObject
 
 class RadioForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var screenReceiver: BroadcastReceiver? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastNetworkHandle: Long? = null
+    @Volatile private var lastTransportMask: Int = 0
+    @Volatile private var lastValidated: Boolean = false
+
+    private val heartbeatHandler = Handler(Looper.getMainLooper())
+    private val heartbeatRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            MainActivity.ensureWebViewTimersActive()
+            heartbeatHandler.postDelayed(this, WEBVIEW_HEARTBEAT_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         instance = this
         overlays = OverlayWindowManager(applicationContext)
-        acquireLocks()
+        updateLocksForState(currentState)
         registerScreenReceiver()
+        registerNetworkCallback()
+        startHeartbeat()
         emitScreenState()
     }
 
@@ -41,6 +64,7 @@ class RadioForegroundService : Service() {
             mode = RadioMode.fromWire(intent?.getStringExtra(EXTRA_MODE) ?: currentState.mode.wireName),
         )
         currentState = state
+        updateLocksForState(state)
 
         val notification = RadioNotificationBuilder.buildForegroundNotification(this, state)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -67,12 +91,93 @@ class RadioForegroundService : Service() {
     override fun onDestroy() {
         isRunning = false
         currentState = RadioServiceState(active = false, mode = RadioMode.OFF)
+        stopHeartbeat()
+        unregisterNetworkCallback()
         unregisterScreenReceiver()
         overlays?.destroyAll()
         overlays = null
         releaseLocks()
         instance = null
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Release idle overlay resources under memory pressure without stopping the
+        // foreground service or dropping the active WebSocket connection.
+        overlays?.trimMemory(level)
+    }
+
+    private fun startHeartbeat() {
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+        heartbeatHandler.postDelayed(heartbeatRunnable, WEBVIEW_HEARTBEAT_INTERVAL_MS)
+    }
+
+    private fun stopHeartbeat() {
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        connectivityManager = cm
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                lastNetworkHandle = network.networkHandle
+                emitNetworkAvailable()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val handle = network.networkHandle
+                val mask = computeTransportMask(networkCapabilities)
+                val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val shouldEmit = shouldEmitNetworkAvailable(
+                    previousHandle = lastNetworkHandle,
+                    previousTransportMask = lastTransportMask,
+                    previousValidated = lastValidated,
+                    currentHandle = handle,
+                    currentTransportMask = mask,
+                    currentValidated = validated,
+                )
+                lastNetworkHandle = handle
+                lastTransportMask = mask
+                lastValidated = validated
+                if (shouldEmit) {
+                    emitNetworkAvailable()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (network.networkHandle == lastNetworkHandle) {
+                    lastNetworkHandle = null
+                    lastTransportMask = 0
+                    lastValidated = false
+                }
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }.onFailure {
+            networkCallback = null
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager
+        val callback = networkCallback
+        networkCallback = null
+        connectivityManager = null
+        lastNetworkHandle = null
+        lastTransportMask = 0
+        lastValidated = false
+        if (cm != null && callback != null) {
+            runCatching { cm.unregisterNetworkCallback(callback) }
+        }
+    }
+
+    private fun emitNetworkAvailable() {
+        RadioBridgePlugin.emitRawEvent("radio:action", EVENT_NETWORK_AVAILABLE_JSON)
     }
 
     private fun registerScreenReceiver() {
@@ -113,18 +218,37 @@ class RadioForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun updateLocksForState(state: RadioServiceState) {
+        if (state.active && state.mode != RadioMode.OFF) {
+            acquireLocks()
+        } else {
+            releaseLocks()
+        }
+    }
+
     private fun acquireLocks() {
-        runCatching {
-            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        if (wifiLock?.isHeld != true) {
+            runCatching {
+                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager.createWifiLock(mode, "msc:radio-wifi-lock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
-            wifiLock = wifiManager.createWifiLock(mode, "msc:radio-wifi-lock").apply {
-                setReferenceCounted(false)
-                acquire()
+        }
+        if (wakeLock?.isHeld != true) {
+            runCatching {
+                val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
         }
         // Intentionally avoid holding a permanent USAGE_VOICE_COMMUNICATION AudioFocus lock
@@ -136,6 +260,10 @@ class RadioForegroundService : Service() {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }
         wifiLock = null
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
     }
 
     companion object {
@@ -145,6 +273,33 @@ class RadioForegroundService : Service() {
         const val EXTRA_PRESENCE = "presence"
         const val EXTRA_OVERLAY_ENABLED = "overlayEnabled"
         const val EXTRA_MODE = "mode"
+        const val WAKE_LOCK_TAG = "msc:radio-cpu-lock"
+        const val WEBVIEW_HEARTBEAT_INTERVAL_MS = 20_000L
+        const val EVENT_NETWORK_AVAILABLE_JSON = """{"type":"network_available"}"""
+
+        internal fun computeTransportMask(caps: NetworkCapabilities): Int {
+            var mask = 0
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) mask = mask or 1
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mask = mask or 2
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 4
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 8
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) mask = mask or 16
+            return mask
+        }
+
+        internal fun shouldEmitNetworkAvailable(
+            previousHandle: Long?,
+            previousTransportMask: Int,
+            previousValidated: Boolean,
+            currentHandle: Long,
+            currentTransportMask: Int,
+            currentValidated: Boolean,
+        ): Boolean {
+            if (previousHandle != currentHandle) return true
+            if (previousTransportMask != currentTransportMask) return true
+            if (currentValidated && !previousValidated) return true
+            return false
+        }
 
         @Volatile
         var isRunning: Boolean = false
@@ -171,6 +326,7 @@ class RadioForegroundService : Service() {
                 putExtra(EXTRA_MODE, state.mode.wireName)
             }
             if (isRunning) {
+                instance?.updateLocksForState(state)
                 val notification = RadioNotificationBuilder.buildForegroundNotification(context, state)
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(RadioNotificationBuilder.FOREGROUND_NOTIFICATION_ID, notification)

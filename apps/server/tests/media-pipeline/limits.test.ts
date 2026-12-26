@@ -19,12 +19,12 @@ import { ProcessExecutionError } from "../../src/modules/media/runner.js";
 
 describe("Media Limits & Clamping (limits.ts)", () => {
   describe("clampVideoTrimRange", () => {
-    it("clamps requested video duration to MAX_VIDEO_DURATION_SEC (60s)", () => {
+    it("clamps requested video duration to MAX_VIDEO_DURATION_SEC (300s)", () => {
       const result = clampVideoTrimRange({
         startSec: 10,
-        endSec: 120,
-        sourceDurationSec: 300,
-        roomMaxClipSec: 60,
+        endSec: 450,
+        sourceDurationSec: 600,
+        roomMaxClipSec: MAX_VIDEO_DURATION_SEC,
       });
 
       expect(result.startSec).toBe(10);
@@ -158,10 +158,10 @@ describe("Media Limits & Clamping (limits.ts)", () => {
   });
 
   describe("computePreviewDefaultRange", () => {
-    it("respects ?t= start timestamp and clamps end to duration or start+60", () => {
-      expect(computePreviewDefaultRange(300, 90)).toEqual({
+    it("respects ?t= start timestamp and clamps end to duration or start+MAX_VIDEO_DURATION_SEC", () => {
+      expect(computePreviewDefaultRange(500, 90)).toEqual({
         defaultStartSec: 90,
-        defaultEndSec: 150,
+        defaultEndSec: 90 + MAX_VIDEO_DURATION_SEC,
       });
 
       expect(computePreviewDefaultRange(110, 90)).toEqual({
@@ -181,7 +181,7 @@ describe("Media Limits & Clamping (limits.ts)", () => {
 
       expect(computePreviewDefaultRange(null, 15)).toEqual({
         defaultStartSec: 15,
-        defaultEndSec: 75,
+        defaultEndSec: 15 + MAX_VIDEO_DURATION_SEC,
       });
     });
   });

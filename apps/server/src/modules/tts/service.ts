@@ -6,40 +6,33 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 export const TTS_VOICE = "en-US-JennyNeural";
 export const TTS_SYNTHESIS_TIMEOUT_MS = 8_000;
+export const TTS_MAX_RETRIES = 1;
+export const TTS_RETRY_DELAY_MS = 250;
 const MAX_MEMORY_CACHE_ENTRIES = 128;
+
+export interface TtsLoggerLike {
+  warn(obj: unknown, msg?: string): void;
+}
 
 export type TtsSynthesizer = (text: string, voice: string) => Promise<Buffer>;
 
-export function formatSpokenUsername(username: string): string {
-  const normalized = username
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return normalized.length > 0 ? normalized : username;
+export interface EdgeTtsSynthesisOptions {
+  maxRetries?: number;
+  retryDelayMs?: number;
+  logger?: TtsLoggerLike;
 }
 
-export function buildAnnouncementText(
-  kind: TtsAnnouncementKind,
-  username?: string,
-): string {
-  switch (kind) {
-    case "system_online":
-      return "System online";
-    case "system_offline":
-      return "Shutting down";
-    case "online":
-      return `${formatSpokenUsername(username ?? "")} online`;
-    case "offline":
-      return `${formatSpokenUsername(username ?? "")} offline`;
-    case "ptt":
-      return `${formatSpokenUsername(username ?? "")} has requested your attention. Agent - remain concentrated`;
-  }
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
-export async function synthesizeWithEdgeTts(
+async function synthesizeOnceWithEdgeTts(
   text: string,
-  voice: string = TTS_VOICE,
-  timeoutMs: number = TTS_SYNTHESIS_TIMEOUT_MS,
+  voice: string,
+  timeoutMs: number,
 ): Promise<Buffer> {
   const tts = new MsEdgeTTS();
   let timer: NodeJS.Timeout | null = null;
@@ -79,11 +72,73 @@ export async function synthesizeWithEdgeTts(
   }
 }
 
+export function formatSpokenUsername(username: string): string {
+  const normalized = username
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized.length > 0 ? normalized : username;
+}
+
+export function buildAnnouncementText(
+  kind: TtsAnnouncementKind,
+  username?: string,
+): string {
+  switch (kind) {
+    case "system_online":
+      return "System online";
+    case "system_offline":
+      return "Shutting down";
+    case "online":
+      return `${formatSpokenUsername(username ?? "")} online`;
+    case "offline":
+      return `${formatSpokenUsername(username ?? "")} offline`;
+    case "ptt":
+      return `${formatSpokenUsername(username ?? "")} has requested your attention. Agent - remain concentrated`;
+  }
+}
+
+export async function synthesizeWithEdgeTts(
+  text: string,
+  voice: string = TTS_VOICE,
+  timeoutMs: number = TTS_SYNTHESIS_TIMEOUT_MS,
+  options?: EdgeTtsSynthesisOptions,
+): Promise<Buffer> {
+  const maxRetries = Math.max(0, options?.maxRetries ?? TTS_MAX_RETRIES);
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? TTS_RETRY_DELAY_MS);
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await synthesizeOnceWithEdgeTts(text, voice, timeoutMs);
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries) {
+        options?.logger?.warn(
+          { err, voice, attempt: attempt + 1, maxAttempts: maxRetries + 1 },
+          "Edge TTS synthesis attempt failed; retrying once",
+        );
+        if (retryDelayMs > 0) {
+          await delay(retryDelayMs);
+        }
+      } else {
+        options?.logger?.warn(
+          { err, voice, attempt: attempt + 1, maxAttempts: maxRetries + 1 },
+          "Edge TTS synthesis failed after retry",
+        );
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 export interface TtsServiceOptions {
   cacheDir: string;
   voice?: string;
   synthesizer?: TtsSynthesizer;
   maxMemoryEntries?: number;
+  logger?: TtsLoggerLike;
 }
 
 export interface TtsService {
@@ -95,7 +150,12 @@ export interface TtsService {
 
 export function createTtsService(options: TtsServiceOptions): TtsService {
   const voice = options.voice ?? TTS_VOICE;
-  const synthesizer = options.synthesizer ?? synthesizeWithEdgeTts;
+  const synthesizer =
+    options.synthesizer ??
+    ((text: string, v: string) =>
+      synthesizeWithEdgeTts(text, v, TTS_SYNTHESIS_TIMEOUT_MS, {
+        logger: options.logger,
+      }));
   const maxMemoryEntries = options.maxMemoryEntries ?? MAX_MEMORY_CACHE_ENTRIES;
   const memoryCache = new Map<string, Buffer>();
   const inFlight = new Map<string, Promise<Buffer>>();

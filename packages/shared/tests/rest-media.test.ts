@@ -20,14 +20,14 @@ const ROOM_ID = "11111111-1111-4111-8111-111111111111";
 const MEDIA_ID = "22222222-2222-4222-8222-222222222222";
 
 describe("Media upload and limit schemas", () => {
-  it("accepts valid 50 MB video upload with trim range <= 60s", () => {
+  it("accepts valid 50 MB video upload with trim range <= 300s", () => {
     const result = uploadMediaFieldsSchema.safeParse({
       roomId: ROOM_ID,
       fileName: "funny.mp4",
       mimeType: "video/mp4",
       sizeBytes: MAX_FILE_SIZE_BYTES,
       startSec: 15,
-      endSec: 75,
+      endSec: 315,
     });
     expect(result.success).toBe(true);
   });
@@ -62,18 +62,20 @@ describe("Media upload and limit schemas", () => {
     ).toBe(false);
   });
 
-  it("validates video trim range (1s to 60s), including fractional seconds and IEEE-754 boundaries", () => {
+  it("validates video trim range (1s to 300s), including fractional seconds and IEEE-754 boundaries", () => {
     expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 60 }).success).toBe(true);
-    expect(videoTrimRangeSchema.safeParse({ startSec: 120, endSec: 180 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 300 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 120, endSec: 420 }).success).toBe(true);
     expect(videoTrimRangeSchema.safeParse({ startSec: 10, endSec: 11 }).success).toBe(true);
     expect(videoTrimRangeSchema.safeParse({ startSec: 1.5, endSec: 6.5 }).success).toBe(true);
     expect(videoTrimRangeSchema.safeParse({ startSec: 12.25, endSec: 27.75 }).success).toBe(true);
-    // IEEE-754: 10.3 - 9.3 = 0.9999999999999982 and 61.4 - 1.4 = 60.00000000000001
+    // IEEE-754 boundary tolerance around MIN_VIDEO_DURATION_SEC (1s) and MAX_VIDEO_DURATION_SEC (300s)
     expect(videoTrimRangeSchema.safeParse({ startSec: 9.3, endSec: 10.3 }).success).toBe(true);
-    expect(videoTrimRangeSchema.safeParse({ startSec: 1.4, endSec: 61.4 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 1.4, endSec: 301.4 }).success).toBe(true);
+    expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 300 + 1e-7 }).success).toBe(true);
 
-    // > 60s
-    expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 60.5 }).success).toBe(false);
+    // > 300s
+    expect(videoTrimRangeSchema.safeParse({ startSec: 0, endSec: 300.5 }).success).toBe(false);
     // < 1s
     expect(videoTrimRangeSchema.safeParse({ startSec: 10, endSec: 10.5 }).success).toBe(false);
     // inverted or equal
@@ -191,14 +193,24 @@ describe("Link preview, enqueue, and history schemas", () => {
     ).toBe(true);
   });
 
-  it("rejects link enqueue exceeding 60s or pointing to disallowed domain", () => {
+  it("rejects link enqueue exceeding 300s or pointing to disallowed domain", () => {
     expect(
       enqueueVideoLinkRequestSchema.safeParse({
         roomId: ROOM_ID,
         source: "link",
         url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         startSec: 0,
-        endSec: 65,
+        endSec: 300,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      enqueueVideoLinkRequestSchema.safeParse({
+        roomId: ROOM_ID,
+        source: "link",
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        startSec: 0,
+        endSec: 305,
       }).success,
     ).toBe(false);
 

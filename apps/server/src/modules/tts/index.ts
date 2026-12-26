@@ -67,7 +67,7 @@ export async function registerTtsModule(
   ctx: ServerModuleContext,
 ): Promise<void> {
   const cacheDir = path.join(ctx.env.MEDIA_STORAGE_DIR, "tts-cache");
-  const ttsService = createTtsService({ cacheDir });
+  const ttsService = createTtsService({ cacheDir, logger: app.log });
   registerTtsRoutes(app, ttsService, ctx.auth);
 }
 

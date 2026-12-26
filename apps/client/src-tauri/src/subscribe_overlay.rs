@@ -338,8 +338,8 @@ fn place_subscribe_overlay(
     };
     let scale = display_scale * ui_scale;
 
-    let width = ((f64::from(SUBSCRIBE_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32).max(1);
-    let height = ((f64::from(SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL) * scale).round() as u32).max(1);
+    let width = ((f64::from(SUBSCRIBE_OVERLAY_WIDTH_LOGICAL) * scale).ceil() as u32).max(1);
+    let height = ((f64::from(SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL) * scale).ceil() as u32).max(1);
     let margin = (f64::from(SUBSCRIBE_OVERLAY_MARGIN_LOGICAL) * scale).round() as i32;
     let main_rect = main_window_rect(app, monitor);
     let (x, y) = compute_random_subscribe_position(

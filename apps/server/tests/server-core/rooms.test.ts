@@ -72,10 +72,11 @@ describe("room permissions & helpers", () => {
     });
   });
 
-  it("clamps maxClipSec to 5..60 and slugifies Polish room names cleanly", () => {
+  it("clamps maxClipSec to 5..300 and slugifies Polish room names cleanly", () => {
     expect(clampRoomMaxClipSec(1)).toBe(5);
     expect(clampRoomMaxClipSec(30)).toBe(30);
-    expect(clampRoomMaxClipSec(120)).toBe(60);
+    expect(clampRoomMaxClipSec(120)).toBe(120);
+    expect(clampRoomMaxClipSec(500)).toBe(300);
 
     expect(slugifyRoomName("Główny")).toBe("glowny");
     expect(slugifyRoomName("Wieczorne Klipy 2026!")).toBe(

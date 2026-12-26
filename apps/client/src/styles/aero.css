@@ -337,6 +337,23 @@ body.overlay-mode {
   user-select: none;
 }
 
+html.subscribe-overlay-mode,
+html.subscribe-overlay-mode body,
+html.subscribe-overlay-mode #root {
+  background: transparent !important;
+  overflow: hidden !important;
+  width: 100%;
+  height: 100%;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+html.subscribe-overlay-mode ::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 body.chat-overlay-mode,
 body.toast-overlay-mode,
 body.subscribe-overlay-mode {

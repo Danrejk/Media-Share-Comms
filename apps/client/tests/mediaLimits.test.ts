@@ -28,8 +28,8 @@ describe("trim range & image display clamping", () => {
     expect(roomLimited.durationSec).toBe(20);
     expect(roomLimited.maxAllowedDurationSec).toBe(20);
 
-    // Room limit higher than global 60s must still enforce global 60s cap
-    const globalLimited = clampTrimRange(10, 150, 999, 300);
+    // Room limit higher than global max must still enforce global MAX_VIDEO_DURATION_SEC cap
+    const globalLimited = clampTrimRange(10, 450, 999, 600);
     expect(globalLimited.startSec).toBe(10);
     expect(globalLimited.endSec).toBe(10 + MAX_VIDEO_DURATION_SEC);
     expect(globalLimited.durationSec).toBe(MAX_VIDEO_DURATION_SEC);

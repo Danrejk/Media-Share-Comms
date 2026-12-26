@@ -1,6 +1,6 @@
 import type { PlaybackPayload } from "@media-share/shared";
 import { isAndroidOverlayWebview, isAndroidRuntime } from "./platform";
-import { loadAudioSettings, loadAuthToken, loadMutedClipIds, loadServerUrl, loadVideoVolume } from "./storage";
+import { loadAudioSettings, loadAuthToken, loadServerUrl, loadVideoVolume } from "./storage";
 import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
 import { computeDriftCorrection, computeTargetPositionMs } from "../utils/playbackSync";
 
@@ -46,9 +46,16 @@ interface MixerTrack {
   started: boolean;
 }
 
+export interface MixerAudioContext {
+  state: "suspended" | "running" | "closed";
+  suspend(): Promise<void>;
+  resume(): Promise<void>;
+}
+
 export interface AndroidOverlayAudioMixerDeps {
   isEnabled?: () => boolean;
   createAudioElement?: () => MixerAudioElement | null;
+  getAudioContext?: () => MixerAudioContext | null;
   resolveUrl?: (rawMediaUrl: string) => string;
   loadInitialAudio?: () => MixerAudioState;
   now?: () => number;
@@ -74,7 +81,7 @@ const defaultLoadInitialAudio = (): MixerAudioState => {
     volume: clampUnit(s.volume, 0.8),
     muted: Boolean(s.muted),
     videoVolume: clampUnit(loadVideoVolume(), 1),
-    mutedClipIds: loadMutedClipIds(),
+    mutedClipIds: [],
   };
 };
 
@@ -90,6 +97,7 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
   const createAudioElement =
     deps.createAudioElement ??
     (() => (typeof Audio === "function" ? (new Audio() as unknown as MixerAudioElement) : null));
+  const getAudioContext = deps.getAudioContext ?? (() => null);
   const resolveUrl = deps.resolveUrl ?? defaultResolveUrl;
   const loadInitialAudio = deps.loadInitialAudio ?? defaultLoadInitialAudio;
   const now = deps.now ?? (() => Date.now());
@@ -97,6 +105,23 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
 
   let audioState: MixerAudioState | null = null;
   const tracks = new Map<string, MixerTrack>();
+  const audioBuffers = new Map<string, unknown>();
+
+  const suspendIfIdle = () => {
+    if (tracks.size > 0) return;
+    audioBuffers.clear();
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === "running") {
+      void ctx.suspend().catch(() => undefined);
+    }
+  };
+
+  const resumeAudioContext = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      void ctx.resume().catch(() => undefined);
+    }
+  };
 
   const getAudioState = () => (audioState ??= loadInitialAudio());
 
@@ -118,20 +143,31 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
     track.audio.onended = null;
     track.audio.pause();
     track.audio.playbackRate = 1;
+    try {
+      track.audio.currentTime = 0;
+    } catch {
+      // Ignore seek errors on unloaded elements.
+    }
     track.audio.removeAttribute("src");
     track.audio.load();
+    audioBuffers.delete(track.entryId);
   };
 
   const stop = (queueEntryId?: string) => {
     if (!queueEntryId) {
       tracks.forEach(disposeTrack);
       tracks.clear();
+      suspendIfIdle();
       return;
     }
     const existing = tracks.get(queueEntryId);
-    if (!existing) return;
+    if (!existing) {
+      suspendIfIdle();
+      return;
+    }
     tracks.delete(queueEntryId);
     disposeTrack(existing);
+    suspendIfIdle();
   };
 
   const prepare = (payload: PlaybackPayload): MixerTrack | null => {
@@ -166,6 +202,7 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
       return;
     }
     applyTrackAudio(track);
+    resumeAudioContext();
     const targetSec = Math.max(0, expectedNowMs / 1000);
     if (Number.isFinite(targetSec) && targetSec > 0.05) {
       try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
@@ -219,7 +256,14 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
     tracks.forEach(applyTrackAudio);
   };
 
-  return { prepare, start, setAudio, stop, getActiveCount: () => tracks.size };
+  return {
+    prepare,
+    start,
+    setAudio,
+    stop,
+    getActiveCount: () => tracks.size,
+    suspendIfIdle,
+  };
 }
 
 export const androidOverlayAudioMixer = createAndroidOverlayAudioMixer();

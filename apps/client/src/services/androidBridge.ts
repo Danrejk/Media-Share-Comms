@@ -179,6 +179,23 @@ export const androidBridge = {
     await getPlugin()?.notifyClipMuteToggle({ mediaId });
   },
 
+  async notifyOverlayVoteSkip(queueEntryId: string): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.notifyOverlayVoteSkip) {
+      host.notifyOverlayVoteSkip(queueEntryId);
+      return;
+    }
+    await getPlugin()?.notifyOverlayVoteSkip?.({ queueEntryId });
+  },
+
+  async setOverlayMiniMode(enabled: boolean, width?: number, height?: number): Promise<void> {
+    await getPlugin()?.setOverlayMiniMode?.({
+      enabled,
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+    });
+  },
+
   async pushChatOverlay(payload: ChatMessage): Promise<void> {
     await getPlugin()?.pushChatOverlay({ payload });
   },

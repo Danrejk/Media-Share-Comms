@@ -38,6 +38,9 @@ pub const MIN_OVERLAY_WIDTH: u32 = 240;
 pub const MIN_OVERLAY_HEIGHT: u32 = 160;
 pub const MIN_OVERFLOW_WIDTH: u32 = 170;
 pub const MIN_OVERFLOW_HEIGHT: u32 = 130;
+pub const DEFAULT_MINI_OVERLAY_WIDTH_LOGICAL: u32 = 200;
+pub const DEFAULT_MINI_OVERLAY_HEIGHT_LOGICAL: u32 = 126;
+pub const MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL: u32 = 160;
 pub const OVERLAY_MARGIN_PX: i32 = 24;
 pub const OVERLAY_GAP_PX: i32 = 16;
 
@@ -127,6 +130,15 @@ pub enum OverlayCommandEvent {
         muted_clip_ids: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<f64>,
+        #[serde(
+            default,
+            rename = "personalMaxVideoDurationSec"
+        )]
+        personal_max_video_duration_sec: Option<f64>,
+    },
+    VoteSkipState {
+        #[serde(rename = "voteSkip")]
+        vote_skip: Option<serde_json::Value>,
     },
     LiveChunk {
         #[serde(rename = "streamId")]
@@ -155,6 +167,7 @@ pub struct OverlayWindowInitState {
     pub video_volume: Option<f64>,
     pub muted_clip_ids: Option<Vec<String>>,
     pub tone: Option<f64>,
+    pub personal_max_video_duration_sec: Option<f64>,
 }
 
 enum PersistMessage {
@@ -171,6 +184,9 @@ struct ActiveOverlaySlot {
     last_programmatic_rect: Option<(OverlayPosition, Instant)>,
     pending_prepare: Option<serde_json::Value>,
     pending_start: Option<(serde_json::Value, f64)>,
+    mini_mode: bool,
+    pre_mini_rect: Option<OverlayPosition>,
+    extra_height_logical: u32,
 }
 
 /// Managed Tauri state for 5-slot persistent overlay geometry, debounced disk
@@ -195,6 +211,7 @@ struct LastAudioState {
     video_volume: Option<f64>,
     muted_clip_ids: Option<Vec<String>>,
     tone: Option<f64>,
+    personal_max_video_duration_sec: Option<f64>,
 }
 
 impl OverlayState {
@@ -1606,12 +1623,32 @@ pub(crate) fn apply_ui_scale_transition(app: &AppHandle, old_scale: f64, new_sca
             .unwrap_or_else(|e| e.into_inner());
         let mut updates = Vec::new();
         for (label, slot) in slots.iter_mut() {
-            let next = crate::ui_scale::rescale_overlay_for_ui_scale(
-                slot.rect, old_scale, new_scale, &monitors,
-            );
-            slot.rect = next;
-            slot.last_programmatic_rect = Some((next, Instant::now()));
-            updates.push((label.clone(), next));
+            if let Some(pre) = slot.pre_mini_rect {
+                slot.pre_mini_rect = Some(crate::ui_scale::rescale_overlay_for_ui_scale(
+                    pre, old_scale, new_scale, &monitors,
+                ));
+            }
+            if slot.mini_mode {
+                let mini_w = ((f64::from(slot.rect.width) * (new_scale / old_scale)).round().max(1.0)) as u32;
+                let mini_h = ((f64::from(slot.rect.height) * (new_scale / old_scale)).round().max(1.0)) as u32;
+                let next = OverlayPosition {
+                    x: slot.rect.x,
+                    y: slot.rect.y,
+                    width: mini_w,
+                    height: mini_h,
+                    target_area_logical: slot.rect.target_area_logical,
+                };
+                slot.rect = next;
+                slot.last_programmatic_rect = Some((next, Instant::now()));
+                updates.push((label.clone(), next));
+            } else {
+                let next = crate::ui_scale::rescale_overlay_for_ui_scale(
+                    slot.rect, old_scale, new_scale, &monitors,
+                );
+                slot.rect = next;
+                slot.last_programmatic_rect = Some((next, Instant::now()));
+                updates.push((label.clone(), next));
+            }
         }
         updates
     };
@@ -1621,6 +1658,288 @@ pub(crate) fn apply_ui_scale_transition(app: &AppHandle, old_scale: f64, new_sca
             apply_position_best_effort(&win, rect);
         }
     }
+}
+
+/// Pure guard ensuring mini-mode and overflow (6th+) overlay geometries are never
+/// persisted to disk (`overlay_position.json` / `overlay_slots.json`).
+pub fn should_persist_slot_geometry(slot_index: usize, mini_mode: bool) -> bool {
+    !mini_mode && slot_index < MAX_REMEMBERED_SLOTS
+}
+
+/// Computes the compact mini-mode overlay rectangle in physical pixels while
+/// keeping the top-right corner anchored inside `monitor`.
+pub fn compute_mini_overlay_rect(
+    current: OverlayPosition,
+    monitor: MonitorBounds,
+    mini_width_logical: u32,
+    mini_height_logical: u32,
+    scale_factor: f64,
+) -> OverlayPosition {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let w_logical = mini_width_logical.max(80);
+    let h_logical = mini_height_logical.max(60);
+    let width = ((f64::from(w_logical) * scale).round() as u32)
+        .max(1)
+        .min(monitor.width.max(1));
+    let height = ((f64::from(h_logical) * scale).round() as u32)
+        .max(1)
+        .min(monitor.height.max(1));
+
+    let right = i64::from(current.x) + i64::from(current.width);
+    let top = i64::from(current.y);
+    let min_x = i64::from(monitor.x);
+    let max_x = (i64::from(monitor.x) + i64::from(monitor.width) - i64::from(width)).max(min_x);
+    let min_y = i64::from(monitor.y);
+    let max_y = (i64::from(monitor.y) + i64::from(monitor.height) - i64::from(height)).max(min_y);
+
+    OverlayPosition {
+        x: (right - i64::from(width)).clamp(min_x, max_x) as i32,
+        y: top.clamp(min_y, max_y) as i32,
+        width,
+        height,
+        target_area_logical: current.target_area_logical,
+    }
+}
+
+/// Returns a copy of `rect` with the transient bottom dock height subtracted so
+/// persisted geometry and `pre_mini_rect` never include temporary Vote Skip dock height.
+pub fn strip_extra_height_from_rect(
+    rect: OverlayPosition,
+    extra_height_logical: u32,
+    effective_scale: f64,
+) -> OverlayPosition {
+    let clamped_extra = extra_height_logical.min(MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL);
+    if clamped_extra == 0 {
+        return rect;
+    }
+    let scale = if effective_scale.is_finite() && effective_scale > 0.25 {
+        effective_scale
+    } else {
+        1.0
+    };
+    let extra_phys = (f64::from(clamped_extra) * scale).round() as u32;
+    OverlayPosition {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height.saturating_sub(extra_phys).max(1),
+        target_area_logical: rect.target_area_logical,
+    }
+}
+
+/// Computes the new overlay rectangle when changing the transient bottom dock
+/// extra height from `prev_extra_logical` to `next_extra_logical`. Keeps `x`, `y`,
+/// and `width` unchanged except shifting `y` upward if needed so the dock stays
+/// above the monitor work area's bottom edge.
+pub fn compute_extra_height_rect(
+    current: OverlayPosition,
+    monitor: MonitorBounds,
+    prev_extra_logical: u32,
+    next_extra_logical: u32,
+    effective_scale: f64,
+) -> Option<OverlayPosition> {
+    let prev_clamped = prev_extra_logical.min(MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL);
+    let next_clamped = next_extra_logical.min(MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL);
+    let delta_logical = i64::from(next_clamped) - i64::from(prev_clamped);
+    if delta_logical == 0 {
+        return None;
+    }
+    let scale = if effective_scale.is_finite() && effective_scale > 0.25 {
+        effective_scale
+    } else {
+        1.0
+    };
+    let delta_phys = (delta_logical as f64 * scale).round() as i64;
+    if delta_phys == 0 {
+        return None;
+    }
+    let new_h = (i64::from(current.height) + delta_phys)
+        .max(1)
+        .min(i64::from(monitor.height.max(1))) as u32;
+    let mon_top = i64::from(monitor.y);
+    let mon_bottom = mon_top + i64::from(monitor.height);
+    let max_y = (mon_bottom - i64::from(new_h)).max(mon_top);
+    let new_y = i64::from(current.y).clamp(mon_top, max_y) as i32;
+
+    Some(OverlayPosition {
+        x: current.x,
+        y: new_y,
+        width: current.width,
+        height: new_h,
+        target_area_logical: current.target_area_logical,
+    })
+}
+
+/// Clears mini-mode state and removes any closed/destroyed overlay window from
+/// `active_slots` so the next clip starts at the normal saved geometry.
+pub fn handle_overlay_window_destroyed(window: &Window) {
+    let Some(state) = window.app_handle().try_state::<OverlayState>() else {
+        return;
+    };
+    let label = window.label();
+    if let Ok(mut slots) = state.active_slots.lock() {
+        if let Some(mut slot) = slots.remove(label) {
+            slot.mini_mode = false;
+            slot.pre_mini_rect = None;
+            slot.extra_height_logical = 0;
+        }
+    };
+}
+
+/// Adjusts the calling overlay window's transient extra bottom height (used by
+/// the attached Vote Skip dock) without persisting the extra height to disk.
+pub fn set_overlay_extra_height(
+    app: &AppHandle,
+    calling_window: &WebviewWindow,
+    extra_logical_px: u32,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Err("Overlay state is not initialized yet".to_string());
+    };
+
+    let label = calling_window.label().to_string();
+    let monitors = collect_monitors_from_webview(calling_window);
+    let raw_scale = calling_window.scale_factor().unwrap_or(1.0)
+        * crate::ui_scale::current_scale(app);
+    let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+        raw_scale
+    } else {
+        1.0
+    };
+
+    let clamped_req = extra_logical_px.min(MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL);
+    let target_rect = {
+        let mut slots = state
+            .active_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = slots.get_mut(&label) else {
+            return Ok(());
+        };
+        let prev_extra = slot.extra_height_logical;
+        if slot.mini_mode {
+            slot.extra_height_logical = 0;
+            return Ok(());
+        }
+        let next_extra = clamped_req;
+        if next_extra == prev_extra {
+            return Ok(());
+        }
+        let monitor = pick_monitor_for_rect(slot.rect, &monitors);
+        let Some(next_rect) =
+            compute_extra_height_rect(slot.rect, monitor, prev_extra, next_extra, scale)
+        else {
+            slot.extra_height_logical = next_extra;
+            return Ok(());
+        };
+        slot.extra_height_logical = next_extra;
+        slot.rect = next_rect;
+        slot.last_programmatic_rect = Some((next_rect, Instant::now()));
+        next_rect
+    };
+
+    apply_position_best_effort(calling_window, target_rect);
+    Ok(())
+}
+
+/// Toggles transient mini mode on the calling overlay window without ever
+/// overwriting the user's persisted geometry (`overlay_position.json` / `overlay_slots.json`).
+pub fn set_overlay_mini_mode(
+    app: &AppHandle,
+    calling_window: &WebviewWindow,
+    enabled: bool,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return Err("Overlay state is not initialized yet".to_string());
+    };
+
+    let label = calling_window.label().to_string();
+    let monitors = collect_monitors_from_webview(calling_window);
+    let raw_scale = calling_window.scale_factor().unwrap_or(1.0)
+        * crate::ui_scale::current_scale(app);
+    let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+        raw_scale
+    } else {
+        1.0
+    };
+
+    let (target_rect, is_overflow) = {
+        let mut slots = state
+            .active_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = slots.get_mut(&label) else {
+            return Ok(());
+        };
+        let is_overflow = slot.slot_index >= MAX_REMEMBERED_SLOTS;
+
+        if enabled {
+            let live_current = if slot.mini_mode {
+                slot.rect
+            } else {
+                let base_rect =
+                    strip_extra_height_from_rect(slot.rect, slot.extra_height_logical, scale);
+                slot.pre_mini_rect = Some(base_rect);
+                slot.extra_height_logical = 0;
+                base_rect
+            };
+            slot.mini_mode = true;
+            let mini_w = width.unwrap_or(DEFAULT_MINI_OVERLAY_WIDTH_LOGICAL);
+            let mini_h = height.unwrap_or(DEFAULT_MINI_OVERLAY_HEIGHT_LOGICAL);
+            let monitor = pick_monitor_for_rect(live_current, &monitors);
+            let mini_rect = compute_mini_overlay_rect(live_current, monitor, mini_w, mini_h, scale);
+            slot.rect = mini_rect;
+            slot.last_programmatic_rect = Some((mini_rect, Instant::now()));
+            (Some(mini_rect), is_overflow)
+        } else {
+            slot.mini_mode = false;
+            let restore = slot.pre_mini_rect.take();
+            if let Some(rect) = restore {
+                slot.rect = rect;
+                slot.last_programmatic_rect = Some((rect, Instant::now()));
+            }
+            (restore, is_overflow)
+        }
+    };
+
+    if let Some(rect) = target_rect {
+        if enabled {
+            let _ = calling_window.set_min_size(Some(Size::Physical(PhysicalSize::new(
+                rect.width,
+                rect.height,
+            ))));
+            apply_position_best_effort(calling_window, rect);
+        } else {
+            apply_position_best_effort(calling_window, rect);
+            let (min_w, min_h) = if is_overflow {
+                (MIN_OVERFLOW_WIDTH, MIN_OVERFLOW_HEIGHT)
+            } else {
+                (MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT)
+            };
+            let _ = calling_window.set_min_size(Some(Size::Logical(tauri::LogicalSize::new(
+                f64::from(min_w),
+                f64::from(min_h),
+            ))));
+        }
+    } else if !enabled {
+        let (min_w, min_h) = if is_overflow {
+            (MIN_OVERFLOW_WIDTH, MIN_OVERFLOW_HEIGHT)
+        } else {
+            (MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT)
+        };
+        let _ = calling_window.set_min_size(Some(Size::Logical(tauri::LogicalSize::new(
+            f64::from(min_w),
+            f64::from(min_h),
+        ))));
+    }
+
+    Ok(())
 }
 
 /// Handles `WindowEvent::Moved` and `WindowEvent::Resized` for overlay windows.
@@ -1684,16 +2003,19 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
         // Genuine user move or resize -> clear programmatic grace marker.
         slot.last_programmatic_rect = None;
 
+        let raw_scale = window.scale_factor().unwrap_or(1.0)
+            * crate::ui_scale::current_scale(&window.app_handle());
+        let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+            raw_scale
+        } else {
+            1.0
+        };
+        let extra_logical = slot.extra_height_logical;
+
         let size_changed = previous.width != next.width || previous.height != next.height;
-        if size_changed {
-            let raw_scale = window.scale_factor().unwrap_or(1.0)
-                * crate::ui_scale::current_scale(&window.app_handle());
-            let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
-                raw_scale
-            } else {
-                1.0
-            };
+        if size_changed && !slot.mini_mode {
             let chrome_phys = (OVERLAY_CHROME_HEIGHT_LOGICAL * scale).round();
+            let extra_phys = (f64::from(extra_logical) * scale).round();
             let min_stage_h = if slot.slot_index >= MAX_REMEMBERED_SLOTS {
                 MIN_OVERFLOW_STAGE_HEIGHT_LOGICAL
             } else {
@@ -1706,7 +2028,7 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
             };
             let stage_w_logical = f64::from(next.width) / scale;
             let stage_h_logical =
-                (f64::from(next.height) - chrome_phys).max(min_stage_h * scale) / scale;
+                (f64::from(next.height) - chrome_phys - extra_phys).max(min_stage_h * scale) / scale;
             let new_area =
                 (stage_w_logical * stage_h_logical).clamp(min_area, MAX_OVERLAY_AREA_LOGICAL);
             next.target_area_logical = Some(new_area);
@@ -1717,8 +2039,9 @@ pub fn handle_overlay_window_moved_or_resized(window: &Window) {
         }
 
         slot.rect = next;
-        if slot.slot_index < MAX_REMEMBERED_SLOTS {
-            Some((slot.slot_index, next))
+        if should_persist_slot_geometry(slot.slot_index, slot.mini_mode) {
+            let persisted = strip_extra_height_from_rect(next, extra_logical, scale);
+            Some((slot.slot_index, persisted))
         } else {
             None
         }
@@ -1800,8 +2123,9 @@ pub fn move_overlay_window_by(
         // Suppress the echoed Configure/Moved event generated by the margin
         // update so it is not mistaken for a compositor-driven move.
         slot.last_programmatic_rect = Some((clamped, Instant::now()));
-        let saved = if slot.slot_index < MAX_REMEMBERED_SLOTS {
-            Some((slot.slot_index, clamped))
+        let saved = if should_persist_slot_geometry(slot.slot_index, slot.mini_mode) {
+            let persisted = strip_extra_height_from_rect(clamped, slot.extra_height_logical, scale);
+            Some((slot.slot_index, persisted))
         } else {
             None
         };
@@ -1825,6 +2149,14 @@ pub fn save_overlay_position(
     let Some(state) = app.try_state::<OverlayState>() else {
         return Err("Overlay state is not initialized yet".to_string());
     };
+    let slot0_is_mini = state
+        .active_slots
+        .lock()
+        .ok()
+        .is_some_and(|slots| slots.values().any(|s| s.slot_index == 0 && s.mini_mode));
+    if slot0_is_mini {
+        return Ok(state.saved_slot(0).unwrap_or(pos));
+    }
     let monitors = collect_monitors_from_app(app);
     let mut clamped = clamp_overlay_to_monitors(Some(pos), &monitors);
 
@@ -1836,7 +2168,7 @@ pub fn save_overlay_position(
         }
     }
 
-    let live_slot0_label = {
+    let live_slot0 = {
         let mut slots = state
             .active_slots
             .lock()
@@ -1845,15 +2177,35 @@ pub fn save_overlay_position(
             .values_mut()
             .find(|s| s.slot_index == 0)
             .map(|slot| {
-                slot.rect = clamped;
+                let extra_logical = slot.extra_height_logical;
                 slot.last_programmatic_rect = Some((clamped, Instant::now()));
-                slot.window_label.clone()
+                (slot.window_label.clone(), extra_logical)
             })
     };
 
-    if let Some(label) = live_slot0_label {
+    if let Some((label, extra_logical)) = live_slot0 {
         if let Some(win) = app.get_webview_window(&label) {
-            apply_position_best_effort(&win, clamped);
+            let live_rect = if extra_logical > 0 {
+                let raw_scale = win.scale_factor().unwrap_or(1.0)
+                    * crate::ui_scale::current_scale(app);
+                let scale = if raw_scale.is_finite() && raw_scale > 0.25 {
+                    raw_scale
+                } else {
+                    1.0
+                };
+                let monitor = pick_monitor_for_rect(clamped, &monitors);
+                compute_extra_height_rect(clamped, monitor, 0, extra_logical, scale)
+                    .unwrap_or(clamped)
+            } else {
+                clamped
+            };
+            if let Ok(mut slots) = state.active_slots.lock() {
+                if let Some(slot) = slots.get_mut(&label) {
+                    slot.rect = live_rect;
+                    slot.last_programmatic_rect = Some((live_rect, Instant::now()));
+                }
+            }
+            apply_position_best_effort(&win, live_rect);
         }
     }
 
@@ -1882,7 +2234,7 @@ pub fn resize_overlay_for_aspect(
     };
 
     let label = calling_window.label().to_string();
-    let (slot_index, current_rect, other_rects) = {
+    let (slot_index, current_rect, extra_height_logical, other_rects) = {
         let slots = state
             .active_slots
             .lock()
@@ -1890,34 +2242,57 @@ pub fn resize_overlay_for_aspect(
         let Some(slot) = slots.get(&label) else {
             return Ok(());
         };
+        if slot.mini_mode {
+            return Ok(());
+        }
         let others: Vec<(String, OverlayPosition)> = slots
             .iter()
             .filter(|(k, _)| k.as_str() != label.as_str())
             .map(|(k, s)| (k.clone(), s.rect))
             .collect();
-        (slot.slot_index, slot.rect, others)
+        (slot.slot_index, slot.rect, slot.extra_height_logical, others)
     };
 
     let is_overflow = slot_index >= MAX_REMEMBERED_SLOTS;
     let monitors = collect_monitors_from_webview(calling_window);
-    let scale_factor = calling_window.scale_factor().unwrap_or(1.0)
+    let raw_scale = calling_window.scale_factor().unwrap_or(1.0)
         * crate::ui_scale::current_scale(app);
+    let scale_factor = if raw_scale.is_finite() && raw_scale > 0.25 {
+        raw_scale
+    } else {
+        1.0
+    };
     let aspect_ratio = f64::from(media_width) / f64::from(media_height);
 
     let live_current = read_live_rect_or_fallback(app, &label, current_rect);
+    let video_current = strip_extra_height_from_rect(live_current, extra_height_logical, scale_factor);
     let live_others: Vec<OverlayPosition> = other_rects
         .into_iter()
         .map(|(other_label, fallback)| read_live_rect_or_fallback(app, &other_label, fallback))
         .collect();
 
-    let monitor = pick_monitor_for_rect(live_current, &monitors);
+    let monitor = pick_monitor_for_rect(video_current, &monitors);
     let mut next = compute_constant_area_overlay_rect_with_bounds(
-        live_current,
+        video_current,
         monitor,
         aspect_ratio,
         scale_factor,
         is_overflow,
     );
+
+    if extra_height_logical > 0 {
+        let extra_phys = (f64::from(extra_height_logical.min(MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL))
+            * scale_factor)
+            .round() as u32;
+        next.height = next
+            .height
+            .saturating_add(extra_phys)
+            .min(monitor.height.max(1));
+        let mon_top = i64::from(monitor.y);
+        let mon_bottom = mon_top + i64::from(monitor.height);
+        let max_y = (mon_bottom - i64::from(next.height)).max(mon_top);
+        next.y = i64::from(next.y).clamp(mon_top, max_y) as i32;
+    }
 
     if collides_with_any(
         i64::from(next.x),
@@ -1975,6 +2350,7 @@ pub fn get_overlay_window_state(
             video_volume: None,
             muted_clip_ids: None,
             tone: None,
+            personal_max_video_duration_sec: None,
         };
     };
 
@@ -2012,6 +2388,9 @@ pub fn get_overlay_window_state(
         video_volume: last_audio.as_ref().and_then(|a| a.video_volume),
         muted_clip_ids: last_audio.as_ref().and_then(|a| a.muted_clip_ids.clone()),
         tone: last_audio.as_ref().and_then(|a| a.tone),
+        personal_max_video_duration_sec: last_audio
+            .as_ref()
+            .and_then(|a| a.personal_max_video_duration_sec),
     }
 }
 
@@ -2085,6 +2464,9 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
                     last_programmatic_rect: Some((clamped_primary, Instant::now())),
                     pending_prepare: Some(payload.clone()),
                     pending_start: None,
+                    mini_mode: false,
+                    pre_mini_rect: None,
+                    extra_height_logical: 0,
                 },
             );
 
@@ -2169,6 +2551,7 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
                 video_volume: last.video_volume,
                 muted_clip_ids: last.muted_clip_ids,
                 tone: last.tone,
+                personal_max_video_duration_sec: last.personal_max_video_duration_sec,
             },
         );
     }
@@ -2198,7 +2581,11 @@ pub fn hide_overlay(app: &AppHandle, expected_entry_id: Option<String>) -> Resul
                 .map(|(k, _)| k.clone())
                 .collect();
             for label in &matched {
-                slots.remove(label);
+                if let Some(mut removed) = slots.remove(label) {
+                    removed.mini_mode = false;
+                    removed.pre_mini_rect = None;
+                    removed.extra_height_logical = 0;
+                }
             }
             matched
         }
@@ -2208,6 +2595,11 @@ pub fn hide_overlay(app: &AppHandle, expected_entry_id: Option<String>) -> Resul
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let all: Vec<String> = slots.keys().cloned().collect();
+            for slot in slots.values_mut() {
+                slot.mini_mode = false;
+                slot.pre_mini_rect = None;
+                slot.extra_height_logical = 0;
+            }
             slots.clear();
             all
         }
@@ -2240,6 +2632,7 @@ pub fn send_overlay_command(
             video_volume,
             muted_clip_ids,
             tone,
+            personal_max_video_duration_sec,
         } => {
             if let Ok(mut guard) = state.last_audio.lock() {
                 *guard = Some(LastAudioState {
@@ -2248,8 +2641,15 @@ pub fn send_overlay_command(
                     video_volume: *video_volume,
                     muted_clip_ids: muted_clip_ids.clone(),
                     tone: *tone,
+                    personal_max_video_duration_sec: *personal_max_video_duration_sec,
                 });
             }
+            for label in state.active_window_labels() {
+                let _ = app.emit_to(&label, OVERLAY_COMMAND_EVENT, &command);
+            }
+            Ok(())
+        }
+        OverlayCommandEvent::VoteSkipState { .. } => {
             for label in state.active_window_labels() {
                 let _ = app.emit_to(&label, OVERLAY_COMMAND_EVENT, &command);
             }
@@ -2504,5 +2904,152 @@ mod tests {
         let first = default_overlay_position(small);
         let second = find_non_colliding_position(small, first, &[first], 420, 260, None);
         assert!(is_inside_monitor(second, small));
+    }
+
+    #[test]
+    fn mini_mode_never_persists_slot_geometry() {
+        assert!(should_persist_slot_geometry(0, false));
+        assert!(should_persist_slot_geometry(4, false));
+        assert!(!should_persist_slot_geometry(5, false));
+        for slot_idx in 0..=6 {
+            assert!(!should_persist_slot_geometry(slot_idx, true));
+        }
+    }
+
+    #[test]
+    fn mini_overlay_rect_anchors_top_right_and_respects_scale() {
+        let monitor = primary_1080p();
+        let current = OverlayPosition {
+            x: 1920 - 420 - 24,
+            y: 24,
+            width: 420,
+            height: 260,
+            target_area_logical: Some(100_000.0),
+        };
+        let mini = compute_mini_overlay_rect(
+            current,
+            monitor,
+            DEFAULT_MINI_OVERLAY_WIDTH_LOGICAL,
+            DEFAULT_MINI_OVERLAY_HEIGHT_LOGICAL,
+            1.0,
+        );
+        assert_eq!(mini.width, 200);
+        assert_eq!(mini.height, 126);
+        assert_eq!(mini.x + mini.width as i32, current.x + current.width as i32);
+        assert_eq!(mini.y, current.y);
+        assert_eq!(mini.target_area_logical, Some(100_000.0));
+
+        let mini_hidpi = compute_mini_overlay_rect(
+            current,
+            monitor,
+            DEFAULT_MINI_OVERLAY_WIDTH_LOGICAL,
+            DEFAULT_MINI_OVERLAY_HEIGHT_LOGICAL,
+            1.5,
+        );
+        assert_eq!(mini_hidpi.width, 300);
+        assert_eq!(mini_hidpi.height, 189);
+        assert!(is_inside_monitor(mini_hidpi, monitor));
+    }
+
+    #[test]
+    fn overlay_command_event_serde_supports_vote_skip_and_personal_duration() {
+        let vote_json = serde_json::json!({
+            "type": "vote_skip_state",
+            "voteSkip": {
+                "queueEntryId": "entry-1",
+                "votes": 1,
+                "required": 2
+            }
+        });
+        let parsed: OverlayCommandEvent =
+            serde_json::from_value(vote_json).expect("deserialize vote_skip_state");
+        assert!(matches!(
+            parsed,
+            OverlayCommandEvent::VoteSkipState { vote_skip: Some(_) }
+        ));
+        let reencoded = serde_json::to_value(&parsed).expect("serialize vote_skip_state");
+        assert_eq!(reencoded["type"], "vote_skip_state");
+        assert_eq!(reencoded["voteSkip"]["queueEntryId"], "entry-1");
+
+        let audio_json = serde_json::json!({
+            "type": "set_audio",
+            "volume": 0.7,
+            "muted": false,
+            "personalMaxVideoDurationSec": 30
+        });
+        let parsed_audio: OverlayCommandEvent =
+            serde_json::from_value(audio_json).expect("deserialize set_audio");
+        match parsed_audio {
+            OverlayCommandEvent::SetAudio {
+                personal_max_video_duration_sec,
+                ..
+            } => assert_eq!(personal_max_video_duration_sec, Some(30.0)),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let audio_clear_json = serde_json::json!({
+            "type": "set_audio",
+            "volume": 0.7,
+            "muted": false,
+            "personalMaxVideoDurationSec": null
+        });
+        let parsed_clear: OverlayCommandEvent =
+            serde_json::from_value(audio_clear_json).expect("deserialize set_audio null");
+        let reencoded_clear =
+            serde_json::to_value(&parsed_clear).expect("serialize set_audio null");
+        assert!(reencoded_clear.get("personalMaxVideoDurationSec").is_some());
+        assert!(reencoded_clear["personalMaxVideoDurationSec"].is_null());
+    }
+
+    #[test]
+    fn extra_height_grows_downward_clamps_to_monitor_and_strips_for_persistence() {
+        let monitor = primary_1080p();
+        let current = OverlayPosition {
+            x: 100,
+            y: 200,
+            width: 420,
+            height: 260,
+            target_area_logical: Some(100_000.0),
+        };
+
+        // Grow by 40 logical px at 1.0x scale -> keeps x, y, width unchanged.
+        let grown = compute_extra_height_rect(current, monitor, 0, 40, 1.0).expect("should grow");
+        assert_eq!(grown.x, 100);
+        assert_eq!(grown.y, 200);
+        assert_eq!(grown.width, 420);
+        assert_eq!(grown.height, 300);
+
+        // Shrink back to 0 -> restores exact original height.
+        let shrunk = compute_extra_height_rect(grown, monitor, 40, 0, 1.0).expect("should shrink");
+        assert_eq!(shrunk, current);
+
+        // No-op when unchanged.
+        assert!(compute_extra_height_rect(current, monitor, 40, 40, 1.0).is_none());
+
+        // Clamps extra_logical_px to 0..=160.
+        let capped =
+            compute_extra_height_rect(current, monitor, 0, 999, 1.0).expect("should clamp");
+        assert_eq!(capped.height, current.height + MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL);
+
+        // Shifts y upward only when bottom would clip past monitor work area.
+        let near_bottom = OverlayPosition {
+            x: 100,
+            y: 800,
+            width: 420,
+            height: 260,
+            target_area_logical: None,
+        };
+        let clamped_bottom =
+            compute_extra_height_rect(near_bottom, monitor, 0, 40, 1.0).expect("should shift y");
+        assert_eq!(clamped_bottom.height, 300);
+        assert_eq!(clamped_bottom.y, 780);
+        assert_eq!(clamped_bottom.y + clamped_bottom.height as i32, 1080);
+
+        // HiDPI 1.5x scaling and stripping extra height before persistence.
+        let grown_hidpi =
+            compute_extra_height_rect(current, monitor, 0, 40, 1.5).expect("hidpi grow");
+        assert_eq!(grown_hidpi.height, 320);
+        let stripped = strip_extra_height_from_rect(grown_hidpi, 40, 1.5);
+        assert_eq!(stripped, current);
     }
 }

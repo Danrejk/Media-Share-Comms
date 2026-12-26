@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -169,6 +169,30 @@ describe("liveFrameArchiver", () => {
       ]);
       expect(q1?.sizeBytes).toBeGreaterThan(0);
       expect(q2?.sizeBytes).toBeGreaterThan(0);
+
+      // A failing FFmpeg archive must not poison subsequent tasks and must clean up temp dirs.
+      const badPath = join(workDir, "bad.webm");
+      const recoveryPath = join(workDir, "recovery.webm");
+      await expect(
+        archiveLiveFramesToWebm({
+          packets: [makeFramePacket(Buffer.from("not-a-valid-jpeg"), 1000)],
+          outputPath: badPath,
+          totalDurationMs: 300,
+          tempParentDir: workDir,
+        }),
+      ).rejects.toThrow();
+
+      const afterError = await archiveLiveFramesToWebm({
+        packets: [makeFramePacket(jpeg, 1000), makeFramePacket(jpeg, 1150)],
+        outputPath: recoveryPath,
+        totalDurationMs: 300,
+        tempParentDir: workDir,
+      });
+      expect(afterError?.sizeBytes).toBeGreaterThan(0);
+
+      const leftovers = await readdir(workDir);
+      expect(leftovers.filter((name) => name.startsWith("msc-live-"))).toEqual([]);
+      expect(leftovers).not.toContain("bad.webm");
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }

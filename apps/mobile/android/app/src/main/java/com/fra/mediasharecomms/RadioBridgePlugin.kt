@@ -156,6 +156,24 @@ class RadioBridgePlugin : Plugin() {
     fun notifyClipMuteToggle(call: PluginCall) = call.resolve()
 
     @PluginMethod
+    fun notifyOverlayVoteSkip(call: PluginCall) {
+        val queueEntryId = call.getString("queueEntryId").orEmpty()
+        if (queueEntryId.isNotBlank()) {
+            emitOverlayVoteSkip(queueEntryId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun setOverlayMiniMode(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        val width = call.getInt("width")
+        val height = call.getInt("height")
+        RadioForegroundService.overlays?.setOverlayMiniMode(enabled, width, height)
+        call.resolve()
+    }
+
+    @PluginMethod
     fun pushChatOverlay(call: PluginCall) {
         call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushChatOverlay(it) }
         call.resolve()
@@ -254,6 +272,14 @@ class RadioBridgePlugin : Plugin() {
 
         fun emitRadioAction(type: String) {
             emitRawEvent("radio:action", JSONObject().put("type", type).toString())
+        }
+
+        fun emitOverlayVoteSkip(queueEntryId: String) {
+            val payload = JSONObject()
+                .put("type", "overlay_vote_skip")
+                .put("queueEntryId", queueEntryId)
+                .toString()
+            emitRawEvent("radio:action", payload)
         }
 
         fun emitShareIntent(shareJson: JSONObject) {

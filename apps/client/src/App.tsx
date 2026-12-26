@@ -132,7 +132,7 @@ import {
   loadLcdLevel,
   loadLiveBroadcastMode,
   loadMicGain,
-  loadMutedClipIds,
+  loadPersonalMaxVideoDurationSec,
   loadPresenceStatus,
   loadSavedCredentials,
   loadServerUrl,
@@ -142,7 +142,9 @@ import {
   loadTtsVolume,
   loadUiScale,
   loadVideoVolume,
+  MAX_PERSONAL_VIDEO_DURATION_SEC,
   MAX_UI_SCALE,
+  MIN_PERSONAL_VIDEO_DURATION_SEC,
   MIN_UI_SCALE,
   saveAudioSettings,
   saveAudioTone,
@@ -158,7 +160,7 @@ import {
   saveLcdLevel,
   saveLiveBroadcastMode,
   saveMicGain,
-  saveMutedClipIds,
+  savePersonalMaxVideoDurationSec,
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
@@ -257,9 +259,8 @@ function MainApp() {
   const [volume, setVolume] = useState<number>(initialAudio.volume);
   const [muted, setMuted] = useState<boolean>(initialAudio.muted);
   const [videoVolume, setVideoVolume] = useState<number>(() => loadVideoVolume());
-  const [mutedClipIds, setMutedClipIds] = useState<Set<string>>(
-    () => new Set(loadMutedClipIds()),
-  );
+  const [personalMaxVideoDurationSec, setPersonalMaxVideoDurationSec] =
+    useState<number | null>(() => loadPersonalMaxVideoDurationSec());
   const [sfxVolume, setSfxVolume] = useState<number>(() => loadSfxVolume());
   const [micGain, setMicGain] = useState<number>(() => loadMicGain());
   const [audioTone, setAudioTone] = useState<number>(() => loadAudioTone());
@@ -390,7 +391,13 @@ function MainApp() {
   const presenceRef = useRef<ActivePresenceStatus>(presence);
   const audioRef = useRef({ volume, muted });
   const videoVolumeRef = useRef(videoVolume);
-  const mutedClipIdsRef = useRef(mutedClipIds);
+  const personalMaxVideoDurationSecRef = useRef<number | null>(
+    personalMaxVideoDurationSec,
+  );
+  const historyErrorRef = useRef<string | null>(null);
+  const handleVoteSkipRef = useRef<((targetEntryId?: string) => Promise<void>) | null>(
+    null,
+  );
   const audioToneRef = useRef(audioTone);
   const clockOffsetRef = useRef<number>(0);
   const overlayHideTimersRef = useRef<Map<string, number>>(new Map());
@@ -575,7 +582,8 @@ function MainApp() {
   presenceRef.current = presence;
   audioRef.current = { volume, muted };
   videoVolumeRef.current = videoVolume;
-  mutedClipIdsRef.current = mutedClipIds;
+  personalMaxVideoDurationSecRef.current = personalMaxVideoDurationSec;
+  historyErrorRef.current = historyError;
   audioToneRef.current = audioTone;
 
   const resolveRoomNameById = useCallback((roomId: string): string | undefined => {
@@ -1068,8 +1076,8 @@ function MainApp() {
           volume: audioRef.current.volume,
           muted: audioRef.current.muted,
           videoVolume: videoVolumeRef.current,
-          mutedClipIds: Array.from(mutedClipIdsRef.current),
-      tone: audioToneRef.current,
+          tone: audioToneRef.current,
+          personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
         });
       });
     },
@@ -1132,8 +1140,8 @@ function MainApp() {
           volume: audioRef.current.volume,
           muted: audioRef.current.muted,
           videoVolume: videoVolumeRef.current,
-          mutedClipIds: Array.from(mutedClipIdsRef.current),
-      tone: audioToneRef.current,
+          tone: audioToneRef.current,
+          personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
         });
         await nativeBridge.sendOverlayCommand({
           type: "start",
@@ -1236,8 +1244,8 @@ function MainApp() {
       volume: clampedVol,
       muted: nextMuted,
       videoVolume: videoVolumeRef.current,
-      mutedClipIds: Array.from(mutedClipIdsRef.current),
       tone: audioToneRef.current,
+      personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
     });
     for (const entry of liveAudioReceiversRef.current.values()) {
       if (entry.radioFilter) {
@@ -1281,8 +1289,8 @@ function MainApp() {
       volume: audioRef.current.volume,
       muted: audioRef.current.muted,
       videoVolume: videoVolumeRef.current,
-      mutedClipIds: Array.from(mutedClipIdsRef.current),
       tone: clamped,
+      personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
     });
     for (const entry of liveAudioReceiversRef.current.values()) {
       entry.radioFilter?.setTone(clamped);
@@ -1314,29 +1322,29 @@ function MainApp() {
       volume: audioRef.current.volume,
       muted: audioRef.current.muted,
       videoVolume: clamped,
-      mutedClipIds: Array.from(mutedClipIdsRef.current),
       tone: audioToneRef.current,
+      personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
     });
   }, []);
 
-  const handleToggleClipMute = useCallback((mediaId: string) => {
-    const next = new Set(mutedClipIdsRef.current);
-    if (next.has(mediaId)) {
-      next.delete(mediaId);
-    } else {
-      next.add(mediaId);
-    }
-    mutedClipIdsRef.current = next;
-    setMutedClipIds(next);
-    saveMutedClipIds(next);
-    retroSounds.playClick();
+  const applyPersonalMaxVideoDurationSec = useCallback((nextSec: number | null) => {
+    const normalized =
+      nextSec === null
+        ? null
+        : Math.max(
+            MIN_PERSONAL_VIDEO_DURATION_SEC,
+            Math.min(MAX_PERSONAL_VIDEO_DURATION_SEC, Math.round(nextSec)),
+          );
+    setPersonalMaxVideoDurationSec(normalized);
+    personalMaxVideoDurationSecRef.current = normalized;
+    savePersonalMaxVideoDurationSec(normalized);
     void nativeBridge.sendOverlayCommand({
       type: "set_audio",
       volume: audioRef.current.volume,
       muted: audioRef.current.muted,
       videoVolume: videoVolumeRef.current,
-      mutedClipIds: Array.from(next),
       tone: audioToneRef.current,
+      personalMaxVideoDurationSec: normalized,
     });
   }, []);
 
@@ -1830,12 +1838,37 @@ function MainApp() {
     });
   }, [isTauri, playHologramInOnce]);
 
-  // Right-click on a playing video overlay toggles per-clip mute in main state.
+  // Forward active room vote-skip state to the overlay window so its HUD popup
+  // and dragbar counter stay in lockstep with the server.
   useEffect(() => {
-    return nativeBridge.onClipMuteToggle((mediaId) => {
-      handleToggleClipMute(mediaId);
+    void nativeBridge.sendOverlayCommand({
+      type: "vote_skip_state",
+      voteSkip,
     });
-  }, [handleToggleClipMute]);
+  }, [voteSkip]);
+
+  // Trigger Vote Skip from the overlay dragbar `×` button or HUD popup.
+  useEffect(() => {
+    return nativeBridge.onOverlayVoteSkip((queueEntryId) => {
+      void handleVoteSkipRef.current?.(queueEntryId);
+    });
+  }, []);
+
+  // Re-check WebSocket liveness whenever the app window wakes/becomes visible.
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        wsClientRef.current?.checkLiveness();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   // --- Two-way system tray action listener ---
   useEffect(() => {
@@ -1858,14 +1891,11 @@ function MainApp() {
           break;
         }
         case "request_quit": {
-          void Promise.race([
-            retroSounds.playBuddyOffline(),
-            new Promise<void>((resolve) => {
-              window.setTimeout(resolve, 1200);
-            }),
-          ]).finally(() => {
-            void nativeBridge.confirmQuit();
-          });
+          void ttsPlayer
+            .playShutdownAndWait()
+            .finally(() => {
+              void nativeBridge.confirmQuit();
+            });
           break;
         }
       }
@@ -2191,7 +2221,12 @@ function MainApp() {
           setUser(msg.user);
           if (systemOnlineAnnouncedForUserRef.current !== msg.user.id) {
             systemOnlineAnnouncedForUserRef.current = msg.user.id;
-            void retroSounds.playBuddyOnline();
+            ttsPlayer.setCredentials(serverBaseUrlRef.current, tokenRef.current);
+            ttsPlayer.enqueue("system_online");
+            ttsPlayer.preload("system_offline");
+          }
+          if (activeRoomIdRef.current) {
+            void fetchRoomHistory(activeRoomIdRef.current);
           }
           wsClientRef.current?.send({
             type: "presence:set",
@@ -2402,14 +2437,21 @@ function MainApp() {
             msg.userId !== userRef.current.id
           ) {
             const playAudio = !msg.muteSound;
+            const playTts = playAudio && !msg.muteTts;
             if (msg.status === "offline") {
               if (playAudio) {
-                void retroSounds.playBuddyOffline();
+                const sfxDone = retroSounds.playBuddyOffline();
+                if (playTts) {
+                  ttsPlayer.enqueue("offline", msg.username, sfxDone);
+                }
               }
               pushPresenceToast(msg.username, "wyszedł(a) offline.", "offline");
             } else {
               if (playAudio) {
-                void retroSounds.playBuddyOnline();
+                const sfxDone = retroSounds.playBuddyOnline();
+                if (playTts) {
+                  ttsPlayer.enqueue("online", msg.username, sfxDone);
+                }
               }
               pushPresenceToast(
                 msg.username,
@@ -2438,6 +2480,9 @@ function MainApp() {
         case "playback:start": {
           if (joinedRoomIdsRef.current.has(msg.roomId)) {
             dispatchOverlayStart(msg);
+            if (historyErrorRef.current) {
+              void fetchRoomHistory(msg.roomId);
+            }
           }
           break;
         }
@@ -2492,7 +2537,8 @@ function MainApp() {
             presenceRef.current !== "afk"
           ) {
             triggerNudgeShake();
-            void retroSounds.playPtt();
+            const sfxDone = retroSounds.playPtt();
+            ttsPlayer.enqueue("ptt", msg.from.username, sfxDone);
             pushPresenceToast(msg.from.username, "szturchnął(a) kanał!", "nudge");
           }
           break;
@@ -3077,7 +3123,7 @@ function MainApp() {
     startupUpdateCheckedForUserRef.current = null;
     systemOnlineAnnouncedForUserRef.current = null;
     if (currentToken) {
-      void retroSounds.playBuddyOffline();
+      void ttsPlayer.playShutdownAndWait();
     }
     clearAuthToken();
     if (isTauri) {
@@ -3313,8 +3359,8 @@ function MainApp() {
         volume: audioRef.current.volume,
         muted: audioRef.current.muted,
         videoVolume: videoVolumeRef.current,
-        mutedClipIds: Array.from(mutedClipIdsRef.current),
         tone: audioToneRef.current,
+        personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
       });
       await nativeBridge.sendOverlayCommand({
         type: "start",
@@ -3419,46 +3465,52 @@ function MainApp() {
     previousTimes?: number[],
   ): void {
     const nextId = (subscribeTriggerSeqRef.current += 1);
-    void retroSounds.playSubscribe();
     if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
-      void nativeBridge.pushSubscribeOverlay({ id: nextId }).catch((err: unknown) => {
-        const message =
-          err instanceof Error ? err.message : typeof err === "string" ? err : "";
-        if (message.includes("SUBSCRIBE_LIMIT_ACTIVE")) {
-          if (isLocal) {
-            if (previousTimes) {
-              subscribeSendTimesRef.current = previousTimes;
+      void nativeBridge
+        .pushSubscribeOverlay({ id: nextId })
+        .then(() => {
+          void retroSounds.playSubscribe();
+        })
+        .catch((err: unknown) => {
+          const message =
+            err instanceof Error ? err.message : typeof err === "string" ? err : "";
+          if (message.includes("SUBSCRIBE_LIMIT_ACTIVE")) {
+            if (isLocal) {
+              if (previousTimes) {
+                subscribeSendTimesRef.current = previousTimes;
+              }
+              retroSounds.playErrorBonk();
+              showTransientNotice(
+                `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
+                3000,
+              );
             }
-            retroSounds.playErrorBonk();
-            showTransientNotice(
-              `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
-              3000,
-            );
+            return;
           }
-          return;
-        }
-        if (message.includes("SUBSCRIBE_RATE_LIMIT")) {
-          if (isLocal) {
-            if (previousTimes) {
-              subscribeSendTimesRef.current = previousTimes;
+          if (message.includes("SUBSCRIBE_RATE_LIMIT")) {
+            if (isLocal) {
+              if (previousTimes) {
+                subscribeSendTimesRef.current = previousTimes;
+              }
+              const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
+              retroSounds.playErrorBonk();
+              showTransientNotice(
+                `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+                3000,
+              );
             }
-            const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
-            retroSounds.playErrorBonk();
-            showTransientNotice(
-              `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
-              3000,
-            );
+            return;
           }
-          return;
-        }
-        // Fallback to the in-window effect if the native window cannot open.
-        setSubscribeEffects((prev) => [...prev, nextId]);
-      });
+          // Fallback to the in-window effect if the native window cannot open.
+          void retroSounds.playSubscribe();
+          setSubscribeEffects((prev) => [...prev, nextId]);
+        });
       return;
     }
     if (isAndroid) {
       return;
     }
+    void retroSounds.playSubscribe();
     setSubscribeEffects((prev) => [...prev, nextId]);
   }
 
@@ -3574,18 +3626,30 @@ function MainApp() {
     }
   }
 
-  async function handleVoteSkip() {
-    if (!activeRoom || !token || !user || !nowPlaying) {
+  async function handleVoteSkip(targetEntryId?: string) {
+    const currentToken = tokenRef.current;
+    const currentUser = userRef.current;
+    const entryId = targetEntryId ?? nowPlaying?.queueEntryId;
+    if (!currentToken || !currentUser || !entryId) {
+      return;
+    }
+    const playbackForEntry = activePlaybacksRef.current.get(entryId);
+    const roomId =
+      playbackForEntry?.roomId ??
+      (activeRoom?.id && nowPlaying?.queueEntryId === entryId
+        ? activeRoom.id
+        : activeRoomIdRef.current);
+    if (!roomId) {
       return;
     }
     setVoteSkipSubmitting(true);
     setBannerError(null);
     try {
       const result = await apiClient.voteSkip(
-        serverBaseUrl,
-        token,
-        activeRoom.id,
-        { queueEntryId: nowPlaying.queueEntryId },
+        serverBaseUrlRef.current,
+        currentToken,
+        roomId,
+        { queueEntryId: entryId },
       );
       if (result.skipped) {
         updateRoomState(result.roomId, (prev) => ({ ...prev, voteSkip: null }));
@@ -3595,9 +3659,9 @@ function MainApp() {
             prev.voteSkip && prev.voteSkip.queueEntryId === result.queueEntryId
               ? prev.voteSkip.voterUserIds
               : [];
-          const nextVoters = baseVoters.includes(user.id)
+          const nextVoters = baseVoters.includes(currentUser.id)
             ? baseVoters
-            : [...baseVoters, user.id];
+            : [...baseVoters, currentUser.id];
           return {
             ...prev,
             voteSkip: {
@@ -3621,6 +3685,7 @@ function MainApp() {
       setVoteSkipSubmitting(false);
     }
   }
+  handleVoteSkipRef.current = handleVoteSkip;
 
   async function handleSendNudge() {
     if (!activeRoom || !token || nudgeCooldownSec > 0 || nudgeBusy) {
@@ -3796,6 +3861,18 @@ function MainApp() {
       return;
     }
     return nativeBridge.onAndroidRadioAction((action) => {
+      const actionType = (action as { type: string }).type;
+      if (actionType === "network_available") {
+        wsClientRef.current?.checkLiveness();
+        return;
+      }
+      if (actionType === "overlay_vote_skip") {
+        const entryId = (action as { queueEntryId?: unknown }).queueEntryId;
+        if (typeof entryId === "string" && entryId.length > 0) {
+          void handleVoteSkipRef.current?.(entryId);
+        }
+        return;
+      }
       switch (action.type) {
         case "toggle_overlay":
           handleToggleAndroidOverlay();
@@ -3860,8 +3937,8 @@ function MainApp() {
             volume: audioRef.current.volume,
             muted: audioRef.current.muted,
             videoVolume: videoVolumeRef.current,
-            mutedClipIds: Array.from(mutedClipIdsRef.current),
             tone: audioToneRef.current,
+            personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
           });
           await nativeBridge.sendOverlayCommand({
             type: "start",
@@ -4777,6 +4854,91 @@ function MainApp() {
                     </div>
                   </div>
 
+                  {/* Lokalny limit długości wideo */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="hw-silkscreen" style={{ fontSize: 8.5 }}>
+                      Lokalny limit długości wideo
+                    </span>
+                    <div
+                      className="hw-recessed"
+                      style={{
+                        padding: "7px 9px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 10.5, color: "#d6dce2" }}>
+                          {personalMaxVideoDurationSec === null
+                            ? "Limit serwera"
+                            : `Własny limit: ${personalMaxVideoDurationSec}s`}
+                        </span>
+                        <TactileKey
+                          active={personalMaxVideoDurationSec !== null}
+                          led={personalMaxVideoDurationSec !== null ? "amber" : "off"}
+                          onClick={() =>
+                            applyPersonalMaxVideoDurationSec(
+                              personalMaxVideoDurationSec === null ? 15 : null,
+                            )
+                          }
+                          style={{ minHeight: 22, padding: "1px 8px", fontSize: 9.5 }}
+                        >
+                          {personalMaxVideoDurationSec === null
+                            ? "Limit serwera"
+                            : "Własny"}
+                        </TactileKey>
+                      </div>
+                      {personalMaxVideoDurationSec !== null && (
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 42px",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          <input
+                            type="range"
+                            className="hw-range"
+                            min={MIN_PERSONAL_VIDEO_DURATION_SEC}
+                            max={MAX_PERSONAL_VIDEO_DURATION_SEC}
+                            step={1}
+                            value={personalMaxVideoDurationSec}
+                            aria-label="Lokalny limit długości wideo w sekundach"
+                            onChange={(e) =>
+                              applyPersonalMaxVideoDurationSec(
+                                Number(e.target.value),
+                              )
+                            }
+                            style={{ margin: 0 }}
+                          />
+                          <span
+                            style={{
+                              fontFamily: "var(--hw-font-mono)",
+                              fontSize: 9.5,
+                              textAlign: "right",
+                              color: "#ffd27d",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {personalMaxVideoDurationSec}s
+                          </span>
+                        </div>
+                      )}
+                      <span style={{ fontSize: 9.5, color: "#8b939c", lineHeight: 1.3 }}>
+                        Automatycznie zatrzymuje wideo na Twoim ekranie po wybranym czasie ({MIN_PERSONAL_VIDEO_DURATION_SEC}–{MAX_PERSONAL_VIDEO_DURATION_SEC}s). Nie wpływa na innych.
+                      </span>
+                    </div>
+                  </div>
+
                   {/* Skala interfejsu (desktop/web only; Android uses independent HUD overlay scale) */}
                   {!isAndroid && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -5141,8 +5303,6 @@ function MainApp() {
           voteSkipSubmitting={voteSkipSubmitting}
           cancellingEntryId={cancellingEntryId}
           history={history}
-          mutedClipIds={mutedClipIds}
-          onToggleClipMute={handleToggleClipMute}
           historyLoading={historyLoading}
           historyError={historyError}
           replayingId={replayingId}
@@ -5270,6 +5430,7 @@ export function App() {
       applyDocumentTheme(nextTheme);
     });
 
+    document.documentElement.classList.remove("subscribe-overlay-mode");
     document.body.classList.remove(
       "overlay-mode",
       "chat-overlay-mode",
@@ -5283,11 +5444,13 @@ export function App() {
     } else if (mode === "toast-overlay") {
       document.body.classList.add("toast-overlay-mode");
     } else if (mode === "subscribe-overlay") {
+      document.documentElement.classList.add("subscribe-overlay-mode");
       document.body.classList.add("subscribe-overlay-mode");
     }
 
     return () => {
       unsubscribeTheme();
+      document.documentElement.classList.remove("subscribe-overlay-mode");
       document.body.classList.remove(
         "overlay-mode",
         "chat-overlay-mode",

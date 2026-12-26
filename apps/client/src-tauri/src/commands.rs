@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::Emitter;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size};
+#[cfg(not(target_os = "windows"))]
+use tauri::{PhysicalPosition, PhysicalSize, Position};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_updater::UpdaterExt;
 
@@ -20,6 +20,55 @@ use crate::tray::{self, PresenceStatus};
 use crate::ui_scale;
 
 pub const UPDATER_PROGRESS_EVENT: &str = "updater:progress";
+pub const OVERLAY_VOTE_SKIP_EVENT: &str = "overlay:vote_skip";
+
+/// Minimum walkie-talkie body height excluding the collapsible antenna top zone
+/// (`820px` original minHeight - `208px` default top zone = `612px`).
+pub const MAIN_WINDOW_BODY_MIN_HEIGHT_LOGICAL: f64 = 612.0;
+
+/// Pure calculation for resizing the main window height as the antenna top zone
+/// expands/collapses while keeping the bottom edge strictly anchored in place.
+/// Returns `Some((new_x, new_y, new_w, new_h, min_h_logical, applied_delta))`.
+pub fn compute_main_window_antenna_resize(
+    current_x: i32,
+    current_y: i32,
+    current_w: u32,
+    current_h: u32,
+    delta_logical_px: f64,
+    target_top_zone_px: f64,
+    effective_scale: f64,
+) -> Option<(i32, i32, u32, u32, f64, i64)> {
+    if !delta_logical_px.is_finite() {
+        return None;
+    }
+    let scale = if effective_scale.is_finite() && effective_scale > 0.25 {
+        effective_scale
+    } else {
+        1.0
+    };
+    let delta_phys = (delta_logical_px * scale).round() as i32;
+    if delta_phys == 0 {
+        return None;
+    }
+
+    let clamped_top = if target_top_zone_px.is_finite() && target_top_zone_px > 0.0 {
+        target_top_zone_px.clamp(48.0, 420.0)
+    } else {
+        58.0
+    };
+    let min_logical_h =
+        (MAIN_WINDOW_BODY_MIN_HEIGHT_LOGICAL + clamped_top).max(ui_scale::MAIN_WINDOW_MIN_HEIGHT_LOGICAL);
+    let min_h_phys = (min_logical_h * scale).round().max(1.0) as u32;
+
+    let new_h = (i64::from(current_h) + i64::from(delta_phys))
+        .max(i64::from(min_h_phys))
+        .min(i64::from(u32::MAX)) as u32;
+    let applied_delta = i64::from(new_h) - i64::from(current_h);
+    let new_y = (i64::from(current_y) - applied_delta)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+
+    Some((current_x, new_y, current_w, new_h, min_logical_h, applied_delta))
+}
 
 /// Result returned by `check_update` matching `UpdateCheckResult` in `nativeBridge.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +151,98 @@ pub fn set_ui_scale(app: AppHandle, scale: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn set_main_window_antenna_height(
+    app: AppHandle,
+    delta_logical_px: f64,
+    target_top_zone_px: f64,
+) -> Result<(), String> {
+    if overlay::is_wayland_session() {
+        return Ok(());
+    }
+    let Some(main_window) = app.get_webview_window(overlay::MAIN_WINDOW_LABEL) else {
+        return Ok(());
+    };
+    let Ok(pos) = main_window.outer_position() else {
+        return Ok(());
+    };
+    let Ok(size) = main_window.outer_size() else {
+        return Ok(());
+    };
+    let ui_scale_val = ui_scale::current_scale(&app);
+    let os_scale = main_window.scale_factor().unwrap_or(1.0);
+    let effective_scale = os_scale * ui_scale_val;
+
+    let Some((new_x, new_y, new_w, new_h, min_logical_h, applied_delta)) =
+        compute_main_window_antenna_resize(
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            delta_logical_px,
+            target_top_zone_px,
+            effective_scale,
+        )
+    else {
+        return Ok(());
+    };
+
+    let min_size = Some(Size::Logical(LogicalSize::new(
+        ui_scale::MAIN_WINDOW_MIN_WIDTH_LOGICAL * ui_scale_val,
+        min_logical_h * ui_scale_val,
+    )));
+
+    if applied_delta == 0 {
+        let _ = main_window.set_min_size(min_size);
+        return Ok(());
+    }
+
+    if applied_delta < 0 {
+        let _ = main_window.set_min_size(min_size);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        };
+        let win = main_window.clone();
+        let _ = main_window.run_on_main_thread(move || {
+            if let Ok(raw_hwnd) = win.hwnd() {
+                let hwnd = raw_hwnd.0 as HWND;
+                // SAFETY: `hwnd` is a valid top-level window handle owned by this Tauri window,
+                // executed on the owning Win32 UI thread via `run_on_main_thread`.
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        new_x,
+                        new_y,
+                        new_w as i32,
+                        new_h as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+                if applied_delta > 0 {
+                    let _ = win.set_min_size(min_size);
+                }
+            }
+        });
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = main_window.set_position(Position::Physical(PhysicalPosition::new(new_x, new_y)));
+        let _ = main_window.set_size(Size::Physical(PhysicalSize::new(new_w, new_h)));
+        if applied_delta > 0 {
+            let _ = main_window.set_min_size(min_size);
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
 pub async fn show_overlay(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || overlay::show_overlay(&app, payload))
         .await
@@ -137,6 +278,39 @@ pub fn resize_overlay_for_aspect(
     height: u32,
 ) -> Result<(), String> {
     overlay::resize_overlay_for_aspect(&app, &window, width, height)
+}
+
+#[tauri::command]
+pub fn set_overlay_mini_mode(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<(), String> {
+    overlay::set_overlay_mini_mode(&app, &window, enabled, width, height)
+}
+
+#[tauri::command]
+pub fn set_overlay_extra_height(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    extra_logical_px: u32,
+) -> Result<(), String> {
+    overlay::set_overlay_extra_height(&app, &window, extra_logical_px)
+}
+
+#[tauri::command]
+pub fn notify_overlay_vote_skip(app: AppHandle, queue_entry_id: String) -> Result<(), String> {
+    if queue_entry_id.is_empty() {
+        return Ok(());
+    }
+    let _ = app.emit_to(
+        overlay::MAIN_WINDOW_LABEL,
+        OVERLAY_VOTE_SKIP_EVENT,
+        &queue_entry_id,
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -527,5 +701,51 @@ mod tests {
                 "contentLength": 65536
             })
         );
+    }
+
+    #[test]
+    fn main_window_antenna_resize_anchors_bottom_edge_and_clamps() {
+        // Collapse top zone from 208 -> 58 (delta = -150) at scale 1.0.
+        let (x, y, w, h, min_h, applied) =
+            compute_main_window_antenna_resize(100, 50, 500, 1000, -150.0, 58.0, 1.0)
+                .expect("should resize");
+        assert_eq!(x, 100);
+        assert_eq!(w, 500);
+        assert_eq!(h, 850);
+        assert_eq!(y, 200);
+        assert_eq!(applied, -150);
+        assert_eq!(y + h as i32, 50 + 1000);
+        assert_eq!(min_h, 670.0);
+
+        // Extend top zone back up 58 -> 208 (delta = +150) at scale 1.0.
+        let (_, y2, _, h2, min_h2, applied2) =
+            compute_main_window_antenna_resize(100, y, 500, h, 150.0, 208.0, 1.0)
+                .expect("should resize back");
+        assert_eq!(h2, 1000);
+        assert_eq!(y2, 50);
+        assert_eq!(applied2, 150);
+        assert_eq!(min_h2, 820.0);
+
+        // Clamping when shrinking below minimum body + top zone still anchors bottom edge.
+        let (_, yc, _, hc, _, applied_c) =
+            compute_main_window_antenna_resize(100, 200, 500, 720, -150.0, 58.0, 1.0)
+                .expect("should clamp");
+        assert_eq!(hc, 670);
+        assert_eq!(applied_c, -50);
+        assert_eq!(yc, 250);
+        assert_eq!(yc + hc as i32, 200 + 720);
+
+        // Zero delta or NaN returns None.
+        assert!(compute_main_window_antenna_resize(0, 0, 500, 1000, 0.0, 208.0, 1.0).is_none());
+        assert!(compute_main_window_antenna_resize(0, 0, 500, 1000, f64::NAN, 208.0, 1.0).is_none());
+
+        // Scales delta and minimum height correctly on HiDPI (1.5x).
+        let (_, ys, _, hs, _, applied_s) =
+            compute_main_window_antenna_resize(0, 100, 750, 1500, -100.0, 58.0, 1.5)
+                .expect("hidpi resize");
+        assert_eq!(applied_s, -150);
+        assert_eq!(hs, 1350);
+        assert_eq!(ys, 250);
+        assert_eq!(ys + hs as i32, 1600);
     }
 }

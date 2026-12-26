@@ -289,7 +289,14 @@ export class TtsAnnouncementPlayer {
         }
         return null;
       })
-      .catch(() => null)
+      .catch((err: unknown) => {
+        console.warn("[ttsPlayer] Failed to fetch TTS announcement:", {
+          kind,
+          username,
+          error: err,
+        });
+        return null;
+      })
       .finally(() => {
         this.inFlightFetches.delete(key);
       });
@@ -349,8 +356,8 @@ export class TtsAnnouncementPlayer {
         await this.customPlayback(audioData, this.volume, (cancel) => {
           this.cancelCurrentPlayback = cancel;
         });
-      } catch {
-        // Ignore playback failures.
+      } catch (err: unknown) {
+        console.warn("[ttsPlayer] Custom playback failed:", err);
       } finally {
         this.cancelCurrentPlayback = null;
       }
@@ -384,15 +391,20 @@ export class TtsAnnouncementPlayer {
         this.ctx = new AudioCtx();
       }
       if (this.ctx.state === "suspended") {
-        void this.ctx.resume().catch(() => {});
+        void this.ctx.resume().catch((err: unknown) => {
+          console.warn("[ttsPlayer] AudioContext resume failed:", err);
+        });
       }
       const sinkId = loadDefaultAudioOutputId();
       const ctxWithSink = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
       if (sinkId && typeof ctxWithSink.setSinkId === "function") {
-        void ctxWithSink.setSinkId(sinkId).catch(() => {});
+        void ctxWithSink.setSinkId(sinkId).catch((err: unknown) => {
+          console.warn("[ttsPlayer] AudioContext setSinkId failed:", err);
+        });
       }
       return this.ctx;
-    } catch {
+    } catch (err: unknown) {
+      console.warn("[ttsPlayer] Failed to create AudioContext:", err);
       return null;
     }
   }
@@ -455,12 +467,14 @@ export class TtsAnnouncementPlayer {
             done();
           };
           source.start(0);
-        } catch {
+        } catch (err: unknown) {
+          console.warn("[ttsPlayer] Web Audio source playback failed:", err);
           done();
         }
       });
       return true;
-    } catch {
+    } catch (err: unknown) {
+      console.warn("[ttsPlayer] Web Audio decode/playback failed, falling back:", err);
       return false;
     }
   }
@@ -492,7 +506,9 @@ export class TtsAnnouncementPlayer {
         const sinkId = loadDefaultAudioOutputId();
         const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
         if (sinkId && typeof audioWithSink.setSinkId === "function") {
-          void audioWithSink.setSinkId(sinkId).catch(() => {});
+          void audioWithSink.setSinkId(sinkId).catch((err: unknown) => {
+            console.warn("[ttsPlayer] HTMLAudio setSinkId failed:", err);
+          });
         }
         audio.volume = clamp01(this.volume);
         const timer = globalThis.setTimeout(done, 15_000);
@@ -511,11 +527,16 @@ export class TtsAnnouncementPlayer {
           done();
         };
         audio.onended = finish;
-        audio.onerror = finish;
-        void audio.play().catch(() => {
+        audio.onerror = () => {
+          console.warn("[ttsPlayer] HTMLAudio element error during playback");
+          finish();
+        };
+        void audio.play().catch((err: unknown) => {
+          console.warn("[ttsPlayer] HTMLAudio play() failed:", err);
           finish();
         });
-      } catch {
+      } catch (err: unknown) {
+        console.warn("[ttsPlayer] HTMLAudio setup failed:", err);
         done();
       }
     });
