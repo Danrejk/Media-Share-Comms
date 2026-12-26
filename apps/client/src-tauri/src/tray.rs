@@ -14,6 +14,7 @@ pub const TRAY_ID: &str = "media-share-comms-tray";
 pub const TRAY_ACTION_EVENT: &str = "tray:action";
 
 pub const MENU_ID_TOGGLE_WINDOW: &str = "tray_toggle_window";
+pub const MENU_ID_REPLAY_LAST: &str = "tray_replay_last";
 pub const MENU_ID_TOGGLE_MUTE: &str = "tray_toggle_mute";
 pub const MENU_ID_TOGGLE_AFK: &str = "tray_toggle_afk";
 pub const MENU_ID_CHECK_UPDATES: &str = "tray_check_updates";
@@ -33,6 +34,7 @@ pub enum PresenceStatus {
 pub enum TrayActionEvent {
     ToggleMute,
     SetPresence { status: PresenceStatus },
+    ReplayLast,
     CheckUpdates,
     FocusMain,
     RequestQuit,
@@ -161,6 +163,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let replay_last_item = MenuItem::with_id(
+        app,
+        MENU_ID_REPLAY_LAST,
+        "Powtórz ostatni klip (Repeat)",
+        true,
+        None::<&str>,
+    )?;
     let mute_item = CheckMenuItem::with_id(
         app,
         MENU_ID_TOGGLE_MUTE,
@@ -191,6 +200,7 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &toggle_window_item,
+            &replay_last_item,
             &mute_item,
             &afk_item,
             &check_updates_item,
@@ -219,6 +229,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_ID_TOGGLE_WINDOW => {
                 toggle_main_window(app);
+            }
+            MENU_ID_REPLAY_LAST => {
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::ReplayLast,
+                );
             }
             MENU_ID_TOGGLE_MUTE => {
                 let Some(state) = app.try_state::<TrayState>() else {
@@ -383,6 +400,10 @@ mod tests {
                     status: PresenceStatus::Online,
                 },
                 serde_json::json!({ "type": "set_presence", "status": "online" }),
+            ),
+            (
+                TrayActionEvent::ReplayLast,
+                serde_json::json!({ "type": "replay_last" }),
             ),
             (
                 TrayActionEvent::CheckUpdates,

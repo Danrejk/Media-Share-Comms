@@ -6,6 +6,12 @@ import { pickRandomCallVariant, type CallVariant } from "../../utils/sideSignals
 import { selectLastPlayedEntry } from "../../utils/mediaLimits";
 import { LedPip } from "../hardware/LedPip";
 
+export interface SideSignalsLedState {
+  ack: boolean;
+  call: boolean;
+  sub: boolean;
+}
+
 function ReplayIcon() {
   return (
     <svg
@@ -24,73 +30,54 @@ function ReplayIcon() {
   );
 }
 
-function BellIcon() {
-  return (
-    <svg
-      className="hw-side-key-icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12 6.4a4 4 0 0 0-8 0c0 4.2-1.7 5.2-1.7 5.2h11.4S12 10.6 12 6.4Z" />
-      <path d="M6.4 13.2a1.8 1.8 0 0 0 3.2 0" />
-    </svg>
-  );
-}
-
 export interface SideQuickKeysProps {
-  history: readonly QueueEntry[];
-  onOpenPreview: (entry: QueueEntry) => void;
   activeRoom: RoomSummary | null;
   wsStatus: WsConnectionStatus;
+  subscribeDisabled?: boolean;
+  subscribeCooldownSec?: number;
   onSendRoomSignal: (kind: RoomSignalKind) => boolean;
   onTriggerSubscribe: () => void;
+  onLedStateChange?: (state: SideSignalsLedState) => void;
 }
 
 export function SideQuickKeys({
-  history,
-  onOpenPreview,
   activeRoom,
   wsStatus,
+  subscribeDisabled = false,
+  subscribeCooldownSec = 0,
   onSendRoomSignal,
   onTriggerSubscribe,
+  onLedStateChange,
 }: SideQuickKeysProps) {
-  const [replayDone, setReplayDone] = useState(false);
   const [ackCooling, setAckCooling] = useState(false);
   const [callCooling, setCallCooling] = useState(false);
-  const replayTimerRef = useRef<number | null>(null);
+  const [subFlashing, setSubFlashing] = useState(false);
   const ackTimerRef = useRef<number | null>(null);
   const callTimerRef = useRef<number | null>(null);
+  const subTimerRef = useRef<number | null>(null);
   const lastCallVariantRef = useRef<CallVariant | null>(null);
 
   useEffect(() => {
+    onLedStateChange?.({
+      ack: ackCooling,
+      call: callCooling,
+      sub: subFlashing,
+    });
+  }, [ackCooling, callCooling, subFlashing, onLedStateChange]);
+
+  useEffect(() => {
     return () => {
-      if (replayTimerRef.current !== null) {
-        window.clearTimeout(replayTimerRef.current);
-      }
       if (ackTimerRef.current !== null) {
         window.clearTimeout(ackTimerRef.current);
       }
       if (callTimerRef.current !== null) {
         window.clearTimeout(callTimerRef.current);
       }
+      if (subTimerRef.current !== null) {
+        window.clearTimeout(subTimerRef.current);
+      }
     };
   }, []);
-
-  const lastPlayedEntry = useMemo(
-    () => selectLastPlayedEntry(history),
-    [history],
-  );
-  const replayDisabled = !activeRoom || !lastPlayedEntry;
-  const replayTitle = !activeRoom
-    ? "Dołącz do kanału, aby otworzyć podgląd"
-    : !lastPlayedEntry
-      ? "Brak ostatniego zagranego klipu w historii"
-      : `Otwórz podgląd: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
 
   const sendQuickSignal = (signal: "ACK" | "CALL") => {
     if (!activeRoom || wsStatus !== "connected") {
@@ -131,107 +118,185 @@ export function SideQuickKeys({
     }
   };
 
+  const isSubDisabled =
+    !activeRoom || wsStatus !== "connected" || subscribeDisabled;
+  const subTitle = !activeRoom
+    ? "Dołącz do kanału, aby wysłać SUBSCRIBE"
+    : wsStatus !== "connected"
+      ? "Brak połączenia z kanałem"
+      : subscribeDisabled
+        ? subscribeCooldownSec > 0
+          ? `Limit SUBSCRIBE — odczekaj ${subscribeCooldownSec}s`
+          : "Limit SUBSCRIBE — zbyt wiele aktywnych efektów"
+        : "Subskrybuj — efekt na ekranie i dzwonek u wszystkich w pokoju";
+
   return (
     <div className="hw-side-keys" aria-label="Szybkie klawisze radia">
+      {/* Dual Rocker Switch in True Side Profile (ACK top / CALL bottom) */}
+      <div className="hw-side-rocker" role="group" aria-label="Sygnały ACK i CALL">
+        <button
+          type="button"
+          className="hw-side-key hw-side-rocker-half hw-side-rocker-half--top"
+          disabled={!activeRoom || wsStatus !== "connected" || ackCooling}
+          data-pressed={ackCooling ? "true" : undefined}
+          aria-label="Potwierdź odbiór (ACK)"
+          title={
+            !activeRoom
+              ? "Dołącz do kanału, aby nadać ACK"
+              : wsStatus !== "connected"
+                ? "Brak połączenia z kanałem"
+                : ackCooling
+                  ? "ACK wysłane — odczekaj chwilę"
+                  : "Potwierdź odbiór — nadaj sygnał ACK"
+          }
+          onClick={() => sendQuickSignal("ACK")}
+        >
+          <span className="hw-side-rocker-cap hw-side-rocker-cap--top" aria-hidden="true" />
+          <span className="hw-side-mobile-label" aria-hidden="true">
+            <LedPip
+              state={ackCooling ? "green" : "off"}
+              pulse={ackCooling}
+              label="Stan ACK"
+            />
+            <span className="hw-side-key-label">ACK</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className="hw-side-key hw-side-key--amber hw-side-rocker-half hw-side-rocker-half--bot"
+          disabled={!activeRoom || wsStatus !== "connected" || callCooling}
+          data-pressed={callCooling ? "true" : undefined}
+          aria-label="Wywołaj kanał (CALL — losowy dzwonek)"
+          title={
+            !activeRoom
+              ? "Dołącz do kanału, aby nadać CALL"
+              : wsStatus !== "connected"
+                ? "Brak połączenia z kanałem"
+                : callCooling
+                  ? "CALL nadany — odczekaj chwilę"
+                  : "Wywołaj kanał — losowy dzwonek (1 z 3)"
+          }
+          onClick={() => sendQuickSignal("CALL")}
+        >
+          <span className="hw-side-rocker-cap hw-side-rocker-cap--bot" aria-hidden="true" />
+          <span className="hw-side-mobile-label hw-side-mobile-label--amber" aria-hidden="true">
+            <LedPip
+              state={callCooling ? "amber" : "off"}
+              pulse={callCooling}
+              label="Stan CALL"
+            />
+            <span className="hw-side-key-label">CALL</span>
+          </span>
+        </button>
+      </div>
+
+      {/* Recessed Red Dome Profile Button (SUBSCRIBE) */}
       <button
         type="button"
-        className="hw-side-key"
-        disabled={replayDisabled}
-        data-pressed={replayDone ? "true" : undefined}
-        aria-label="Otwórz podgląd ostatniego zagranego klipu"
-        title={replayTitle}
+        className="hw-side-key hw-side-key--red hw-side-sub"
+        aria-label="Subskrybuj (efekt wideo + dzwonek)"
+        disabled={isSubDisabled}
+        data-pressed={subFlashing ? "true" : undefined}
+        title={subTitle}
         onClick={() => {
-          if (replayDisabled || !lastPlayedEntry) {
+          if (isSubDisabled) {
             return;
           }
           retroSounds.playClick();
-          onOpenPreview(lastPlayedEntry);
-          setReplayDone(true);
-          if (replayTimerRef.current !== null) {
-            window.clearTimeout(replayTimerRef.current);
-          }
-          replayTimerRef.current = window.setTimeout(() => {
-            replayTimerRef.current = null;
-            setReplayDone(false);
-          }, 1500);
-        }}
-      >
-        <LedPip
-          state={replayDone ? "green" : "off"}
-          label="Stan podglądu"
-        />
-        <ReplayIcon />
-      </button>
-
-      <button
-        type="button"
-        className="hw-side-key"
-        disabled={!activeRoom || wsStatus !== "connected" || ackCooling}
-        data-pressed={ackCooling ? "true" : undefined}
-        aria-label="Potwierdź odbiór (ACK)"
-        title={
-          !activeRoom
-            ? "Dołącz do kanału, aby nadać ACK"
-            : wsStatus !== "connected"
-              ? "Brak połączenia z kanałem"
-              : ackCooling
-                ? "ACK wysłane — odczekaj chwilę"
-                : "Potwierdź odbiór — nadaj sygnał ACK"
-        }
-        onClick={() => sendQuickSignal("ACK")}
-      >
-        <LedPip
-          state={ackCooling ? "amber" : "off"}
-          pulse={ackCooling}
-          label="Stan ACK"
-        />
-        <span className="hw-side-key-label">ACK</span>
-      </button>
-
-      <button
-        type="button"
-        className="hw-side-key hw-side-key--amber"
-        disabled={!activeRoom || wsStatus !== "connected" || callCooling}
-        data-pressed={callCooling ? "true" : undefined}
-        aria-label="Wywołaj kanał (CALL — losowy dzwonek)"
-        title={
-          !activeRoom
-            ? "Dołącz do kanału, aby nadać CALL"
-            : wsStatus !== "connected"
-              ? "Brak połączenia z kanałem"
-              : callCooling
-                ? "CALL nadany — odczekaj chwilę"
-                : "Wywołaj kanał — losowy dzwonek (1 z 3)"
-        }
-        onClick={() => sendQuickSignal("CALL")}
-      >
-        <LedPip
-          state={callCooling ? "amber" : "off"}
-          pulse={callCooling}
-          label="Stan CALL"
-        />
-        <span className="hw-side-key-label">CALL</span>
-      </button>
-
-      <button
-        type="button"
-        className="hw-side-key hw-side-key--red"
-        aria-label="Subskrybuj (efekt wideo + dzwonek)"
-        disabled={!activeRoom || wsStatus !== "connected"}
-        title={
-          !activeRoom
-            ? "Dołącz do kanału, aby wysłać SUBSCRIBE"
-            : wsStatus !== "connected"
-              ? "Brak połączenia z kanałem"
-              : "Subskrybuj — efekt na ekranie i dzwonek u wszystkich w pokoju"
-        }
-        onClick={() => {
-          retroSounds.playClick();
           onTriggerSubscribe();
+          setSubFlashing(true);
+          if (subTimerRef.current !== null) {
+            window.clearTimeout(subTimerRef.current);
+          }
+          subTimerRef.current = window.setTimeout(() => {
+            subTimerRef.current = null;
+            setSubFlashing(false);
+          }, 1200);
         }}
       >
-        <BellIcon />
+        <span className="hw-side-sub-cap" aria-hidden="true" />
+        <span className="hw-side-mobile-label hw-side-mobile-label--red" aria-hidden="true">
+          <LedPip
+            state={subFlashing ? "red" : "off"}
+            pulse={subFlashing}
+            label="Stan SUBSCRIBE"
+          />
+          <span className="hw-side-key-label">SUB</span>
+        </span>
       </button>
     </div>
+  );
+}
+
+export interface SideRepeatKeyProps {
+  history: readonly QueueEntry[];
+  activeRoom: RoomSummary | null;
+  onOpenPreview: (entry: QueueEntry) => void;
+  onRepeatActiveChange?: (active: boolean) => void;
+}
+
+export function SideRepeatKey({
+  history,
+  activeRoom,
+  onOpenPreview,
+  onRepeatActiveChange,
+}: SideRepeatKeyProps) {
+  const [replayDone, setReplayDone] = useState(false);
+  const replayTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    onRepeatActiveChange?.(replayDone);
+  }, [replayDone, onRepeatActiveChange]);
+
+  useEffect(() => {
+    return () => {
+      if (replayTimerRef.current !== null) {
+        window.clearTimeout(replayTimerRef.current);
+      }
+    };
+  }, []);
+
+  const lastPlayedEntry = useMemo(
+    () => selectLastPlayedEntry(history),
+    [history],
+  );
+  const replayDisabled = !activeRoom || !lastPlayedEntry;
+  const replayTitle = !activeRoom
+    ? "Dołącz do kanału, aby powtórzyć ostatni klip"
+    : !lastPlayedEntry
+      ? "Brak ostatniego zagranego klipu w historii"
+      : `Powtórz ostatni klip: ${lastPlayedEntry.media.title} (od ${lastPlayedEntry.media.sender.username})`;
+
+  return (
+    <button
+      type="button"
+      className="hw-wt-right-repeat"
+      disabled={replayDisabled}
+      data-pressed={replayDone ? "true" : undefined}
+      aria-label="Powtórz ostatni zagrany klip (Repeat)"
+      title={replayTitle}
+      onClick={() => {
+        if (replayDisabled || !lastPlayedEntry) {
+          return;
+        }
+        retroSounds.playClick();
+        onOpenPreview(lastPlayedEntry);
+        setReplayDone(true);
+        if (replayTimerRef.current !== null) {
+          window.clearTimeout(replayTimerRef.current);
+        }
+        replayTimerRef.current = window.setTimeout(() => {
+          replayTimerRef.current = null;
+          setReplayDone(false);
+        }, 1500);
+      }}
+    >
+      <span className="hw-wt-right-repeat-collar" aria-hidden="true" />
+      <span className="hw-wt-right-repeat-cap" aria-hidden="true" />
+      <span className="hw-wt-right-repeat-mobile" aria-hidden="true">
+        <ReplayIcon />
+      </span>
+    </button>
   );
 }

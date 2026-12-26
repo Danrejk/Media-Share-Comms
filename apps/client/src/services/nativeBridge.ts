@@ -97,6 +97,7 @@ export interface PresenceToastPayload {
 export type TrayActionEvent =
   | { type: "toggle_mute" }
   | { type: "set_presence"; status: ActivePresenceStatus }
+  | { type: "replay_last" }
   | { type: "check_updates" }
   | { type: "focus_main" }
   | { type: "request_quit" };

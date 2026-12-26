@@ -64,7 +64,11 @@ import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
 import { WalkieTalkieShell } from "./components/hardware/WalkieTalkieShell";
 import { MediaDeck } from "./components/transceiver/MediaDeck";
-import { SideQuickKeys } from "./components/transceiver/SideQuickKeys";
+import {
+  SideQuickKeys,
+  SideRepeatKey,
+  type SideSignalsLedState,
+} from "./components/transceiver/SideQuickKeys";
 import {
   SubscribeEffectOverlay,
   SubscribeEffectWindow,
@@ -176,6 +180,7 @@ import {
   CLIENT_VERSION,
   clampImageDisplaySec,
   resolveAuthenticatedMediaUrl,
+  selectLastPlayedEntry,
   shouldPlayOverlayForEvent,
 } from "./utils/mediaLimits";
 import { computeTargetPositionMs } from "./utils/playbackSync";
@@ -237,6 +242,14 @@ function MainApp() {
   // --- Auth & connection state ---
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(() => loadServerUrl());
   const [subscribeEffects, setSubscribeEffects] = useState<number[]>([]);
+  const [subscribeLockedUntilMs, setSubscribeLockedUntilMs] = useState<number>(0);
+  const [subscribeCooldownSec, setSubscribeCooldownSec] = useState<number>(0);
+  const [sideSignalsLed, setSideSignalsLed] = useState<SideSignalsLedState>({
+    ack: false,
+    call: false,
+    sub: false,
+  });
+  const [repeatLedActive, setRepeatLedActive] = useState<boolean>(false);
   const subscribeTriggerSeqRef = useRef(0);
   const subscribeSendTimesRef = useRef<number[]>([]);
   const [token, setToken] = useState<string | null>(() => loadAuthToken());
@@ -405,6 +418,8 @@ function MainApp() {
   const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const activeLocalPreviewEntryIdsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef<RoomSummary | null>(null);
+  const historyRef = useRef<QueueEntry[]>([]);
+  const handlePreviewHistoryItemRef = useRef<((entry: QueueEntry) => void) | null>(null);
   const handleSubmitLinkRef = useRef<
     ((payload: SubmitLinkPayload) => Promise<boolean>) | null
   >(null);
@@ -1870,6 +1885,33 @@ function MainApp() {
     };
   }, []);
 
+  // --- Subscribe rate-limit lock countdown ---
+  useEffect(() => {
+    if (subscribeLockedUntilMs <= 0) {
+      setSubscribeCooldownSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const remainingMs = subscribeLockedUntilMs - Date.now();
+      if (remainingMs <= 0) {
+        setSubscribeLockedUntilMs(0);
+        setSubscribeCooldownSec(0);
+        return false;
+      }
+      setSubscribeCooldownSec(Math.max(1, Math.ceil(remainingMs / 1000)));
+      return true;
+    };
+    if (!updateRemaining()) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (!updateRemaining()) {
+        window.clearInterval(timer);
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [subscribeLockedUntilMs]);
+
   // --- Two-way system tray action listener ---
   useEffect(() => {
     const handleTrayAction = (action: TrayActionEvent) => {
@@ -1880,6 +1922,14 @@ function MainApp() {
         }
         case "set_presence": {
           applyPresence(action.status);
+          break;
+        }
+        case "replay_last": {
+          const lastEntry = selectLastPlayedEntry(historyRef.current);
+          if (activeRoomRef.current && lastEntry) {
+            retroSounds.playClick();
+            handlePreviewHistoryItemRef.current?.(lastEntry);
+          }
           break;
         }
         case "check_updates": {
@@ -3479,6 +3529,7 @@ function MainApp() {
               if (previousTimes) {
                 subscribeSendTimesRef.current = previousTimes;
               }
+              setSubscribeLockedUntilMs(Date.now() + 3000);
               retroSounds.playErrorBonk();
               showTransientNotice(
                 `Limit SUBSCRIBE: maksymalnie ${SUBSCRIBE_MAX_CONCURRENT} efektów naraz.`,
@@ -3493,9 +3544,11 @@ function MainApp() {
                 subscribeSendTimesRef.current = previousTimes;
               }
               const retrySec = Number.parseInt(message.split(":")[1] ?? "60", 10);
+              const safeRetrySec = Number.isFinite(retrySec) && retrySec > 0 ? retrySec : 60;
+              setSubscribeLockedUntilMs(Date.now() + safeRetrySec * 1000);
               retroSounds.playErrorBonk();
               showTransientNotice(
-                `Limit SUBSCRIBE: odczekaj ${Number.isFinite(retrySec) ? retrySec : 60}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
+                `Limit SUBSCRIBE: odczekaj ${safeRetrySec}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
                 3000,
               );
             }
@@ -3544,6 +3597,7 @@ function MainApp() {
           3000,
         );
       } else {
+        setSubscribeLockedUntilMs(nowMs + check.retryAfterSec * 1000);
         showTransientNotice(
           `Limit SUBSCRIBE: odczekaj ${check.retryAfterSec}s (maks. ${SUBSCRIBE_MAX_PER_WINDOW} na minutę).`,
           3000,
@@ -3562,7 +3616,16 @@ function MainApp() {
     }
 
     const previousTimes = subscribeSendTimesRef.current;
-    subscribeSendTimesRef.current = [...previousTimes, nowMs];
+    const nextTimes = [...previousTimes, nowMs];
+    subscribeSendTimesRef.current = nextTimes;
+    const afterCheck = evaluateSubscribeLimit(
+      nextTimes,
+      activeCount + (isTauri ? 0 : 1),
+      nowMs,
+    );
+    if (!afterCheck.allowed && afterCheck.reason === "rate") {
+      setSubscribeLockedUntilMs(nowMs + afterCheck.retryAfterSec * 1000);
+    }
     triggerSubscribeEffect(true, previousTimes);
   }
 
@@ -4146,6 +4209,8 @@ function MainApp() {
   }
 
   activeRoomRef.current = activeRoom;
+  historyRef.current = history;
+  handlePreviewHistoryItemRef.current = handlePreviewHistoryItem;
   handleSubmitLinkRef.current = handleSubmitLink;
   handleUploadFileRef.current = handleUploadFile;
 
@@ -4306,14 +4371,33 @@ function MainApp() {
         muted={muted}
         sfxVolume={sfxVolume}
         presence={presence}
+        sideLedState={{
+          ack: sideSignalsLed.ack,
+          call: sideSignalsLed.call,
+          sub: sideSignalsLed.sub,
+          repeat: repeatLedActive,
+          repeatDisabled: !activeRoom || selectLastPlayedEntry(history) === null,
+        }}
         sideActions={
           <SideQuickKeys
-            history={history}
-            onOpenPreview={(entry) => handlePreviewHistoryItem(entry)}
             activeRoom={activeRoom}
             wsStatus={wsStatus}
+            subscribeDisabled={
+              subscribeCooldownSec > 0 ||
+              (!isTauri && subscribeEffects.length >= SUBSCRIBE_MAX_CONCURRENT)
+            }
+            subscribeCooldownSec={subscribeCooldownSec}
             onSendRoomSignal={handleSendRoomSignal}
             onTriggerSubscribe={handleTriggerSubscribe}
+            onLedStateChange={setSideSignalsLed}
+          />
+        }
+        rightMidAction={
+          <SideRepeatKey
+            history={history}
+            activeRoom={activeRoom}
+            onOpenPreview={(entry) => handlePreviewHistoryItem(entry)}
+            onRepeatActiveChange={setRepeatLedActive}
           />
         }
         onSendNudge={() => void handleSendNudge()}

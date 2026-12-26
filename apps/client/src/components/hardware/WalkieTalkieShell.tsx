@@ -71,6 +71,14 @@ export interface WalkieTalkieShellProps {
   onToggleAndroidRadioPower?: () => void;
   modalOverlay?: ReactNode;
   sideActions?: ReactNode;
+  rightMidAction?: ReactNode;
+  sideLedState?: {
+    ack?: boolean;
+    call?: boolean;
+    sub?: boolean;
+    repeat?: boolean;
+    repeatDisabled?: boolean;
+  };
   children: ReactNode;
 }
 
@@ -327,6 +335,8 @@ export function WalkieTalkieShell({
   onToggleAndroidRadioPower,
   modalOverlay,
   sideActions,
+  rightMidAction,
+  sideLedState,
   children,
 }: WalkieTalkieShellProps) {
   const isAndroid = isAndroidMobile();
@@ -342,7 +352,21 @@ export function WalkieTalkieShell({
   const [committedTopZoneHeight, setCommittedTopZoneHeight] = useState<number>(
     () => (isAndroid ? MIN_TOP_ZONE_HEIGHT : computeTopZoneHeight(antenna)),
   );
-  const prevTopZoneHeightRef = useRef<number>(ANTENNA_TOP_ZONE_HEIGHT);
+  const TOP_ZONE_SESSION_KEY = "msc:main_window_top_zone_px";
+  const prevTopZoneHeightRef = useRef<number>(
+    (() => {
+      try {
+        const raw = window.sessionStorage.getItem(TOP_ZONE_SESSION_KEY);
+        const parsed = raw !== null ? Number(raw) : Number.NaN;
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return parsed;
+        }
+      } catch {
+        // Ignore sessionStorage errors.
+      }
+      return ANTENNA_TOP_ZONE_HEIGHT;
+    })(),
+  );
 
   const commitTopZoneHeight = (nextHeight: number) => {
     if (isAndroid) {
@@ -355,6 +379,11 @@ export function WalkieTalkieShell({
     }
     const delta = nextHeight - prev;
     prevTopZoneHeightRef.current = nextHeight;
+    try {
+      window.sessionStorage.setItem(TOP_ZONE_SESSION_KEY, String(nextHeight));
+    } catch {
+      // Ignore sessionStorage errors.
+    }
     void nativeBridge.setMainWindowTopZoneHeight(delta, nextHeight);
   };
 
@@ -736,45 +765,29 @@ export function WalkieTalkieShell({
         </div>
       </div>
 
-      {/* Unified sculpted polymer DMR body + 26px left PTT rail + 26px right presence switch rail */}
+      {/* Unified sculpted polymer DMR body + true side-profile left overmold & right DND/Repeat rail */}
       <div className="hw-wt-body-wrap">
-        {/* Left Outer Rail: side quick keys beside protruding yellow PTT (Szturchnij) */}
+        {/* Left Outer Rail: Rugged Rubber Overmold (PTT + ACK/CALL Rocker + SUB Dome) */}
         <div className="hw-wt-left-rail">
-          {sideActions}
-          <div className="hw-wt-side-ptt-column">
-          <button
-            type="button"
-            className="hw-wt-side-ptt"
-            disabled={pttDisabled}
-            onClick={onSendNudge}
-            aria-label="Szturchnij"
-            title={
-              nudgeCooldownSec > 0
-                ? `Szturchnij (odczekaj ${nudgeCooldownSec}s)`
-                : "Szturchnij"
-            }
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <div className="hw-wt-side-overmold">
+            <button
+              type="button"
+              className="hw-wt-side-ptt"
+              disabled={pttDisabled}
+              onClick={onSendNudge}
+              aria-label="Szturchnij"
+              title={
+                nudgeCooldownSec > 0
+                  ? `Szturchnij (odczekaj ${nudgeCooldownSec}s)`
+                  : "Szturchnij (PTT)"
+              }
             >
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-            </svg>
-            <span className="hw-wt-side-ptt-label">
-              {nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}
-            </span>
-          </button>
+              <span className="hw-wt-side-ptt-cap" aria-hidden="true" />
+            </button>
+            {sideActions}
+          </div>
 
           <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
-          </div>
         </div>
 
         <div className="hw-wt-chassis">
@@ -1004,9 +1017,12 @@ export function WalkieTalkieShell({
                   }}
                   aria-label="Szturchnij"
                 >
-                  <span>{nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}</span>
+                  <span>PTT</span>
                 </button>
                 <div className="hw-wt-mobile-side-wrap">{sideActions}</div>
+                {rightMidAction && (
+                  <div className="hw-wt-mobile-replay-wrap">{rightMidAction}</div>
+                )}
                 <button
                   type="button"
                   className={`hw-wt-mobile-dnd${presence === "afk" ? " is-active" : ""}`}
@@ -1025,6 +1041,35 @@ export function WalkieTalkieShell({
             {children}
           </div>
 
+          {/* Left front-bezel etched silkscreen (strictly above chassis edge, buttons stay behind) */}
+          <span
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ptt"
+            aria-hidden="true"
+          >
+            PTT
+          </span>
+          <span
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ack"
+            aria-hidden="true"
+          >
+            <LedPip state={sideLedState?.ack ? "green" : "off"} pulse={Boolean(sideLedState?.ack)} />
+            <span>ACK</span>
+          </span>
+          <span
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--call"
+            aria-hidden="true"
+          >
+            <LedPip state={sideLedState?.call ? "amber" : "off"} pulse={Boolean(sideLedState?.call)} />
+            <span>CALL</span>
+          </span>
+          <span
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--sub"
+            aria-hidden="true"
+          >
+            <LedPip state={sideLedState?.sub ? "red" : "off"} pulse={Boolean(sideLedState?.sub)} />
+            <span>SUB</span>
+          </span>
+
           <span
             className={`hw-wt-dnd-silkscreen${
               presence === "afk" ? " hw-wt-dnd-silkscreen--active" : ""
@@ -1032,6 +1077,28 @@ export function WalkieTalkieShell({
             aria-hidden="true"
           >
             DND
+          </span>
+
+          <span
+            className={`hw-wt-repeat-silkscreen${
+              sideLedState?.repeatDisabled ? " hw-wt-repeat-silkscreen--dim" : ""
+            }`}
+            aria-hidden="true"
+          >
+            <LedPip state={sideLedState?.repeat ? "green" : "off"} />
+            <svg
+              className="hw-wt-repeat-silk-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+              <path d="M13.2 2.6v3.2H10" />
+            </svg>
+            <span>REPEAT</span>
           </span>
 
           {modalOverlay}
@@ -1063,7 +1130,9 @@ export function WalkieTalkieShell({
             </span>
           </button>
 
-          <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />
+          <div className="hw-wt-bumper hw-wt-bumper--right hw-wt-bumper--right-upper" aria-hidden="true" />
+          {rightMidAction}
+          <div className="hw-wt-bumper hw-wt-bumper--right hw-wt-bumper--right-lower" aria-hidden="true" />
         </div>
 
         {/* Invisible native resize grips positioned along the visible chassis/bumper borders */}
