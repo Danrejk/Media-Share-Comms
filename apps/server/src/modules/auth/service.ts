@@ -23,6 +23,8 @@ import {
 import type { AuthRepository } from "./repository.js";
 
 export const SERVER_VERSION = "0.1.0";
+export const SESSION_CACHE_MAX_ENTRIES = 256;
+export const SESSION_CACHE_TTL_MS = 15_000;
 
 export class AuthServiceError extends Error {
   readonly statusCode: number;
@@ -40,6 +42,8 @@ export interface AuthServiceConfig {
   sessionTtlDays: number;
   latestClientVersion: string;
   now?: () => number;
+  sessionCacheTtlMs?: number;
+  sessionCacheMaxEntries?: number;
 }
 
 export interface AuthService {
@@ -90,11 +94,49 @@ function toUserPublic(record: {
   };
 }
 
+interface CachedSessionEntry {
+  tokenHash: string;
+  sessionId: string;
+  userId: string;
+  value: AuthenticatedContext;
+  cachedUntilMs: number;
+}
+
 export function createAuthService(
   repo: AuthRepository,
   config: AuthServiceConfig,
 ): AuthService {
   const getNowMs = config.now ?? (() => Date.now());
+  const sessionCacheTtlMs = config.sessionCacheTtlMs ?? SESSION_CACHE_TTL_MS;
+  const sessionCacheMaxEntries =
+    config.sessionCacheMaxEntries ?? SESSION_CACHE_MAX_ENTRIES;
+  const sessionCache = new Map<string, CachedSessionEntry>();
+  const sessionIdToTokenHash = new Map<string, string>();
+
+  function deleteCachedSession(tokenHash: string): void {
+    const entry = sessionCache.get(tokenHash);
+    if (!entry) {
+      return;
+    }
+    sessionCache.delete(tokenHash);
+    sessionIdToTokenHash.delete(entry.sessionId);
+  }
+
+  function invalidateSessionById(sessionId: string): void {
+    const tokenHash = sessionIdToTokenHash.get(sessionId);
+    if (tokenHash !== undefined) {
+      deleteCachedSession(tokenHash);
+    }
+  }
+
+  function invalidateUserSessions(userId: string): void {
+    for (const [tokenHash, entry] of sessionCache.entries()) {
+      if (entry.userId === userId) {
+        sessionCache.delete(tokenHash);
+        sessionIdToTokenHash.delete(entry.sessionId);
+      }
+    }
+  }
 
   async function authenticateToken(
     token: string,
@@ -103,19 +145,60 @@ export function createAuthService(
       return null;
     }
 
+    const nowMs = getNowMs();
     const tokenHash = hashSessionToken(token);
+    const cached = sessionCache.get(tokenHash);
+    if (cached) {
+      if (nowMs < cached.cachedUntilMs) {
+        // Refresh LRU order on cache hit
+        sessionCache.delete(tokenHash);
+        sessionCache.set(tokenHash, cached);
+        return cached.value;
+      }
+      deleteCachedSession(tokenHash);
+    }
+
     const session = await repo.findSessionWithUser(
       tokenHash,
-      new Date(getNowMs()),
+      new Date(nowMs),
     );
     if (!session) {
       return null;
     }
 
-    return {
+    const value: AuthenticatedContext = {
       sessionId: session.sessionId,
       user: toUserPublic(session.user),
     };
+
+    const cachedUntilMs = Math.min(
+      nowMs + sessionCacheTtlMs,
+      session.expiresAt.getTime(),
+    );
+    if (
+      sessionCacheMaxEntries > 0 &&
+      sessionCacheTtlMs > 0 &&
+      cachedUntilMs > nowMs
+    ) {
+      deleteCachedSession(tokenHash);
+      while (sessionCache.size >= sessionCacheMaxEntries) {
+        const oldestKey = sessionCache.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        deleteCachedSession(oldestKey);
+      }
+      sessionCache.set(tokenHash, {
+        tokenHash,
+        sessionId: session.sessionId,
+        userId: session.user.id,
+        value,
+        cachedUntilMs,
+      });
+      sessionIdToTokenHash.set(session.sessionId, tokenHash);
+    }
+
+    return value;
   }
 
   return {
@@ -244,6 +327,7 @@ export function createAuthService(
 
     async logout(sessionId: string): Promise<{ ok: true }> {
       await repo.deleteSession(sessionId);
+      invalidateSessionById(sessionId);
       return { ok: true };
     },
 
@@ -321,6 +405,7 @@ export function createAuthService(
         );
       }
 
+      invalidateUserSessions(userId);
       return {
         user: toUserPublic(updated),
       };
@@ -349,6 +434,7 @@ export function createAuthService(
         throw new AuthServiceError(404, "USER_NOT_FOUND", "User not found");
       }
 
+      invalidateUserSessions(userId);
       return {
         user: toUserPublic(result.user),
         previousPath: result.previousPath,

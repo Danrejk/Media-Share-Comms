@@ -589,6 +589,11 @@ function TacticalVoicePacketBody({
         } catch {
           // Ignore disconnect errors.
         }
+        try {
+          r.source.buffer = null;
+        } catch {
+          // Ignore buffer cleanup errors.
+        }
         r.source = null;
       }
       r.chain?.dispose();
@@ -1027,6 +1032,13 @@ function TacticalSignalPacketCard({
 
     const fallbackDurationSec = variant === 2 ? 2.368 : variant === 3 ? 2.1 : 3.826;
     let rafId: number | null = null;
+    let prevFrame: SpeechAvatarFrame = IDLE_SPEECH_FRAME;
+    const isSameSpeechFrame = (a: SpeechAvatarFrame, b: SpeechAvatarFrame) =>
+      a.isOpen === b.isOpen &&
+      Math.round(a.energy * 100) === Math.round(b.energy * 100) &&
+      Math.round(a.translateY * 100) === Math.round(b.translateY * 100) &&
+      Math.round(a.scale * 1000) === Math.round(b.scale * 1000) &&
+      Math.round(a.rotateDeg * 100) === Math.round(b.rotateDeg * 100);
     const startedAt = performance.now();
     callAnimatorRef.current.reset(startedAt);
 
@@ -1066,12 +1078,18 @@ function TacticalSignalPacketCard({
         active,
         true,
       );
-      setCallFrame(nextFrame);
+      if (!isSameSpeechFrame(prevFrame, nextFrame)) {
+        prevFrame = nextFrame;
+        setCallFrame(nextFrame);
+      }
       if (elapsedSec <= durationSec + 0.4) {
         rafId = window.requestAnimationFrame(tick);
       } else {
         rafId = null;
-        setCallFrame(IDLE_SPEECH_FRAME);
+        if (!isSameSpeechFrame(prevFrame, IDLE_SPEECH_FRAME)) {
+          prevFrame = IDLE_SPEECH_FRAME;
+          setCallFrame(IDLE_SPEECH_FRAME);
+        }
       }
     };
     rafId = window.requestAnimationFrame(tick);

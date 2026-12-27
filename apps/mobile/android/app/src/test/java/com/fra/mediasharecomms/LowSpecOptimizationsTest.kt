@@ -89,4 +89,47 @@ class LowSpecOptimizationsTest {
         assertFalse(pending.any { it.second.contains(""""action":"level"""") })
         assertTrue(pending.first().second.contains(""""idx":0"""))
     }
+
+    @Test
+    fun guardsSharedFileSizeAndPreSizesBase64Buffer() {
+        assertTrue(ShareIntentParser.isSharedFileSizeAllowed(null))
+        assertTrue(ShareIntentParser.isSharedFileSizeAllowed(-1L))
+        assertTrue(ShareIntentParser.isSharedFileSizeAllowed(0L))
+        assertTrue(ShareIntentParser.isSharedFileSizeAllowed(ShareIntentParser.MAX_SHARED_FILE_BYTES.toLong()))
+        assertFalse(ShareIntentParser.isSharedFileSizeAllowed(ShareIntentParser.MAX_SHARED_FILE_BYTES.toLong() + 1L))
+
+        assertEquals(16 * 1024, ShareIntentParser.estimateBase64Capacity(null))
+        assertEquals(16 * 1024, ShareIntentParser.estimateBase64Capacity(0L))
+        assertEquals(4, ShareIntentParser.estimateBase64Capacity(3L))
+        assertEquals(8, ShareIntentParser.estimateBase64Capacity(4L))
+        assertEquals((((ShareIntentParser.MAX_SHARED_FILE_BYTES.toLong() + 2L) / 3L) * 4L).toInt(), ShareIntentParser.estimateBase64Capacity(ShareIntentParser.MAX_SHARED_FILE_BYTES.toLong()))
+    }
+
+    @Test
+    fun slicesAssetMimeTypesEncodingsAndDispatchJsWithoutUriParse() {
+        assertEquals("application/javascript", OverlayWebViewFactory.guessMimeType("assets/app.js?v=1#hash"))
+        assertEquals("application/octet-stream", OverlayWebViewFactory.guessMimeType("dir.v1/noext"))
+        assertEquals("image/svg+xml", OverlayWebViewFactory.guessMimeType("icons/logo.SVG"))
+        assertEquals("font/woff2", OverlayWebViewFactory.guessMimeType("fonts/ui.woff2"))
+        assertEquals("image/png", OverlayWebViewFactory.guessMimeType("sprite.png"))
+
+        assertEquals("UTF-8", OverlayWebViewFactory.encodingForMimeType("application/javascript"))
+        assertEquals("UTF-8", OverlayWebViewFactory.encodingForMimeType("image/svg+xml"))
+        assertEquals(null, OverlayWebViewFactory.encodingForMimeType("image/png"))
+        assertEquals(null, OverlayWebViewFactory.encodingForMimeType("font/woff2"))
+
+        assertEquals(
+            """window.__MSC_ANDROID_EVENT__ && window.__MSC_ANDROID_EVENT__("overlay:command", {"type":"start"});""",
+            OverlayWebViewFactory.buildDispatchJs("overlay:command", """{"type":"start"}"""),
+        )
+    }
+
+    @Test
+    fun skipsRedundantForegroundNotificationUpdates() {
+        val state = RadioServiceState(active = true, roomName = "General", presence = "online", overlayEnabled = true, mode = RadioMode.HUD)
+        assertFalse(RadioForegroundService.shouldUpdateForegroundNotification(isRunning = false, lastNotified = null, next = state))
+        assertFalse(RadioForegroundService.shouldUpdateForegroundNotification(isRunning = true, lastNotified = state, next = state.copy()))
+        assertTrue(RadioForegroundService.shouldUpdateForegroundNotification(isRunning = true, lastNotified = null, next = state))
+        assertTrue(RadioForegroundService.shouldUpdateForegroundNotification(isRunning = true, lastNotified = state, next = state.copy(mode = RadioMode.BACKGROUND)))
+    }
 }

@@ -21,36 +21,43 @@ object RadioNotificationBuilder {
     const val ACTION_TOGGLE_DND = "com.fra.mediasharecomms.ACTION_TOGGLE_DND"
     const val ACTION_POWER_OFF = "com.fra.mediasharecomms.ACTION_POWER_OFF"
 
+    @Volatile
+    private var channelsEnsured = false
+
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || channelsEnsured) return
+        synchronized(this) {
+            if (channelsEnsured) return
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        nm.deleteNotificationChannel(LEGACY_CHANNEL_EVENTS)
+            nm.deleteNotificationChannel(LEGACY_CHANNEL_EVENTS)
 
-        val fgChannel = NotificationChannel(
-            CHANNEL_FOREGROUND,
-            "Radio aktywne (Zello)",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Stałe powiadomienie utrzymujące łączność głosową i nakładki w tle."
-            setShowBadge(false)
-            enableVibration(false)
-            setSound(null, null)
+            val fgChannel = NotificationChannel(
+                CHANNEL_FOREGROUND,
+                "Radio aktywne (Zello)",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Stałe powiadomienie utrzymujące łączność głosową i nakładki w tle."
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+
+            val eventsChannel = NotificationChannel(
+                CHANNEL_EVENTS,
+                "Wiadomości i media (ciche)",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Ciche powiadomienia o czacie, zdjęciach i klipach bez domyślnego dźwięku telefonu."
+                setShowBadge(true)
+                enableVibration(false)
+                setSound(null, null)
+            }
+
+            nm.createNotificationChannel(fgChannel)
+            nm.createNotificationChannel(eventsChannel)
+            channelsEnsured = true
         }
-
-        val eventsChannel = NotificationChannel(
-            CHANNEL_EVENTS,
-            "Wiadomości i media (ciche)",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "Ciche powiadomienia o czacie, zdjęciach i klipach bez domyślnego dźwięku telefonu."
-            setShowBadge(true)
-            enableVibration(false)
-            setSound(null, null)
-        }
-
-        nm.createNotificationChannel(fgChannel)
-        nm.createNotificationChannel(eventsChannel)
     }
 
     fun buildForegroundNotification(

@@ -119,6 +119,26 @@ describe("SSRF Protection (ssrf.ts)", () => {
       expect(dnsSpy).not.toHaveBeenCalled();
     });
 
+    it("rejects URLs exceeding 2048 characters with SSRF_BLOCKED before DNS lookup and allows exact 2048-character URLs", async () => {
+      const base = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&pad=";
+      const tooLongUrl = `${base}${"a".repeat(2049 - base.length)}`;
+      const exactLimitUrl = `${base}${"a".repeat(2048 - base.length)}`;
+      expect(tooLongUrl.length).toBe(2049);
+      expect(exactLimitUrl.length).toBe(2048);
+
+      const dnsSpy = vi.fn(publicDnsLookup);
+      await expect(assertSafeMediaUrl(tooLongUrl, dnsSpy)).rejects.toMatchObject({
+        name: "SsrfError",
+        code: "SSRF_BLOCKED",
+        message: "URL host is not in the supported media provider allowlist",
+      });
+      expect(dnsSpy).not.toHaveBeenCalled();
+
+      const allowed = await assertSafeMediaUrl(exactLimitUrl, dnsSpy);
+      expect(allowed.provider).toBe("youtube");
+      expect(dnsSpy).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       "127.0.0.1",
       "10.0.0.5",

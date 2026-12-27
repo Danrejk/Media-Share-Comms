@@ -1,3 +1,5 @@
+import { memo } from "react";
+
 export interface MicLevelMeterProps {
   /** Normalized microphone RMS level in `[0, 1]`. */
   level: number;
@@ -12,7 +14,7 @@ export interface MicLevelMeterProps {
  * Vertical mode is displayed on the right side of the MED video recorder deck;
  * horizontal mode can be used in compact MSG voice recording bars.
  */
-export function MicLevelMeter({
+export const MicLevelMeter = memo(function MicLevelMeter({
   level,
   paused = false,
   hasAudio = true,
@@ -148,4 +150,4 @@ export function MicLevelMeter({
       </span>
     </div>
   );
-}
+});

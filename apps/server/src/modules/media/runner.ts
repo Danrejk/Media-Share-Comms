@@ -715,6 +715,10 @@ export async function probeMediaInfo(
   const args = [
     "-v",
     "error",
+    "-probesize",
+    "1048576",
+    "-analyzeduration",
+    "1500000",
     "-show_entries",
     "format=duration:stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate",
     "-of",

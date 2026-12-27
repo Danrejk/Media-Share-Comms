@@ -156,12 +156,13 @@ describe("LiveFramePlayer createImageBitmap lifecycle", () => {
     vi.unstubAllGlobals();
   });
 
-  it("decodes frames via createImageBitmap, reports dimensions once, and always closes bitmaps", async () => {
+  it("decodes frames via createImageBitmap, uses alpha:false context, zeros canvas on destroy, and always closes bitmaps", async () => {
     const drawImage = vi.fn();
+    const getContext = vi.fn(() => ({ drawImage }));
     const canvas = {
       width: 320,
       height: 180,
-      getContext: () => ({ drawImage }),
+      getContext,
     } as unknown as HTMLCanvasElement;
 
     const bitmaps: Array<{ width: number; height: number; close: ReturnType<typeof vi.fn> }> = [];
@@ -183,6 +184,7 @@ describe("LiveFramePlayer createImageBitmap lifecycle", () => {
     const onDimensions = vi.fn();
     const player = new LiveFramePlayer({ onDimensions });
     player.attach(canvas, { volume: 1, muted: true });
+    expect(getContext).toHaveBeenCalledWith("2d", { alpha: false });
 
     const frame1 = bytesToBase64(wrapFramePacket(new Uint8Array([0xff, 0xd8, 0x01])));
     const frame2 = bytesToBase64(wrapFramePacket(new Uint8Array([0xff, 0xd8, 0x02])));
@@ -208,8 +210,10 @@ describe("LiveFramePlayer createImageBitmap lifecycle", () => {
     expect(onDimensions).toHaveBeenCalledWith(426, 240);
     expect(createImageBitmapMock).toHaveBeenCalledTimes(2);
 
-    // Destroy while frame3 is still decoding; resolving it must still close the bitmap without drawing.
+    // Destroy while frame3 is still decoding; zeros canvas backing store and still closes bitmap.
     player.destroy();
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
     resolvers[1](bitmaps[1] as unknown as ImageBitmap);
     await Promise.resolve();
     await Promise.resolve();
@@ -217,6 +221,76 @@ describe("LiveFramePlayer createImageBitmap lifecycle", () => {
     expect(drawImage).toHaveBeenCalledTimes(1);
     expect(bitmaps[1].close).toHaveBeenCalledTimes(1);
     expect(onDimensions).toHaveBeenCalledTimes(1);
+  });
+
+  it("disconnects and clears buffer on LiveFramePlayer AudioBufferSourceNodes on ended and destroy", () => {
+    const sources: Array<{
+      buffer: AudioBuffer | null;
+      onended: (() => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+    }> = [];
+    const FakeAudioCtx = vi.fn(function FakeAudioCtxCtor() {
+      return {
+        state: "running",
+        currentTime: 0,
+        destination: {},
+        resume: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
+        createGain: () => ({
+          gain: { value: 1 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        createBuffer: (_ch: number, len: number, sr: number) => {
+          const data = new Float32Array(len);
+          return { duration: len / sr, getChannelData: () => data };
+        },
+        createBufferSource: () => {
+          const src = {
+            buffer: null as AudioBuffer | null,
+            onended: null as (() => void) | null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+          };
+          sources.push(src);
+          return src;
+        },
+      };
+    });
+    vi.stubGlobal("window", { AudioContext: FakeAudioCtx });
+
+    const canvas = {
+      width: 320,
+      height: 180,
+      getContext: () => ({ drawImage: vi.fn() }),
+    } as unknown as HTMLCanvasElement;
+    const player = new LiveFramePlayer();
+    player.attach(canvas, { volume: 1, muted: false });
+
+    const audioPacket = new Uint8Array(5 + 8 * 2);
+    audioPacket[0] = 0x02;
+    new DataView(audioPacket.buffer).setUint32(1, 16_000, true);
+    const b64 = bytesToBase64(audioPacket);
+
+    player.appendBase64Chunk(1, b64);
+    player.appendBase64Chunk(2, b64);
+    expect(sources).toHaveLength(2);
+
+    sources[0].onended?.();
+    expect(sources[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(sources[0].buffer).toBeNull();
+    expect(sources[0].onended).toBeNull();
+
+    player.destroy();
+    expect(sources[1].stop).toHaveBeenCalledTimes(1);
+    expect(sources[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(sources[1].buffer).toBeNull();
+    expect(sources[1].onended).toBeNull();
   });
 
   it("reuses a single fallback Image element when createImageBitmap is unavailable", () => {
@@ -280,9 +354,12 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
 
   function setupFakeMse() {
     let sourceOpenHandler: (() => void) | null = null;
+    let sourceOpenOptions: unknown = undefined;
     let updateEndHandler: (() => void) | null = null;
     const appended: Uint8Array[] = [];
     const removed: Array<[number, number]> = [];
+    const removeSourceBuffer = vi.fn();
+    const removeMsEventListener = vi.fn();
     let bufferedStart = 0;
     let bufferedEnd = 0;
 
@@ -310,12 +387,17 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
     class FakeMediaSource {
       static isTypeSupported = vi.fn(() => true);
       readyState: ReadyState = "open";
-      addEventListener(name: string, fn: () => void) {
-        if (name === "sourceopen") sourceOpenHandler = fn;
+      addEventListener(name: string, fn: () => void, options?: unknown) {
+        if (name === "sourceopen") {
+          sourceOpenHandler = fn;
+          sourceOpenOptions = options;
+        }
       }
+      removeEventListener = removeMsEventListener;
       addSourceBuffer() {
         return fakeSourceBuffer;
       }
+      removeSourceBuffer = removeSourceBuffer;
       endOfStream() {
         this.readyState = "ended";
       }
@@ -348,6 +430,9 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
       fakeSourceBuffer,
       appended,
       removed,
+      removeSourceBuffer,
+      removeMsEventListener,
+      getSourceOpenOptions: () => sourceOpenOptions,
       setBuffered(start: number, end: number) {
         bufferedStart = start;
         bufferedEnd = end;
@@ -361,6 +446,7 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
     const mse = setupFakeMse();
     const player = new LiveMsePlayer("video/webm;codecs=vp8,opus");
     player.attach(mse.el, { volume: 1, muted: false });
+    expect(mse.getSourceOpenOptions()).toEqual({ once: true });
 
     // Before sourceopen (!playAttempted), push 70 distinct chunks (0..69).
     for (let i = 0; i < 70; i += 1) {
@@ -395,6 +481,18 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
     expect(mse.appended[63]?.[0]).toBe(169);
 
     player.destroy();
+    expect(mse.removeSourceBuffer).toHaveBeenCalledWith(mse.fakeSourceBuffer);
+  });
+
+  it("removes sourceopen listener if destroyed before sourceopen fires", () => {
+    const mse = setupFakeMse();
+    const player = new LiveMsePlayer("video/webm;codecs=vp8,opus");
+    player.attach(mse.el, { volume: 1, muted: false });
+    player.destroy();
+    expect(mse.removeMsEventListener).toHaveBeenCalledWith(
+      "sourceopen",
+      expect.any(Function),
+    );
   });
 
   it("trims buffer when > 8s normally (to currentTime - 2) and aggressively (to currentTime - 0.5) on QuotaExceededError", async () => {

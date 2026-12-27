@@ -20,6 +20,8 @@ import {
 
 export const DEFAULT_RETENTION_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 export const STALE_TEMP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
+export const DEFAULT_TTS_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const DEFAULT_TTS_CACHE_MAX_FILES = 500;
 
 const MIN_MEDIA_DURATION_MS = MIN_VIDEO_DURATION_SEC * 1000;
 const MAX_MEDIA_DURATION_MS = MAX_VIDEO_DURATION_SEC * 1000;
@@ -39,6 +41,11 @@ export interface MediaRepairResult {
   softDeletedInvalidSizeCount: number;
 }
 
+export interface ActiveRowsAndOverLimitResult {
+  overLimit: RetentionMediaRow[];
+  activeOldestFirst: RetentionMediaRow[];
+}
+
 export interface RetentionStore {
   findExpiredActive: (now: Date) => Promise<RetentionMediaRow[]>;
   findRemainingActiveOldestFirst: () => Promise<RetentionMediaRow[]>;
@@ -46,6 +53,9 @@ export interface RetentionStore {
   findOverLimitActiveByRoom?: (
     limitPerRoom: number,
   ) => Promise<RetentionMediaRow[]>;
+  findActiveRowsAndOverLimit?: (
+    limitPerRoom: number,
+  ) => Promise<ActiveRowsAndOverLimitResult>;
   pruneChatMessagesPerRoom?: (limitPerRoom: number) => Promise<number>;
   repairMalformedMediaRows?: (now: Date) => Promise<MediaRepairResult>;
 }
@@ -144,9 +154,9 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
       return [];
     },
 
-    async findOverLimitActiveByRoom(
+    async findActiveRowsAndOverLimit(
       limitPerRoom: number,
-    ): Promise<RetentionMediaRow[]> {
+    ): Promise<ActiveRowsAndOverLimitResult> {
       const [activeRows, protectedQueueRows] = await Promise.all([
         db
           .select({
@@ -170,7 +180,21 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
       const protectedIds = new Set(
         protectedQueueRows.map((row) => row.mediaItemId),
       );
-      return selectOverLimitMediaRows(activeRows, limitPerRoom, protectedIds);
+      return {
+        overLimit: selectOverLimitMediaRows(
+          activeRows,
+          limitPerRoom,
+          protectedIds,
+        ),
+        activeOldestFirst: [...activeRows].reverse(),
+      };
+    },
+
+    async findOverLimitActiveByRoom(
+      limitPerRoom: number,
+    ): Promise<RetentionMediaRow[]> {
+      const result = await this.findActiveRowsAndOverLimit!(limitPerRoom);
+      return result.overLimit;
     },
 
     async findRemainingActiveOldestFirst(): Promise<RetentionMediaRow[]> {
@@ -227,8 +251,7 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
             isNull(mediaItems.deletedAt),
             gt(mediaItems.durationMs, MAX_MEDIA_DURATION_MS),
           ),
-        )
-        .returning({ id: mediaItems.id });
+        );
 
       const clampedLow = await db
         .update(mediaItems)
@@ -238,8 +261,7 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
             isNull(mediaItems.deletedAt),
             lt(mediaItems.durationMs, MIN_MEDIA_DURATION_MS),
           ),
-        )
-        .returning({ id: mediaItems.id });
+        );
 
       const invalidSize = await db
         .update(mediaItems)
@@ -252,12 +274,13 @@ export function createDrizzleRetentionStore(db: AppDatabase): RetentionStore {
               gt(mediaItems.sizeBytes, MAX_FILE_SIZE_BYTES),
             ),
           ),
-        )
-        .returning({ id: mediaItems.id });
+        );
 
       return {
-        clampedDurationCount: clampedHigh.length + clampedLow.length,
-        softDeletedInvalidSizeCount: invalidSize.length,
+        clampedDurationCount:
+          extractAffectedRowCount(clampedHigh) +
+          extractAffectedRowCount(clampedLow),
+        softDeletedInvalidSizeCount: extractAffectedRowCount(invalidSize),
       };
     },
   };
@@ -313,9 +336,19 @@ export async function runRetentionCleanup(
   }
 
   // Step 1: Prune older active media items beyond per-room limit (never deleting playing/queued)
-  const overLimitRows = store.findOverLimitActiveByRoom
-    ? await store.findOverLimitActiveByRoom(ROOM_MEDIA_RETENTION_LIMIT)
-    : await store.findExpiredActive(now);
+  let preloadedActiveOldestFirst: RetentionMediaRow[] | null = null;
+  let overLimitRows: RetentionMediaRow[];
+  if (store.findActiveRowsAndOverLimit) {
+    const scan = await store.findActiveRowsAndOverLimit(
+      ROOM_MEDIA_RETENTION_LIMIT,
+    );
+    overLimitRows = scan.overLimit;
+    preloadedActiveOldestFirst = scan.activeOldestFirst;
+  } else {
+    overLimitRows = store.findOverLimitActiveByRoom
+      ? await store.findOverLimitActiveByRoom(ROOM_MEDIA_RETENTION_LIMIT)
+      : await store.findExpiredActive(now);
+  }
   const expiredIds: string[] = [];
 
   for (const row of overLimitRows) {
@@ -336,7 +369,9 @@ export async function runRetentionCleanup(
 
   // Step 2: Enforce maxStorageBytes quota by evicting oldest active items first
   const expiredIdSet = new Set(expiredIds);
-  const remainingRows = (await store.findRemainingActiveOldestFirst()).filter(
+  const candidateRows =
+    preloadedActiveOldestFirst ?? (await store.findRemainingActiveOldestFirst());
+  const remainingRows = candidateRows.filter(
     (row) => row.deletedAt === null && !expiredIdSet.has(row.id),
   );
   let totalBytes = remainingRows.reduce((sum, row) => sum + row.sizeBytes, 0);
@@ -424,6 +459,78 @@ export async function cleanupStaleTempEntries(
   return removedCount;
 }
 
+/**
+ * Best-effort eviction for `<storageDir>/tts-cache`, removing files older than
+ * `maxAgeMs` and trimming excess entries past `maxFiles` oldest `mtimeMs` first.
+ */
+export async function cleanupStaleTtsCache(
+  storageDir: string,
+  maxAgeMs: number = DEFAULT_TTS_CACHE_MAX_AGE_MS,
+  maxFiles: number = DEFAULT_TTS_CACHE_MAX_FILES,
+  now: Date = new Date(),
+): Promise<number> {
+  const cacheDir = path.join(path.resolve(storageDir), "tts-cache");
+  let entries: string[];
+  try {
+    entries = await readdir(cacheDir);
+  } catch (err: unknown) {
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "ENOENT"
+    ) {
+      return 0;
+    }
+    throw err;
+  }
+
+  const cutoffMs = now.getTime() - maxAgeMs;
+  const surviving: Array<{ filePath: string; mtimeMs: number }> = [];
+  let removedCount = 0;
+
+  for (const entry of entries) {
+    const filePath = path.join(cacheDir, entry);
+    try {
+      const info = await stat(filePath);
+      if (!info.isFile()) {
+        continue;
+      }
+      if (info.mtimeMs <= cutoffMs) {
+        const unlinked = await safeUnlink(filePath);
+        if (unlinked) {
+          removedCount += 1;
+        }
+      } else {
+        surviving.push({ filePath, mtimeMs: info.mtimeMs });
+      }
+    } catch {
+      // Ignore vanished entries during cleanup
+    }
+  }
+
+  if (surviving.length > maxFiles) {
+    surviving.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const excessCount = surviving.length - Math.max(0, maxFiles);
+    for (let i = 0; i < excessCount; i += 1) {
+      const victim = surviving[i];
+      if (!victim) {
+        continue;
+      }
+      try {
+        const unlinked = await safeUnlink(victim.filePath);
+        if (unlinked) {
+          removedCount += 1;
+        }
+      } catch {
+        // Ignore vanished entries during cleanup
+      }
+    }
+  }
+
+  return removedCount;
+}
+
 export interface ScheduleRetentionOptions {
   app: FastifyInstance;
   db: AppDatabase | RetentionStore;
@@ -492,6 +599,12 @@ export function scheduleRetentionWorker(
         STALE_TEMP_MAX_AGE_MS,
         currentNow,
       );
+      await cleanupStaleTtsCache(
+        options.storageDir,
+        DEFAULT_TTS_CACHE_MAX_AGE_MS,
+        DEFAULT_TTS_CACHE_MAX_FILES,
+        currentNow,
+      ).catch(() => 0);
       if (
         result.expiredIds.length > 0 ||
         result.evictedIds.length > 0 ||

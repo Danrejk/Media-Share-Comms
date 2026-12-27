@@ -364,12 +364,15 @@ export class MediaPipelineService {
     roomId: string,
     userId: string,
   ): Promise<RoomAccessRecord> {
-    const room = await this.repository.getRoomById(roomId);
+    const [room, isBanned, isMember] = await Promise.all([
+      this.repository.getRoomById(roomId),
+      this.repository.isUserBannedFromRoom(roomId, userId),
+      this.repository.isUserMemberOfRoom(roomId, userId),
+    ]);
     if (!room) {
       throw new MediaHttpError(404, "ROOM_NOT_FOUND", "Room not found");
     }
 
-    const isBanned = await this.repository.isUserBannedFromRoom(roomId, userId);
     if (isBanned) {
       throw new MediaHttpError(
         403,
@@ -378,7 +381,6 @@ export class MediaPipelineService {
       );
     }
 
-    const isMember = await this.repository.isUserMemberOfRoom(roomId, userId);
     if (!isMember) {
       throw new MediaHttpError(
         403,
@@ -621,9 +623,8 @@ export class MediaPipelineService {
       let imageDisplaySec: number | null = null;
 
       if (detected.kind === "video") {
-        const probedInfo = await probeMediaInfo(
-          this.runner,
-          input.tempFilePath,
+        const probedInfo = await this.withHeavyJobSlot(() =>
+          probeMediaInfo(this.runner, input.tempFilePath),
         );
         probedDurationSec = probedInfo.durationSec;
         probedHasAudio = probedInfo.hasAudio;
@@ -871,7 +872,9 @@ export class MediaPipelineService {
 
       const room = await this.assertRoomAccess(input.roomId, input.user.id);
 
-      const probedInfo = await probeMediaInfo(this.runner, input.tempFilePath);
+      const probedInfo = await this.withHeavyJobSlot(() =>
+        probeMediaInfo(this.runner, input.tempFilePath),
+      );
       if (probedInfo.hasAudio === false) {
         throw new MediaValidationError(
           "Uploaded file does not contain an audio stream",
@@ -1045,6 +1048,8 @@ export class MediaPipelineService {
   async enqueueLink(input: EnqueueLinkInput): Promise<EnqueueJobResponse> {
     // Always re-verify the input URL via live DNS before consulting previewCache.
     const initialSafe = await assertSafeMediaUrl(input.url, this.dnsLookup);
+    // Verify room membership/ban before any outbound redirect probes or secondary DNS checks.
+    const room = await this.assertRoomAccess(input.roomId, input.user.id);
     const previewCacheKey = buildPreviewCacheKey(initialSafe.href);
     const cachedPreview = this.getPreviewCacheEntry(previewCacheKey);
 
@@ -1073,8 +1078,6 @@ export class MediaPipelineService {
         }
       }
     }
-
-    const room = await this.assertRoomAccess(input.roomId, input.user.id);
 
     const clamped = clampVideoTrimRange({
       startSec: input.startSec,

@@ -3,8 +3,8 @@ package com.fra.mediasharecomms
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -126,12 +126,50 @@ object OverlayWebViewFactory {
         }
     }
 
+    private const val EVENT_JS_PREFIX = "window.__MSC_ANDROID_EVENT__ && window.__MSC_ANDROID_EVENT__("
+    private const val EVENT_JS_MID = ", "
+    private const val EVENT_JS_SUFFIX = ");"
+
+    internal fun quoteChannel(channel: String): String = when (channel) {
+        "overlay:command" -> "\"overlay:command\""
+        "overlay:presented" -> "\"overlay:presented\""
+        "overlay:clip_mute_toggle" -> "\"overlay:clip_mute_toggle\""
+        "chat_overlay:message" -> "\"chat_overlay:message\""
+        "chat_overlay:live_voice" -> "\"chat_overlay:live_voice\""
+        "chat_overlay:clear" -> "\"chat_overlay:clear\""
+        "toast_overlay:push" -> "\"toast_overlay:push\""
+        "toast_overlay:clear" -> "\"toast_overlay:clear\""
+        "subscribe_overlay:trigger" -> "\"subscribe_overlay:trigger\""
+        "subscribe_overlay:clear" -> "\"subscribe_overlay:clear\""
+        "ui:hud_scale" -> "\"ui:hud_scale\""
+        "radio:action" -> "\"radio:action\""
+        "share:incoming" -> "\"share:incoming\""
+        "preview:open" -> "\"preview:open\""
+        else -> JSONObject.quote(channel)
+    }
+
+    internal fun buildDispatchJs(channel: String, payloadJson: String): String {
+        val escapedChannel = quoteChannel(channel)
+        return StringBuilder(
+            EVENT_JS_PREFIX.length + escapedChannel.length + EVENT_JS_MID.length + payloadJson.length + EVENT_JS_SUFFIX.length,
+        )
+            .append(EVENT_JS_PREFIX)
+            .append(escapedChannel)
+            .append(EVENT_JS_MID)
+            .append(payloadJson)
+            .append(EVENT_JS_SUFFIX)
+            .toString()
+    }
+
     fun dispatchEvent(webView: WebView?, channel: String, payloadJson: String) {
         if (webView == null) return
-        val escapedChannel = JSONObject.quote(channel)
-        val js = "window.__MSC_ANDROID_EVENT__ && window.__MSC_ANDROID_EVENT__($escapedChannel, $payloadJson);"
-        webView.post {
-            webView.evaluateJavascript(js, null)
+        val js = buildDispatchJs(channel, payloadJson)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { webView.evaluateJavascript(js, null) }
+        } else {
+            webView.post {
+                runCatching { webView.evaluateJavascript(js, null) }
+            }
         }
     }
 
@@ -141,7 +179,7 @@ object OverlayWebViewFactory {
         return try {
             val stream = context.assets.open(assetPath)
             val mime = guessMimeType(cleaned)
-            WebResourceResponse(mime, "UTF-8", stream)
+            WebResourceResponse(mime, encodingForMimeType(mime), stream)
         } catch (_: IOException) {
             if (!cleaned.contains('.')) {
                 try {
@@ -156,8 +194,14 @@ object OverlayWebViewFactory {
         }
     }
 
-    private fun guessMimeType(path: String): String {
-        val ext = Uri.parse(path).lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    internal fun encodingForMimeType(mime: String): String? = when (mime) {
+        "text/html", "application/javascript", "text/css", "application/json", "image/svg+xml" -> "UTF-8"
+        else -> null
+    }
+
+    internal fun guessMimeType(path: String): String {
+        val cleanPath = path.substringBefore('?').substringBefore('#').substringAfterLast('/')
+        val ext = cleanPath.substringAfterLast('.', "").lowercase()
         return when (ext) {
             "html" -> "text/html"
             "js", "mjs" -> "application/javascript"

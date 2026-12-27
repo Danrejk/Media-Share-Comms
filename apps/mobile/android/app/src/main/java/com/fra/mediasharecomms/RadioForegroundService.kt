@@ -78,6 +78,7 @@ class RadioForegroundService : Service() {
         } else {
             startForeground(RadioNotificationBuilder.FOREGROUND_NOTIFICATION_ID, notification)
         }
+        lastNotifiedState = state
 
         if (state.mode != RadioMode.HUD) {
             overlays?.hideMediaOverlay(null)
@@ -92,6 +93,7 @@ class RadioForegroundService : Service() {
     override fun onDestroy() {
         isRunning = false
         currentState = RadioServiceState(active = false, mode = RadioMode.OFF)
+        lastNotifiedState = null
         stopHeartbeat()
         unregisterNetworkCallback()
         unregisterScreenReceiver()
@@ -321,6 +323,15 @@ class RadioForegroundService : Service() {
         var overlays: OverlayWindowManager? = null
             private set
 
+        @Volatile
+        private var lastNotifiedState: RadioServiceState? = null
+
+        internal fun shouldUpdateForegroundNotification(
+            isRunning: Boolean,
+            lastNotified: RadioServiceState?,
+            next: RadioServiceState,
+        ): Boolean = isRunning && lastNotified != next
+
         @Synchronized
         fun getOrCreateOverlays(context: Context): OverlayWindowManager {
             overlays?.let { return it }
@@ -328,6 +339,7 @@ class RadioForegroundService : Service() {
         }
 
         fun startOrUpdate(context: Context, state: RadioServiceState) {
+            val prevState = currentState
             currentState = state
             val intent = Intent(context, RadioForegroundService::class.java).apply {
                 action = ACTION_UPDATE
@@ -337,10 +349,15 @@ class RadioForegroundService : Service() {
                 putExtra(EXTRA_MODE, state.mode.wireName)
             }
             if (isRunning) {
-                instance?.updateLocksForState(state)
-                val notification = RadioNotificationBuilder.buildForegroundNotification(context, state)
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(RadioNotificationBuilder.FOREGROUND_NOTIFICATION_ID, notification)
+                if (prevState.active != state.active || prevState.mode != state.mode) {
+                    instance?.updateLocksForState(state)
+                }
+                if (shouldUpdateForegroundNotification(isRunning = true, lastNotified = lastNotifiedState, next = state)) {
+                    val notification = RadioNotificationBuilder.buildForegroundNotification(context, state)
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(RadioNotificationBuilder.FOREGROUND_NOTIFICATION_ID, notification)
+                    lastNotifiedState = state
+                }
                 if (state.mode != RadioMode.HUD) {
                     overlays?.hideMediaOverlay(null)
                     overlays?.hideChatOverlay()

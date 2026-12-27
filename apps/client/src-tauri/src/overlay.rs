@@ -72,19 +72,107 @@ pub fn is_overlay_window_label(label: &str) -> bool {
             .is_some_and(|suffix| !suffix.is_empty())
 }
 
-/// Schedules destruction of a hidden overlay WebView on a background thread so
-/// WebView2 / WebKitGTK tears down its renderer process and frees RAM immediately
-/// without ever deadlocking the UI event loop.
+struct DestroyRequest {
+    app: AppHandle,
+    label: String,
+    deadline: Instant,
+}
+
+fn drain_due_destroys(pending: &mut Vec<DestroyRequest>, now: Instant) -> Vec<(AppHandle, String)> {
+    let mut due = Vec::new();
+    let mut i = 0;
+    while i < pending.len() {
+        if pending[i].deadline <= now {
+            let req = pending.swap_remove(i);
+            due.push((req.app, req.label));
+        } else {
+            i += 1;
+        }
+    }
+    due
+}
+
+fn next_destroy_timeout(pending: &[DestroyRequest], now: Instant) -> Option<Duration> {
+    pending
+        .iter()
+        .map(|r| r.deadline.saturating_duration_since(now))
+        .min()
+}
+
+fn destroy_worker_sender() -> Option<&'static Mutex<mpsc::Sender<DestroyRequest>>> {
+    static DESTROY_TX: std::sync::OnceLock<Option<Mutex<mpsc::Sender<DestroyRequest>>>> =
+        std::sync::OnceLock::new();
+    DESTROY_TX
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<DestroyRequest>();
+            let spawned = thread::Builder::new()
+                .name("overlay-destroyer".to_string())
+                .spawn(move || {
+                    let mut pending: Vec<DestroyRequest> = Vec::new();
+                    loop {
+                        let msg = if let Some(timeout) =
+                            next_destroy_timeout(&pending, Instant::now())
+                        {
+                            match rx.recv_timeout(timeout) {
+                                Ok(req) => Some(req),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            match rx.recv() {
+                                Ok(req) => Some(req),
+                                Err(_) => break,
+                            }
+                        };
+
+                        if let Some(req) = msg {
+                            if let Some(existing) =
+                                pending.iter_mut().find(|r| r.label == req.label)
+                            {
+                                existing.app = req.app;
+                                if req.deadline < existing.deadline {
+                                    existing.deadline = req.deadline;
+                                }
+                            } else {
+                                pending.push(req);
+                            }
+                        }
+
+                        let due = drain_due_destroys(&mut pending, Instant::now());
+                        if !due.is_empty() {
+                            let mut destroyed_any = false;
+                            for (app, label) in due {
+                                if let Some(win) = app.get_webview_window(&label) {
+                                    let _ = win.destroy();
+                                    destroyed_any = true;
+                                }
+                            }
+                            if destroyed_any {
+                                crate::memory::trim_process_heap();
+                            }
+                        }
+                    }
+                });
+            spawned.ok().map(|_| Mutex::new(tx))
+        })
+        .as_ref()
+}
+
+/// Schedules destruction of a hidden overlay WebView on a single lazy background
+/// deadline-queue thread so WebView2 / WebKitGTK tears down renderer processes
+/// without thread-spawn churn or deadlocking the UI event loop, coalescing
+/// glibc `malloc_trim(0)` once per drained batch.
 pub(crate) fn schedule_window_destroy(app: AppHandle, label: String) {
-    let _ = thread::Builder::new()
-        .name(format!("destroy-{label}"))
-        .spawn(move || {
-            thread::sleep(Duration::from_millis(WINDOW_DESTROY_DELAY_MS));
-            if let Some(win) = app.get_webview_window(&label) {
-                let _ = win.destroy();
-                crate::memory::trim_process_heap();
-            }
-        });
+    let req = DestroyRequest {
+        app,
+        label,
+        deadline: Instant::now() + Duration::from_millis(WINDOW_DESTROY_DELAY_MS),
+    };
+    if let Some(tx) = destroy_worker_sender() {
+        if let Ok(guard) = tx.lock() {
+            let _ = guard.send(req);
+        }
+    }
 }
 
 /// Persistent overlay window rectangle in physical screen coordinates.

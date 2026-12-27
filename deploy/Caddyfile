@@ -3,7 +3,8 @@
 }
 
 {$PUBLIC_DOMAIN} {
-	encode gzip zstd
+	@compressible not path /api/media/* /api/avatars/* /api/tts/*
+	encode @compressible gzip zstd
 
 	# Allow 50 MB media uploads plus multipart framing overhead
 	request_body {

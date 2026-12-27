@@ -1,10 +1,11 @@
 import { lookup as dnsLookupPromises } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
-  allowedMediaUrlSchema,
   detectMediaProvider,
   type MediaProvider,
 } from "@media-share/shared";
+
+const MAX_MEDIA_URL_LENGTH = 2048;
 
 export interface DnsLookupAddress {
   address: string;
@@ -351,8 +352,7 @@ export async function assertSafeMediaUrl(
     );
   }
 
-  const schemaResult = allowedMediaUrlSchema.safeParse(trimmed);
-  if (!schemaResult.success) {
+  if (trimmed.length === 0 || trimmed.length > MAX_MEDIA_URL_LENGTH) {
     throw new SsrfError(
       "SSRF_BLOCKED",
       "URL host is not in the supported media provider allowlist",

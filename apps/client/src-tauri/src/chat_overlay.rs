@@ -510,10 +510,6 @@ pub fn get_chat_overlay_messages(
         .map(|g| g.clone())
         .unwrap_or_default();
     if !items.is_empty() {
-        let ui_scale = crate::ui_scale::current_scale(app);
-        place_chat_overlay_bottom_right(window, ui_scale);
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_skip_taskbar(true);
         state.cursor_interactive.store(false, Ordering::Release);
         let _ = show_click_through_overlay_without_focus(window);
     }
@@ -557,35 +553,63 @@ pub fn push_chat_overlay_message(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
 
-    let (label, chat_window) = if let Some(lbl) = existing_label {
+    let (label, chat_window, was_newly_created) = if let Some(lbl) = existing_label {
         if let Some(win) = app.get_webview_window(&lbl) {
-            (lbl, win)
+            (lbl, win, false)
         } else {
             let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
             let win = create_chat_overlay_window(app, &new_label)?;
             *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(new_label.clone());
-            (new_label, win)
+            (new_label, win, true)
         }
     } else {
         let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
         let win = create_chat_overlay_window(app, &new_label)?;
         *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
-        (new_label, win)
+        (new_label, win, true)
     };
 
-    let ui_scale = crate::ui_scale::current_scale(app);
-    place_chat_overlay_bottom_right(&chat_window, ui_scale);
-    let _ = chat_window.set_always_on_top(true);
-    let _ = chat_window.set_skip_taskbar(true);
+    if !was_newly_created {
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_chat_overlay_bottom_right(&chat_window, ui_scale);
+        let _ = chat_window.set_always_on_top(true);
+        let _ = chat_window.set_skip_taskbar(true);
+    }
     state.cursor_interactive.store(false, Ordering::Release);
     show_click_through_overlay_without_focus(&chat_window)?;
 
     let _ = app.emit_to(&label, CHAT_OVERLAY_MESSAGE_EVENT, &payload);
 
     Ok(())
+}
+
+fn clear_chat_overlay_if_active(state: &ChatOverlayState, label: &str) -> bool {
+    let _guard = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut active = state
+        .active_label
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if active.as_deref() != Some(label) {
+        return false;
+    }
+    clear_chat_overlay_transient_state(state);
+    active.take();
+    true
+}
+
+/// Cleans up chat overlay tracking when the OS/compositor destroys the window,
+/// guarding against late `Destroyed` events from superseded windows.
+pub fn handle_chat_overlay_window_destroyed(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<ChatOverlayState>() else {
+        return;
+    };
+    let _ = clear_chat_overlay_if_active(&state, label);
 }
 
 /// Clears active Walkie-Talkie overlay items, hides the chat overlay immediately,
@@ -641,10 +665,6 @@ pub fn get_chat_overlay_live_voices(
         .map(|g| g.clone())
         .unwrap_or_default();
     if !items.is_empty() {
-        let ui_scale = crate::ui_scale::current_scale(app);
-        place_chat_overlay_bottom_right(window, ui_scale);
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_skip_taskbar(true);
         state.cursor_interactive.store(false, Ordering::Release);
         let _ = show_click_through_overlay_without_focus(window);
     }
@@ -724,23 +744,27 @@ pub fn push_chat_overlay_live_voice(
         return Ok(());
     }
 
-    let (label, chat_window) = if let (Some(lbl), Some(win)) = (existing_label, existing_window) {
-        (lbl, win)
-    } else if action == "start" {
-        let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
-        let win = create_chat_overlay_window(app, &new_label)?;
-        *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
-        (new_label, win)
-    } else {
-        return Ok(());
-    };
+    let (label, chat_window, was_newly_created) =
+        if let (Some(lbl), Some(win)) = (existing_label, existing_window) {
+            (lbl, win, false)
+        } else if action == "start" {
+            let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let new_label = format!("{CHAT_OVERLAY_LABEL_PREFIX}{seq}");
+            let win = create_chat_overlay_window(app, &new_label)?;
+            *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(new_label.clone());
+            (new_label, win, true)
+        } else {
+            return Ok(());
+        };
 
     if action == "start" {
-        let ui_scale = crate::ui_scale::current_scale(app);
-        place_chat_overlay_bottom_right(&chat_window, ui_scale);
-        let _ = chat_window.set_always_on_top(true);
-        let _ = chat_window.set_skip_taskbar(true);
+        if !was_newly_created {
+            let ui_scale = crate::ui_scale::current_scale(app);
+            place_chat_overlay_bottom_right(&chat_window, ui_scale);
+            let _ = chat_window.set_always_on_top(true);
+            let _ = chat_window.set_skip_taskbar(true);
+        }
         state.cursor_interactive.store(false, Ordering::Release);
         show_click_through_overlay_without_focus(&chat_window)?;
     }
@@ -841,6 +865,44 @@ mod tests {
         assert!(state.pending_live_voices.lock().unwrap().is_empty());
         assert!(state.hit_rects.lock().unwrap().is_empty());
         assert!(!state.cursor_interactive.load(Ordering::Acquire));
+        assert_eq!(
+            state.hit_rects_version.load(Ordering::Acquire),
+            prev_version + 1
+        );
+    }
+
+    #[test]
+    fn destroyed_chat_cleanup_ignores_stale_labels() {
+        let state = ChatOverlayState::default();
+        *state.active_label.lock().unwrap() = Some("chat_overlay_2".to_string());
+        state
+            .pending_messages
+            .lock()
+            .unwrap()
+            .push(serde_json::json!({ "id": "m2" }));
+        state
+            .pending_live_voices
+            .lock()
+            .unwrap()
+            .push(serde_json::json!({ "streamId": "s2" }));
+        let prev_version = state.hit_rects_version.load(Ordering::Acquire);
+
+        assert!(!clear_chat_overlay_if_active(&state, "chat_overlay_1"));
+        assert_eq!(
+            state.active_label.lock().unwrap().as_deref(),
+            Some("chat_overlay_2")
+        );
+        assert_eq!(state.pending_messages.lock().unwrap().len(), 1);
+        assert_eq!(state.pending_live_voices.lock().unwrap().len(), 1);
+        assert_eq!(
+            state.hit_rects_version.load(Ordering::Acquire),
+            prev_version
+        );
+
+        assert!(clear_chat_overlay_if_active(&state, "chat_overlay_2"));
+        assert!(state.active_label.lock().unwrap().is_none());
+        assert!(state.pending_messages.lock().unwrap().is_empty());
+        assert!(state.pending_live_voices.lock().unwrap().is_empty());
         assert_eq!(
             state.hit_rects_version.load(Ordering::Acquire),
             prev_version + 1

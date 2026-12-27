@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 export interface RateLimitRule {
   id: string;
-  method: "POST" | "PUT" | "PATCH" | "GET" | "DELETE";
+  method: "POST" | "PUT" | "PATCH" | "GET" | "HEAD" | "DELETE";
   /** Matches Fastify route pattern (`request.routeOptions.url`). */
   routeUrl: string;
   maxRequests: number;
@@ -21,6 +21,8 @@ interface BucketEntry {
   count: number;
   resetAtMs: number;
 }
+
+export const DEFAULT_MAX_RATE_LIMIT_BUCKETS = 10_000;
 
 export const DEFAULT_RATE_LIMIT_RULES: readonly RateLimitRule[] = [
   {
@@ -77,10 +79,19 @@ export const DEFAULT_RATE_LIMIT_RULES: readonly RateLimitRule[] = [
 export class FixedWindowRateLimiter {
   private readonly buckets = new Map<string, BucketEntry>();
   private readonly now: () => number;
+  private readonly maxBuckets: number;
   private pruneTimer: NodeJS.Timeout | null = null;
 
-  constructor(options?: { now?: () => number; pruneIntervalMs?: number }) {
+  constructor(options?: {
+    now?: () => number;
+    pruneIntervalMs?: number;
+    maxBuckets?: number;
+  }) {
     this.now = options?.now ?? (() => Date.now());
+    this.maxBuckets = Math.max(
+      1,
+      Math.trunc(options?.maxBuckets ?? DEFAULT_MAX_RATE_LIMIT_BUCKETS),
+    );
     const pruneIntervalMs = options?.pruneIntervalMs ?? 60_000;
     if (pruneIntervalMs > 0) {
       this.pruneTimer = setInterval(() => this.pruneExpired(), pruneIntervalMs);
@@ -98,6 +109,18 @@ export class FixedWindowRateLimiter {
 
     if (!existing || existing.resetAtMs <= nowMs) {
       const resetAtMs = nowMs + windowMs;
+      if (existing) {
+        this.buckets.delete(key);
+      } else if (this.buckets.size >= this.maxBuckets) {
+        this.pruneExpired();
+        while (this.buckets.size >= this.maxBuckets) {
+          const oldestKey = this.buckets.keys().next().value;
+          if (oldestKey === undefined) {
+            break;
+          }
+          this.buckets.delete(oldestKey);
+        }
+      }
       this.buckets.set(key, { count: 1, resetAtMs });
       return {
         allowed: true,
@@ -160,9 +183,12 @@ export class FixedWindowRateLimiter {
 export function registerRouteRateLimiting(
   app: FastifyInstance,
   rules: readonly RateLimitRule[] = DEFAULT_RATE_LIMIT_RULES,
-  options?: { now?: () => number },
+  options?: { now?: () => number; maxBuckets?: number },
 ): FixedWindowRateLimiter {
-  const limiter = new FixedWindowRateLimiter({ now: options?.now });
+  const limiter = new FixedWindowRateLimiter({
+    now: options?.now,
+    maxBuckets: options?.maxBuckets,
+  });
   const ruleMap = new Map<string, RateLimitRule>();
 
   for (const rule of rules) {
@@ -176,7 +202,10 @@ export function registerRouteRateLimiting(
       if (!routeUrl) {
         return;
       }
-      const rule = ruleMap.get(`${request.method.toUpperCase()}:${routeUrl}`);
+      const method = request.method.toUpperCase();
+      const rule =
+        ruleMap.get(`${method}:${routeUrl}`) ??
+        (method === "HEAD" ? ruleMap.get(`GET:${routeUrl}`) : undefined);
       if (!rule) {
         return;
       }

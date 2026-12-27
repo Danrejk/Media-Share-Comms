@@ -32,7 +32,7 @@ describe("auth crypto & token extraction helpers", () => {
     expect(hashA1).not.toBe(tokenA);
   });
 
-  it("extracts Bearer tokens and falls back to ?token= ONLY on GET requests", () => {
+  it("extracts Bearer tokens and falls back to ?token= ONLY on GET/HEAD requests", () => {
     const bearerReq = {
       method: "POST",
       headers: { authorization: "Bearer header_token_123456" },
@@ -48,6 +48,14 @@ describe("auth crypto & token extraction helpers", () => {
       url: "/api/media/abc?token=stream_token_123456",
     } as unknown as FastifyRequest;
     expect(extractAuthToken(getQueryReq)).toBe("stream_token_123456");
+
+    const headQueryReq = {
+      method: "HEAD",
+      headers: {},
+      query: { token: "stream_token_123456" },
+      url: "/api/media/abc?token=stream_token_123456",
+    } as unknown as FastifyRequest;
+    expect(extractAuthToken(headQueryReq)).toBe("stream_token_123456");
 
     const postQueryReq = {
       method: "POST",
@@ -363,5 +371,62 @@ describe("Auth REST module", () => {
       },
     });
     expect(newPwReg.statusCode).toBe(201);
+  });
+
+  it("caches authenticated sessions with short TTL and invalidates immediately on logout, profile, and avatar changes", async () => {
+    let fakeNow = 1_800_000_000_000;
+    const store = new InMemoryStore(() => fakeNow);
+    await store.seedDefaults({ serverPassword: "join-secret-123" });
+
+    let sessionLookupCount = 0;
+    const origFind = store.findSessionWithUser.bind(store);
+    store.findSessionWithUser = async (tokenHash, now) => {
+      sessionLookupCount += 1;
+      return origFind(tokenHash, now);
+    };
+
+    const service = createAuthService(store, {
+      sessionTtlDays: 1,
+      latestClientVersion: "1.0.0",
+      now: () => fakeNow,
+      sessionCacheTtlMs: 15_000,
+      sessionCacheMaxEntries: 256,
+    });
+
+    const reg = await service.register({
+      username: "cached_user",
+      password: "strongpassword1",
+      serverPassword: "join-secret-123",
+    });
+
+    const first = await service.authenticateToken(reg.token);
+    const second = await service.authenticateToken(reg.token);
+    expect(first?.user.username).toBe("cached_user");
+    expect(second?.user.username).toBe("cached_user");
+    expect(sessionLookupCount).toBe(1);
+
+    // Advance past 15s TTL -> re-queries repository.
+    fakeNow += 15_001;
+    const afterTtl = await service.authenticateToken(reg.token);
+    expect(afterTtl?.user.username).toBe("cached_user");
+    expect(sessionLookupCount).toBe(2);
+
+    // updateProfile immediately invalidates cached session.
+    await service.updateProfile(reg.user.id, "renamed_user");
+    const afterRename = await service.authenticateToken(reg.token);
+    expect(afterRename?.user.username).toBe("renamed_user");
+    expect(sessionLookupCount).toBe(3);
+
+    // updateAvatar immediately invalidates cached session.
+    await service.updateAvatar(reg.user.id, "closed", "avatars/c.webp");
+    const afterAvatar = await service.authenticateToken(reg.token);
+    expect(afterAvatar?.user.avatarClosedUrl).toContain(`/api/avatars/${reg.user.id}/closed`);
+    expect(sessionLookupCount).toBe(4);
+
+    // logout immediately invalidates cached session before TTL elapses.
+    await service.logout(afterAvatar!.sessionId);
+    const afterLogout = await service.authenticateToken(reg.token);
+    expect(afterLogout).toBeNull();
+    expect(sessionLookupCount).toBe(5);
   });
 });

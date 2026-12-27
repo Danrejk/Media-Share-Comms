@@ -23,7 +23,7 @@ const AUDIO_MIME_FALLBACKS = [
 export async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
+  const chunkSize = 0x2000;
   let binary = "";
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
@@ -67,6 +67,7 @@ export class LiveMsePlayer {
   private element: HTMLMediaElement | null = null;
   private mediaSource: MediaSource | null = null;
   private sourceBuffer: SourceBuffer | null = null;
+  private sourceOpenListener: (() => void) | null = null;
   private objectUrl: string | null = null;
   private pendingChunks: Uint8Array[] = [];
   private catchUpTimer: number | null = null;
@@ -109,7 +110,8 @@ export class LiveMsePlayer {
     this.objectUrl = url;
     el.src = url;
 
-    ms.addEventListener("sourceopen", () => {
+    const onSourceOpen = () => {
+      this.sourceOpenListener = null;
       if (this.destroyed || this.mediaSource !== ms) {
         return;
       }
@@ -122,7 +124,9 @@ export class LiveMsePlayer {
         console.warn("[live-mse] Failed to initialize SourceBuffer:", err);
         this.options.onError?.("Nie udało się zainicjować bufora transmisji na żywo.");
       }
-    });
+    };
+    this.sourceOpenListener = onSourceOpen;
+    ms.addEventListener("sourceopen", onSourceOpen, { once: true });
 
     this.catchUpTimer = window.setInterval(() => {
       this.maintainLowLatency();
@@ -186,10 +190,27 @@ export class LiveMsePlayer {
 
     if (this.sourceBuffer) {
       this.sourceBuffer.removeEventListener("updateend", this.handleUpdateEnd);
+      if (this.mediaSource && this.mediaSource.readyState === "open") {
+        try {
+          this.mediaSource.removeSourceBuffer(this.sourceBuffer);
+        } catch {
+          // Ignore removeSourceBuffer errors during teardown.
+        }
+      }
       this.sourceBuffer = null;
     }
 
-    this.mediaSource = null;
+    if (this.mediaSource) {
+      if (this.sourceOpenListener) {
+        try {
+          this.mediaSource.removeEventListener("sourceopen", this.sourceOpenListener);
+        } catch {
+          // Ignore removeEventListener errors during teardown.
+        }
+        this.sourceOpenListener = null;
+      }
+      this.mediaSource = null;
+    }
 
     if (this.element) {
       try {

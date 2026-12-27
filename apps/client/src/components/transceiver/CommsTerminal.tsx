@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
 import {
   loadAudioSettings,
@@ -54,7 +54,10 @@ function releaseAudio(el: HTMLAudioElement | null): void {
   el.load();
 }
 
-export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
+export const CommsTerminal = memo(function CommsTerminal({
+  messages,
+  activeRoom,
+}: CommsTerminalProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -453,4 +456,4 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
       </div>
     </div>
   );
-}
+});

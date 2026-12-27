@@ -289,13 +289,20 @@ fn map_upload_http_error(status: u16, body: &str) -> String {
     }
 }
 
-/// Validates and streams a local media file directly to `POST /api/media/upload`
-/// using the persisted session, returning the submitted clip title on success.
-pub fn upload_file_with_session(
+const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
+
+struct ValidatedQuickSendFile {
+    base_url: String,
+    display_name: String,
+    mime_type: &'static str,
+    title: String,
+}
+
+fn validate_quick_send_file(
     session: &QuickSendSession,
     file_path: &Path,
-) -> Result<String, String> {
-    let base_url = session.server_url.trim().trim_end_matches('/');
+) -> Result<ValidatedQuickSendFile, String> {
+    let base_url = session.server_url.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() || session.token.trim().is_empty() || session.room_id.trim().is_empty() {
         return Err("Brak aktywnej sesji — otwórz Media Share Comms i zaloguj się.".to_string());
     }
@@ -339,41 +346,89 @@ pub fn upload_file_with_session(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| truncate_chars(&display_name, 255));
 
+    Ok(ValidatedQuickSendFile {
+        base_url,
+        display_name,
+        mime_type,
+        title,
+    })
+}
+
+fn build_upload_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(UPLOAD_TIMEOUT_SECS))
+        .build()
+        .map_err(|err| format!("Nie udało się zainicjować klienta HTTP: {err}"))
+}
+
+fn read_capped_error_body<R: io::Read>(reader: R, max_bytes: u64) -> String {
+    let mut buf = Vec::new();
+    let _ = io::Read::take(reader, max_bytes).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn upload_validated_file(
+    client: &Client,
+    session: &QuickSendSession,
+    file_path: &Path,
+    validated: ValidatedQuickSendFile,
+) -> Result<String, String> {
     // Append metadata fields before the file stream so streaming multipart servers
     // always read `roomId` and `title` ahead of the binary payload.
     let mut form = multipart::Form::new().text("roomId", session.room_id.clone());
-    if !title.is_empty() {
-        form = form.text("title", title.clone());
+    if !validated.title.is_empty() {
+        form = form.text("title", validated.title.clone());
     }
 
     let file_part = multipart::Part::file(file_path)
-        .map_err(|err| format!("Nie udało się otworzyć pliku {display_name}: {err}"))?
-        .file_name(display_name.clone())
-        .mime_str(mime_type)
-        .map_err(|err| format!("Nieprawidłowy typ MIME dla {display_name}: {err}"))?;
+        .map_err(|err| format!("Nie udało się otwzyć pliku {}: {err}", validated.display_name))?
+        .file_name(validated.display_name.clone())
+        .mime_str(validated.mime_type)
+        .map_err(|err| format!("Nieprawidłowy typ MIME dla {}: {err}", validated.display_name))?;
     form = form.part("file", file_part);
 
-    let endpoint = format!("{base_url}/api/media/upload");
-    let client = Client::builder()
-        .timeout(Duration::from_secs(UPLOAD_TIMEOUT_SECS))
-        .build()
-        .map_err(|err| format!("Nie udało się zainicjować klienta HTTP: {err}"))?;
-
+    let endpoint = format!("{}/api/media/upload", validated.base_url);
     let response = client
         .post(&endpoint)
         .bearer_auth(session.token.trim())
         .header(reqwest::header::ACCEPT, "application/json")
         .multipart(form)
         .send()
-        .map_err(|err| format!("Błąd połączenia z serwerem ({base_url}): {err}"))?;
+        .map_err(|err| format!("Błąd połączenia z serwerem ({}): {err}", validated.base_url))?;
 
     let status = response.status().as_u16();
-    let body = response.text().unwrap_or_default();
     if (200..300).contains(&status) {
-        return Ok(if title.is_empty() { display_name } else { title });
+        return Ok(if validated.title.is_empty() {
+            validated.display_name
+        } else {
+            validated.title
+        });
     }
 
+    let body = read_capped_error_body(response, MAX_ERROR_BODY_BYTES);
     Err(map_upload_http_error(status, &body))
+}
+
+/// Validates and streams a local media file using a caller-provided HTTP client
+/// so multi-file batches reuse one TLS configuration and connection pool.
+pub fn upload_file_with_client(
+    client: &Client,
+    session: &QuickSendSession,
+    file_path: &Path,
+) -> Result<String, String> {
+    let validated = validate_quick_send_file(session, file_path)?;
+    upload_validated_file(client, session, file_path, validated)
+}
+
+/// Validates and streams a local media file directly to `POST /api/media/upload`
+/// using the persisted session, returning the submitted clip title on success.
+pub fn upload_file_with_session(
+    session: &QuickSendSession,
+    file_path: &Path,
+) -> Result<String, String> {
+    let validated = validate_quick_send_file(session, file_path)?;
+    let client = build_upload_client()?;
+    upload_validated_file(&client, session, file_path, validated)
 }
 
 /// Sends a silent, non-focus-stealing native desktop notification in headless CLI mode.
@@ -464,9 +519,29 @@ fn handle_send_files(paths: &[PathBuf]) -> i32 {
 
     let mut uploaded: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+    let mut shared_client: Option<Client> = None;
 
     for path in batch {
-        match upload_file_with_session(&session, path) {
+        let validated = match validate_quick_send_file(&session, path) {
+            Ok(v) => v,
+            Err(err) => {
+                eprintln!("[quick-send] Upload failed for {}: {err}", path.display());
+                errors.push(err);
+                continue;
+            }
+        };
+        let client = match &shared_client {
+            Some(existing) => existing,
+            None => match build_upload_client() {
+                Ok(created) => shared_client.insert(created),
+                Err(err) => {
+                    eprintln!("[quick-send] Upload failed for {}: {err}", path.display());
+                    errors.push(err);
+                    continue;
+                }
+            },
+        };
+        match upload_validated_file(client, &session, path, validated) {
             Ok(name) => uploaded.push(name),
             Err(err) => {
                 eprintln!("[quick-send] Upload failed for {}: {err}", path.display());

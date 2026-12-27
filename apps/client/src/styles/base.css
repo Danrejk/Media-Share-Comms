@@ -95,12 +95,15 @@ html.subscribe-overlay-mode ::-webkit-scrollbar {
   }
 }
 
-/* Pause continuous GPU animations and backdrop blur while main window is hidden in tray. */
+/* Pause continuous GPU animations, transitions, and compositor hints while main window is hidden in tray. */
 html.msc-window-hidden *,
 html.msc-window-hidden *::before,
 html.msc-window-hidden *::after {
   animation-play-state: paused !important;
+  -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+  transition: none !important;
+  will-change: auto !important;
 }
 
 /* Defer layout and paint for offscreen history and chat list rows. */

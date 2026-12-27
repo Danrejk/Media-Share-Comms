@@ -87,4 +87,12 @@ class OverlayTouchDragHelperTest {
         )
         assertEquals(24 to 84, oversized)
     }
+
+    @Test
+    fun deduplicatesRoundedDragDeltas() {
+        assertTrue(OverlayDragMath.shouldEmitDragDelta(Int.MIN_VALUE, Int.MIN_VALUE, 0f, 0f))
+        assertFalse(OverlayDragMath.shouldEmitDragDelta(10, 20, 10.4f, 19.6f))
+        assertTrue(OverlayDragMath.shouldEmitDragDelta(10, 20, 10.6f, 20.0f))
+        assertTrue(OverlayDragMath.shouldEmitDragDelta(10, 20, 10.0f, 21.0f))
+    }
 }

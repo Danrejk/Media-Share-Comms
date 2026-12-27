@@ -135,4 +135,62 @@ describe("Route rate-limiting", () => {
 
     await app.close();
   });
+
+  it("bounds FixedWindowRateLimiter buckets by pruning expired entries first and evicting oldest active entries", () => {
+    let nowMs = 10_000;
+    const limiter = new FixedWindowRateLimiter({
+      now: () => nowMs,
+      pruneIntervalMs: 0,
+      maxBuckets: 2,
+    });
+
+    expect(limiter.consume("a", 2, 1_000).allowed).toBe(true);
+    expect(limiter.consume("b", 2, 5_000).allowed).toBe(true);
+    expect(limiter.size()).toBe(2);
+
+    // Expire "a" only -> adding "c" prunes expired "a" and keeps "b" intact.
+    nowMs = 11_500;
+    expect(limiter.consume("c", 2, 5_000).allowed).toBe(true);
+    expect(limiter.size()).toBe(2);
+    expect(limiter.consume("b", 2, 5_000).remaining).toBe(0);
+
+    // Both "b" and "c" active -> adding "d" evicts oldest active ("b").
+    expect(limiter.consume("d", 2, 5_000).allowed).toBe(true);
+    expect(limiter.size()).toBe(2);
+    // "b" was evicted so a fresh consume starts back at remaining=1.
+    expect(limiter.consume("b", 2, 5_000).remaining).toBe(1);
+
+    limiter.close();
+  });
+
+  it("shares the GET rate-limit bucket with HEAD requests on /api/tts/announcement", async () => {
+    const app = Fastify({ logger: false });
+    registerRouteRateLimiting(app, [
+      {
+        id: "tts_announcement",
+        method: "GET",
+        routeUrl: "/api/tts/announcement",
+        maxRequests: 2,
+        windowMs: 60_000,
+      },
+    ]);
+
+    app.route({
+      method: ["GET", "HEAD"],
+      url: "/api/tts/announcement",
+      handler: async () => "ok",
+    });
+
+    const r1 = await app.inject({ method: "GET", url: "/api/tts/announcement" });
+    const r2 = await app.inject({ method: "HEAD", url: "/api/tts/announcement" });
+    const r3 = await app.inject({ method: "HEAD", url: "/api/tts/announcement" });
+
+    expect(r1.statusCode).toBe(200);
+    expect(r1.headers["x-ratelimit-remaining"]).toBe("1");
+    expect(r2.statusCode).toBe(200);
+    expect(r2.headers["x-ratelimit-remaining"]).toBe("0");
+    expect(r3.statusCode).toBe(429);
+
+    await app.close();
+  });
 });

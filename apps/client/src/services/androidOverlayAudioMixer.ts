@@ -255,7 +255,7 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
       const expectedMs = computeTargetPositionMs(track.payload.startAtMs, track.clockOffsetMs, now());
       const { durationMs: capDurationMs, isCapped } = getEffectiveTrackDurationMs(track.payload, currentState);
       if (expectedMs >= capDurationMs + (isCapped ? 0 : 250)) { stop(track.entryId); return; }
-      if (track.audio.preload === "none") return;
+      if (track.audio.preload === "none" || isTrackMuted(track.payload, currentState)) return;
       if (track.audio.readyState < 2 || expectedMs < 0) return;
       if (track.audio.paused && !track.audio.ended) void track.audio.play().catch(() => undefined);
       const correction = computeDriftCorrection(track.audio.currentTime * 1000, expectedMs);
@@ -313,18 +313,25 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
         continue;
       }
       const wasPreloadNone = track.audio.preload === "none";
+      const nowMuted = isTrackMuted(track.payload, nextState);
       applyTrackAudio(track);
-      if (wasPreloadNone && !isTrackMuted(track.payload, nextState)) {
-        track.audio.preload = "auto";
-        if (track.started && expectedMs >= 0) {
-          resumeAudioContext();
-          const targetSec = expectedMs / 1000;
-          if (Number.isFinite(targetSec) && targetSec > 0.05) {
-            try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
-          }
-          track.audio.playbackRate = 1;
-          void track.audio.play().catch(() => undefined);
+      if (nowMuted) {
+        if (track.started && !track.audio.paused) {
+          track.audio.pause();
         }
+        continue;
+      }
+      if (wasPreloadNone) {
+        track.audio.preload = "auto";
+      }
+      if (track.started && expectedMs >= 0 && (wasPreloadNone || track.audio.paused)) {
+        resumeAudioContext();
+        const targetSec = expectedMs / 1000;
+        if (Number.isFinite(targetSec) && targetSec > 0.05) {
+          try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
+        }
+        track.audio.playbackRate = 1;
+        void track.audio.play().catch(() => undefined);
       }
     }
   };

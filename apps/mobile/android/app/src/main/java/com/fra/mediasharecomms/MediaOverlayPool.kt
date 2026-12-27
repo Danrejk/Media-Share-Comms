@@ -62,13 +62,16 @@ class MediaOverlayPool(
         if (!canDraw()) return@runOnMain
         val parsed = runCatching { JSONObject(payloadJson) }.getOrNull()
         val entryId = parsed?.optString("queueEntryId").orEmpty().ifBlank { "default" }
+        val wasAttached = entries.containsKey(entryId)
         val entry = ensureEntry(entryId, hudScale)
         val command = JSONObject()
             .put("type", "prepare")
             .put("payload", parsed ?: JSONObject())
             .toString()
         entry.slot.dispatch("overlay:command", command)
-        entry.slot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            entry.slot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         entry.slot.webView?.onResume()
         entry.slot.webView?.visibility = View.VISIBLE
     }
@@ -89,7 +92,9 @@ class MediaOverlayPool(
             else -> ""
         }
         val target = if (targetId.isNotBlank()) entries[targetId] else entries.values.lastOrNull()
-        target?.slot?.webView?.onResume()
+        if (type == "start") {
+            target?.slot?.webView?.onResume()
+        }
         target?.slot?.dispatch("overlay:command", commandJson)
     }
 
@@ -126,6 +131,7 @@ class MediaOverlayPool(
             startX, startY, deltaX, deltaY, params.width, params.height,
             screenW, screenH, marginX(), marginTop(), marginBottom(),
         )
+        if (nextX == params.x && nextY == params.y) return
         params.x = nextX
         params.y = nextY
         entry.userMoved = true
@@ -337,31 +343,36 @@ class MediaOverlayPool(
             screenH,
             hudScale,
         )
-        params.width = fitW
-        params.height = fitH + dp(32)
-        if (!entry.userMoved) {
+        val nextW = fitW
+        val nextH = fitH + dp(32)
+        val (nextX, nextY) = if (!entry.userMoved) {
             val otherRects = entries.values
                 .filter { it.entryId != entry.entryId }
                 .mapNotNull { other ->
                     val p = other.slot.layoutParams ?: return@mapNotNull null
                     OverlayRect(p.x, p.y, p.width, p.height)
                 }
-            val currentRect = OverlayRect(params.x, params.y, params.width, params.height)
-            if (otherRects.isNotEmpty() || otherRects.any { currentRect.overlapArea(it) > 0L }) {
-                val (placedX, placedY) = OverlayPlacement.findNonOverlappingPosition(
-                    params.width, params.height, otherRects, screenW, screenH,
+            val currentRect = OverlayRect(params.x, params.y, nextW, nextH)
+            if (otherRects.any { currentRect.overlapArea(it) > 0L }) {
+                OverlayPlacement.findNonOverlappingPosition(
+                    nextW, nextH, otherRects, screenW, screenH,
                     params.x, params.y, marginX(), marginTop(), marginBottom(), dp(8),
                 )
-                params.x = placedX
-                params.y = placedY
             } else {
-                params.x = OverlayBounds.clampRange(params.x, params.width, screenW, marginX(), marginX())
-                params.y = OverlayBounds.clampRange(params.y, params.height, screenH, marginTop(), marginBottom())
+                OverlayBounds.clampRange(params.x, nextW, screenW, marginX(), marginX()) to
+                    OverlayBounds.clampRange(params.y, nextH, screenH, marginTop(), marginBottom())
             }
         } else {
-            params.x = OverlayBounds.clampRange(params.x, params.width, screenW, marginX(), marginX())
-            params.y = OverlayBounds.clampRange(params.y, params.height, screenH, marginTop(), marginBottom())
+            OverlayBounds.clampRange(params.x, nextW, screenW, marginX(), marginX()) to
+                OverlayBounds.clampRange(params.y, nextH, screenH, marginTop(), marginBottom())
         }
+        if (params.width == nextW && params.height == nextH && params.x == nextX && params.y == nextY) {
+            return
+        }
+        params.width = nextW
+        params.height = nextH
+        params.x = nextX
+        params.y = nextY
         try {
             windowManager.updateViewLayout(view, params)
         } catch (err: Exception) {

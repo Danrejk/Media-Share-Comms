@@ -3278,42 +3278,60 @@ function MainApp() {
     });
   }
 
-  function handleSelectRoom(room: RoomSummary) {
+  const handleToggleChannelsMode = useCallback(() => {
+    soundEffects.playClick();
+    setChannelsModeOpen((prev) => !prev);
+  }, []);
+
+  const handleCloseChannelsMode = useCallback(() => {
+    soundEffects.playClick();
+    setChannelsModeOpen(false);
+  }, []);
+
+  const handleOpenCreateRoom = useCallback(() => {
+    soundEffects.playClick();
+    setCreateRoomOpen(true);
+  }, []);
+
+  const handleSelectRoom = useCallback((room: RoomSummary) => {
     setBannerError(null);
     if (!joinedRoomIdsRef.current.has(room.id)) {
       return;
     }
-    if (focusedRoomId !== room.id) {
+    if (activeRoomIdRef.current !== room.id) {
       setFocusedRoomId(room.id);
       setNudgeCooldownSec(0);
       saveLastRoomId(room.id);
       soundEffects.playRoomSwitch();
     }
-  }
+  }, []);
 
-  function handleToggleJoinRoom(room: RoomSummary) {
-    setBannerError(null);
-    if (joinedRoomIdsRef.current.has(room.id)) {
-      performLeaveRoom(room.id);
-      return;
-    }
-    if (room.hasPassword) {
-      setJoinPasswordRoom(room);
-      setJoinPasswordFocus(joinedRoomIdsRef.current.size === 0);
-      setJoinPasswordError(null);
-      return;
-    }
-    void performJoinRoom(room.id, undefined, {
-      focus: joinedRoomIdsRef.current.size === 0,
-    }).catch((err: unknown) => {
-      soundEffects.playError();
-      setBannerError(
-        err instanceof ApiClientError
-          ? err.message
-          : "Nie udało się dołączyć do kanału.",
-      );
-    });
-  }
+  const handleToggleJoinRoom = useCallback(
+    (room: RoomSummary) => {
+      setBannerError(null);
+      if (joinedRoomIdsRef.current.has(room.id)) {
+        performLeaveRoom(room.id);
+        return;
+      }
+      if (room.hasPassword) {
+        setJoinPasswordRoom(room);
+        setJoinPasswordFocus(joinedRoomIdsRef.current.size === 0);
+        setJoinPasswordError(null);
+        return;
+      }
+      void performJoinRoom(room.id, undefined, {
+        focus: joinedRoomIdsRef.current.size === 0,
+      }).catch((err: unknown) => {
+        soundEffects.playError();
+        setBannerError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Nie udało się dołączyć do kanału.",
+        );
+      });
+    },
+    [performJoinRoom, performLeaveRoom],
+  );
 
   async function handleSubmitRoomPassword(password: string) {
     if (!joinPasswordRoom) {
@@ -5402,15 +5420,9 @@ function MainApp() {
           activeRoom={activeRoom}
           members={members}
           channelsModeOpen={channelsModeOpen}
-          onToggleChannelsMode={() => {
-            soundEffects.playClick();
-            setChannelsModeOpen((prev) => !prev);
-          }}
+          onToggleChannelsMode={handleToggleChannelsMode}
           onSelectRoom={handleSelectRoom}
-          onOpenCreateRoom={() => {
-            soundEffects.playClick();
-            setCreateRoomOpen(true);
-          }}
+          onOpenCreateRoom={handleOpenCreateRoom}
         />
 
         <MediaDeck
@@ -5425,10 +5437,7 @@ function MainApp() {
             }
           }}
           channelsModeOpen={channelsModeOpen}
-          onCloseChannelsMode={() => {
-            soundEffects.playClick();
-            setChannelsModeOpen(false);
-          }}
+          onCloseChannelsMode={handleCloseChannelsMode}
           currentUser={user}
           presence={presence}
           wsStatus={wsStatus}
@@ -5440,10 +5449,7 @@ function MainApp() {
           onSelectRoom={handleSelectRoom}
           onToggleJoinRoom={handleToggleJoinRoom}
           onDeleteRoom={(room) => void handleDeleteRoom(room)}
-          onOpenCreateRoom={() => {
-            soundEffects.playClick();
-            setCreateRoomOpen(true);
-          }}
+          onOpenCreateRoom={handleOpenCreateRoom}
           onKickMember={(member) => void handleKickMember(member)}
           onBanMember={(member) => void handleBanMember(member)}
           onLogout={() => {

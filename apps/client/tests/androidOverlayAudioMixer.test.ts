@@ -393,4 +393,54 @@ describe("androidOverlayAudioMixer", () => {
     expect(mixer.getActiveCount()).toBe(0);
     vi.unstubAllGlobals();
   });
+
+  it("pauses active started tracks when muted via setAudio and resumes at expected position on unmute", () => {
+    vi.useFakeTimers();
+    let clockMs = 1_000;
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => clockMs,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e-pause", clipId: "c-pause", startAtMs: 1_000 }), 0);
+    expect(created[0].paused).toBe(false);
+    expect(created[0].playCount).toBe(1);
+
+    // Muting pauses the active track and stops driftInterval from re-invoking play().
+    mixer.setAudio({ volume: 1, muted: true, videoVolume: 1, mutedClipIds: [] });
+    expect(created[0].paused).toBe(true);
+    expect(created[0].pauseCount).toBe(1);
+    clockMs = 5_000;
+    vi.advanceTimersByTime(500);
+    expect(created[0].playCount).toBe(1);
+
+    // Unmuting seeks to elapsed time (4s) and resumes playback.
+    mixer.setAudio({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] });
+    expect(created[0].paused).toBe(false);
+    expect(created[0].currentTime).toBeCloseTo(4);
+    expect(created[0].playCount).toBe(2);
+
+    // Dropping effective volume to <= 0.001 also pauses the active track.
+    mixer.setAudio({ volume: 0.01, muted: false, videoVolume: 0.05, mutedClipIds: [] });
+    expect(created[0].paused).toBe(true);
+    expect(created[0].pauseCount).toBe(2);
+
+    // Raising volume back resumes at the new elapsed position.
+    clockMs = 7_000;
+    mixer.setAudio({ volume: 1, muted: false, videoVolume: 1, mutedClipIds: [] });
+    expect(created[0].paused).toBe(false);
+    expect(created[0].currentTime).toBeCloseTo(6);
+    expect(created[0].playCount).toBe(3);
+
+    mixer.stop();
+    vi.useRealTimers();
+  });
 });

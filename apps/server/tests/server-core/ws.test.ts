@@ -1530,4 +1530,75 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
       }),
     );
   });
+
+  it("drops droppable live:chunk (seq > 0) for slow sockets above bufferedAmount threshold without dropping init chunk or control frames", async () => {
+    const { defaultRoom, hub, createUserWithToken } = await setupWsEnv();
+    const sender = await createUserWithToken("bp_sender");
+    const slowViewer = await createUserWithToken("bp_slow");
+    const fastViewer = await createUserWithToken("bp_fast");
+
+    const senderSock = new FakeWsSocket();
+    const slowSock = new FakeWsSocket() as FakeWsSocket & {
+      bufferedAmount: number;
+    };
+    slowSock.bufferedAmount = 3 * 1024 * 1024;
+    const fastSock = new FakeWsSocket() as FakeWsSocket & {
+      bufferedAmount: number;
+    };
+    fastSock.bufferedAmount = 0;
+
+    for (const [sock, u] of [
+      [senderSock, sender],
+      [slowSock, slowViewer],
+      [fastSock, fastViewer],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: u.token });
+    }
+    await flushMicrotasks();
+
+    senderSock.clearMessages();
+    slowSock.clearMessages();
+    fastSock.clearMessages();
+
+    const STREAM_ID = "bp-stream-1";
+    senderSock.receive({
+      type: "live:start",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      kind: "video",
+      mimeType: "video/webm;codecs=vp8,opus",
+    });
+    senderSock.receive({
+      type: "live:chunk",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      seq: 0,
+      data: "INIT_CHUNK",
+    });
+    senderSock.receive({
+      type: "live:chunk",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+      seq: 1,
+      data: "DROPPABLE_CHUNK",
+    });
+    senderSock.receive({
+      type: "live:stop",
+      roomId: defaultRoom.id,
+      streamId: STREAM_ID,
+    });
+    await flushMicrotasks();
+
+    // Slow socket still gets live:start, init chunk (seq 0), and live:stop — only seq > 0 dropped.
+    expect(slowSock.messages().some((m) => m.type === "live:start")).toBe(true);
+    expect(slowSock.messages().some((m) => m.type === "live:stop")).toBe(true);
+    const slowChunks = slowSock.messages().filter((m) => m.type === "live:chunk");
+    expect(slowChunks).toHaveLength(1);
+    expect(slowChunks[0]).toMatchObject({ seq: 0, data: "INIT_CHUNK" });
+
+    // Healthy socket receives both seq 0 and seq 1.
+    const fastChunks = fastSock.messages().filter((m) => m.type === "live:chunk");
+    expect(fastChunks).toHaveLength(2);
+  });
 });

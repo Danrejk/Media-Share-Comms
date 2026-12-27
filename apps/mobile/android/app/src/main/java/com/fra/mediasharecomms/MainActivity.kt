@@ -52,6 +52,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onDestroy() {
+        isActivityResumed = false
         if (activityRef?.get() === this) {
             activityRef = null
         }
@@ -76,6 +77,7 @@ class MainActivity : BridgeActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         val granted = DeviceHelpers.canDrawOverlays(this)
         val payload = JSONObject()
             .put("type", "overlay_permission_changed")
@@ -90,6 +92,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onPause() {
+        isActivityResumed = false
         super.onPause()
         // Keep the main WebView alive while the Zello-style Foreground Service is running
         // so WebSocket sync, live PTT audio, and overlay event routing stay uninterrupted.
@@ -173,12 +176,19 @@ class MainActivity : BridgeActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
+        val snapshot = Intent(intent)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.action = null
         Thread {
-            val shareJson = ShareIntentParser.parseSendIntent(applicationContext, intent)
+            val shareJson = ShareIntentParser.parseSendIntent(applicationContext, snapshot)
             if (shareJson != null) {
                 RadioBridgePlugin.emitShareIntent(shareJson)
             }
-        }.start()
+        }.apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun handlePreviewIntent(intent: Intent?) {
@@ -192,11 +202,15 @@ class MainActivity : BridgeActivity() {
         @Volatile
         private var activityRef: WeakReference<MainActivity>? = null
 
+        @Volatile
+        var isActivityResumed: Boolean = false
+            private set
+
         fun ensureWebViewTimersActive() {
-            if (!RadioForegroundService.isRunning) return
+            if (!RadioForegroundService.isRunning || isActivityResumed) return
             val activity = activityRef?.get() ?: return
             activity.runOnUiThread {
-                if (RadioForegroundService.isRunning && !activity.isFinishing && !activity.isDestroyed) {
+                if (RadioForegroundService.isRunning && !isActivityResumed && !activity.isFinishing && !activity.isDestroyed) {
                     activity.bridge?.webView?.onResume()
                     activity.bridge?.webView?.resumeTimers()
                 }

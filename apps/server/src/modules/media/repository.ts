@@ -414,39 +414,35 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
       limit: number,
       deletedAt: Date,
     ): Promise<Array<{ id: string; filePath: string }>> {
-      const [activeRows, protectedQueueRows] = await Promise.all([
-        db
-          .select({
-            id: mediaItems.id,
-            filePath: mediaItems.filePath,
-            createdAt: mediaItems.createdAt,
-          })
-          .from(mediaItems)
-          .where(
-            and(eq(mediaItems.roomId, roomId), isNull(mediaItems.deletedAt)),
-          )
-          .orderBy(desc(mediaItems.createdAt), desc(mediaItems.id)),
-        db
-          .select({ mediaItemId: queueEntries.mediaItemId })
-          .from(queueEntries)
-          .where(
-            and(
-              eq(queueEntries.roomId, roomId),
-              inArray(queueEntries.status, ["playing", "queued"]),
-            ),
-          ),
-      ]);
+      const excessRows = await db
+        .select({
+          id: mediaItems.id,
+          filePath: mediaItems.filePath,
+          createdAt: mediaItems.createdAt,
+        })
+        .from(mediaItems)
+        .where(and(eq(mediaItems.roomId, roomId), isNull(mediaItems.deletedAt)))
+        .orderBy(desc(mediaItems.createdAt), desc(mediaItems.id))
+        .offset(limit);
 
-      if (activeRows.length <= limit) {
+      if (excessRows.length === 0) {
         return [];
       }
+
+      const protectedQueueRows = await db
+        .select({ mediaItemId: queueEntries.mediaItemId })
+        .from(queueEntries)
+        .where(
+          and(
+            eq(queueEntries.roomId, roomId),
+            inArray(queueEntries.status, ["playing", "queued"]),
+          ),
+        );
 
       const protectedIds = new Set(
         protectedQueueRows.map((row) => row.mediaItemId),
       );
-      const toDelete = activeRows
-        .slice(limit)
-        .filter((row) => !protectedIds.has(row.id));
+      const toDelete = excessRows.filter((row) => !protectedIds.has(row.id));
 
       if (toDelete.length === 0) {
         return [];

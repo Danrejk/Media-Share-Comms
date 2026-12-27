@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { isImageUploadFile, type UploadBatchItem } from "../../utils/uploadBatch";
 
 export interface BatchUploadPanelProps {
@@ -37,7 +38,7 @@ function kindLabel(item: UploadBatchItem): string {
   return isImageUploadFile(item.name, item.file?.type) ? "OBRAZ" : "WIDEO";
 }
 
-export function BatchUploadPanel({
+export const BatchUploadPanel = memo(function BatchUploadPanel({
   items,
   onRemove,
   onRetry,
@@ -182,4 +183,4 @@ export function BatchUploadPanel({
       </div>
     </section>
   );
-}
+});

@@ -1,9 +1,5 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  clampAndroidHudScale,
-  loadAndroidHudScale,
-} from "./services/storage";
 import { isAndroidMobile, isAndroidOverlayWebview, isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
 
@@ -60,6 +56,9 @@ async function setupAndroidHudScale(mode: string | null) {
   if (!isAndroidRuntime()) {
     return;
   }
+  const { clampAndroidHudScale, loadAndroidHudScale } = await import(
+    "./services/storage"
+  );
   const applyScale = (rawScale: number) => {
     const scale = clampAndroidHudScale(rawScale);
     document.documentElement.style.setProperty("--android-hud-scale", String(scale));

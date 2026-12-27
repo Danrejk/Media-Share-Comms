@@ -210,21 +210,36 @@ pub fn run() {
                 }
                 _ => {}
             },
-            label if chat_overlay::is_chat_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            label if chat_overlay::is_chat_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
-            label if toast_overlay::is_toast_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+                WindowEvent::Destroyed => {
+                    chat_overlay::handle_chat_overlay_window_destroyed(window.app_handle(), label);
+                }
+                _ => {}
+            },
+            label if toast_overlay::is_toast_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
-            label if subscribe_overlay::is_subscribe_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+                WindowEvent::Destroyed => {
+                    toast_overlay::handle_toast_overlay_window_destroyed(window.app_handle(), label);
+                }
+                _ => {}
+            },
+            label if subscribe_overlay::is_subscribe_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
+                WindowEvent::Destroyed => {
+                    subscribe_overlay::handle_subscribe_overlay_window_destroyed(
+                        window.app_handle(),
+                        label,
+                    );
+                }
+                _ => {}
+            },
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![

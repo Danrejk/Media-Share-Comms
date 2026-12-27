@@ -2621,4 +2621,230 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(statuses.filter((e) => e.status === "failed")).toHaveLength(1);
     expect(statuses.filter((e) => e.status === "ready")).toHaveLength(1);
   });
+
+  it("bounds ffprobe probesize/analyzeduration and caps concurrent upload ffprobe processes with maxConcurrentJobs", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+    const { probeMediaInfo } = await import("../../src/modules/media/runner.js");
+
+    let seenProbeArgs: readonly string[] = [];
+    await probeMediaInfo(
+      {
+        async execFile(_binary, args) {
+          seenProbeArgs = args;
+          return { stdout: "10\n", stderr: "" };
+        },
+      },
+      "/tmp/sample.mp4",
+    );
+    const probeSizeIdx = seenProbeArgs.indexOf("-probesize");
+    expect(probeSizeIdx).toBeGreaterThan(-1);
+    expect(seenProbeArgs[probeSizeIdx + 1]).toBe("1048576");
+    const analyzeIdx = seenProbeArgs.indexOf("-analyzeduration");
+    expect(analyzeIdx).toBeGreaterThan(-1);
+    expect(seenProbeArgs[analyzeIdx + 1]).toBe("1500000");
+
+    let activeProbes = 0;
+    let peakProbes = 0;
+    const probeReleases: Array<() => void> = [];
+
+    const cappedService = new PipelineSvc({
+      repository,
+      runner: {
+        async execFile(binary, args) {
+          if (binary === "ffprobe") {
+            activeProbes += 1;
+            peakProbes = Math.max(peakProbes, activeProbes);
+            await new Promise<void>((resolve) => {
+              probeReleases.push(resolve);
+            });
+            activeProbes -= 1;
+            return { stdout: "12\n", stderr: "" };
+          }
+          if (binary === "ffmpeg") {
+            await writeFile(args[args.length - 1]!, Buffer.from("webm-upload"));
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected ${binary}`);
+        },
+      },
+      dnsLookup: async () => [{ address: "142.250.190.46", family: 4 }],
+      fetchFn: async () => ({ status: 200, location: null }),
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+      maxConcurrentJobs: 1,
+    });
+
+    const uploadFiles: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const filePath = path.join(storageDir, ".tmp", `burst-probe-${i}.mp4`);
+      await writeFile(filePath, VALID_MP4_BYTES);
+      uploadFiles.push(filePath);
+    }
+
+    const uploadPromises = uploadFiles.map((tempFilePath, i) =>
+      cappedService.processUploadedFile({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        tempFilePath,
+        originalFileName: `burst-${i}.mp4`,
+        sizeBytes: VALID_MP4_BYTES.length,
+        startSec: 0,
+        endSec: 6,
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(peakProbes).toBe(1);
+    expect(probeReleases).toHaveLength(1);
+
+    probeReleases.shift()!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(peakProbes).toBe(1);
+    expect(probeReleases).toHaveLength(1);
+
+    probeReleases.shift()!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(peakProbes).toBe(1);
+    expect(probeReleases).toHaveLength(1);
+
+    probeReleases.shift()!();
+    const results = await Promise.all(uploadPromises);
+    expect(results).toHaveLength(3);
+    expect(peakProbes).toBe(1);
+  });
+
+  it("parallelizes assertRoomAccess preserving error precedence and checks room access before enqueueLink redirect probes", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+
+    let fetchCalls = 0;
+    const accessEvents: string[] = [];
+    let releaseAccess!: () => void;
+    let accessGate = new Promise<void>((resolve) => {
+      releaseAccess = resolve;
+    });
+
+    let roomExists = true;
+    let userBanned = false;
+    let userMember = true;
+
+    const trackedRepo: MediaRepository = {
+      ...repository,
+      async getRoomById(roomId) {
+        accessEvents.push("getRoomById:start");
+        await accessGate;
+        return roomExists ? { id: roomId, maxClipSec: 30, maxVoiceSec: 60 } : null;
+      },
+      async isUserBannedFromRoom() {
+        accessEvents.push("isUserBannedFromRoom:start");
+        await accessGate;
+        return userBanned;
+      },
+      async isUserMemberOfRoom() {
+        accessEvents.push("isUserMemberOfRoom:start");
+        await accessGate;
+        return userMember;
+      },
+    };
+
+    const svc = new PipelineSvc({
+      repository: trackedRepo,
+      runner: {
+        async execFile() {
+          throw new Error("Should not invoke runner");
+        },
+      },
+      dnsLookup: async () => [{ address: "142.250.190.46", family: 4 }],
+      fetchFn: async () => {
+        fetchCalls += 1;
+        return { status: 200, location: null };
+      },
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+    });
+
+    // 1. All 3 repo checks start concurrently and missing room beats banned/non-member (404)
+    roomExists = false;
+    userBanned = true;
+    userMember = false;
+    const p404 = svc.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: "https://youtu.be/authOrder12",
+      startSec: 0,
+      endSec: 10,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(accessEvents).toEqual([
+      "getRoomById:start",
+      "isUserBannedFromRoom:start",
+      "isUserMemberOfRoom:start",
+    ]);
+    releaseAccess();
+    await expect(p404).rejects.toMatchObject({
+      statusCode: 404,
+      code: "ROOM_NOT_FOUND",
+    });
+    expect(fetchCalls).toBe(0);
+
+    // 2. Banned beats non-member (403 ROOM_BANNED) with zero redirect probes
+    accessGate = Promise.resolve();
+    roomExists = true;
+    userBanned = true;
+    userMember = false;
+    await expect(
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: "https://youtu.be/authOrder12",
+        startSec: 0,
+        endSec: 10,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: "ROOM_BANNED",
+    });
+    expect(fetchCalls).toBe(0);
+
+    // 3. Non-member returns 403 NOT_ROOM_MEMBER with zero redirect probes
+    userBanned = false;
+    userMember = false;
+    await expect(
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: "https://youtu.be/authOrder12",
+        startSec: 0,
+        endSec: 10,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: "NOT_ROOM_MEMBER",
+    });
+    expect(fetchCalls).toBe(0);
+
+    // 4. Invalid http:// URL still fails with SSRF error before assertRoomAccess
+    accessEvents.length = 0;
+    await expect(
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: "http://youtu.be/authOrder12",
+        startSec: 0,
+        endSec: 10,
+      }),
+    ).rejects.toMatchObject({
+      name: "SsrfError",
+      code: "SSRF_BLOCKED",
+    });
+    expect(accessEvents).toEqual([]);
+    expect(fetchCalls).toBe(0);
+  });
 });

@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ServerEventBus } from "../../src/types.js";
 import {
+  cleanupStaleTtsCache,
   runRetentionCleanup,
   selectOverLimitMediaRows,
   type RetentionMediaRow,

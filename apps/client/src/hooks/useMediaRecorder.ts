@@ -339,6 +339,8 @@ export function useMediaRecorder({
   const onRecordingStartRef = useRef(onRecordingStart);
   const onRecordingEndRef = useRef(onRecordingEnd);
   const micLevelRef = useRef(0);
+  const lastUiMicLevelRef = useRef(0);
+  const lastUiMicEmitTsRef = useRef(0);
   const streamSeqRef = useRef(0);
   const streamStartedRef = useRef(false);
   const micGainCleanupRef = useRef<(() => void) | null>(null);
@@ -378,6 +380,8 @@ export function useMediaRecorder({
     }
     analyserRef.current = null;
     micLevelRef.current = 0;
+    lastUiMicLevelRef.current = 0;
+    lastUiMicEmitTsRef.current = 0;
     setMicLevel(0);
   }, [stopTimer]);
 
@@ -574,10 +578,13 @@ export function useMediaRecorder({
 
   const startElapsedTimer = useCallback(() => {
     timerIdRef.current = window.setInterval(() => {
+      if (statusRef.current !== "recording") {
+        return;
+      }
       const current = computeCurrentElapsedMs();
       setElapsedMs(current);
       const limitMs = Math.max(1, maxDurationSecRef.current) * 1000;
-      if (statusRef.current === "recording" && current >= limitMs) {
+      if (current >= limitMs) {
         void stop();
       }
     }, 100);
@@ -819,9 +826,18 @@ export function useMediaRecorder({
         if (!analyserRef.current) {
           return;
         }
+        const now = performance.now();
+        const isHidden =
+          typeof document !== "undefined" && Boolean(document.hidden);
         if (statusRef.current === "paused") {
           micLevelRef.current = 0;
-          setMicLevel(0);
+          if (lastUiMicLevelRef.current !== 0) {
+            lastUiMicLevelRef.current = 0;
+            lastUiMicEmitTsRef.current = now;
+            if (!isHidden) {
+              setMicLevel(0);
+            }
+          }
         } else {
           analyserRef.current.getByteTimeDomainData(dataArray);
           let sumSq = 0;
@@ -832,9 +848,20 @@ export function useMediaRecorder({
           const rms = Math.sqrt(sumSq / dataArray.length);
           const normalized = Math.min(1, Math.pow(rms * 3.6, 0.78));
           micLevelRef.current = normalized;
-          setMicLevel(normalized);
 
-          const now = performance.now();
+          const delta = Math.abs(normalized - lastUiMicLevelRef.current);
+          const shouldEmitZero =
+            normalized === 0 && lastUiMicLevelRef.current !== 0;
+          if (
+            !isHidden &&
+            (shouldEmitZero ||
+              (now - lastUiMicEmitTsRef.current >= 50 && delta >= 0.02))
+          ) {
+            lastUiMicLevelRef.current = normalized;
+            lastUiMicEmitTsRef.current = now;
+            setMicLevel(normalized);
+          }
+
           if (
             statusRef.current === "recording" &&
             now - lastSampleTsRef.current >= 90

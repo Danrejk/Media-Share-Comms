@@ -73,6 +73,7 @@ export function computeVoteSkipThreshold(activeNonAfkCount: number): number {
 
 export interface WsSocketLike {
   readonly readyState: number;
+  readonly bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   on(event: "message", listener: (data: unknown) => void): void;
@@ -140,6 +141,8 @@ interface ActiveLiveStream {
 }
 
 const MAX_LIVE_RECORDING_BYTES = 25 * 1024 * 1024;
+const MAX_LIVE_CHUNK_BUFFERED_BYTES = 2 * 1024 * 1024;
+const MAX_LIVE_MIC_LEVELS = 4096;
 
 function downsampleLiveWaveform(samples: readonly number[], bins = 32): number[] {
   if (samples.length === 0) {
@@ -2967,7 +2970,10 @@ export class WsHub implements WsHubCoordinator {
 
     active.chunksRelayed += 1;
 
-    if (message.micLevel !== undefined) {
+    if (
+      message.micLevel !== undefined &&
+      active.micLevels.length < MAX_LIVE_MIC_LEVELS
+    ) {
       active.micLevels.push(message.micLevel);
     }
 
@@ -2998,6 +3004,10 @@ export class WsHub implements WsHubCoordinator {
     }
 
     const excludeSender = active.kind === "audio" ? conn : undefined;
+    const broadcastOptions =
+      message.seq > 0
+        ? { maxBufferedBytes: MAX_LIVE_CHUNK_BUFFERED_BYTES }
+        : undefined;
     this.broadcastToRoom(
       active.roomId,
       {
@@ -3012,6 +3022,7 @@ export class WsHub implements WsHubCoordinator {
         serverTimeMs: this.now(),
       },
       excludeSender,
+      broadcastOptions,
     );
   }
 

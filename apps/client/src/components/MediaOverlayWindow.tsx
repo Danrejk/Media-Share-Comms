@@ -426,6 +426,10 @@ export function MediaOverlayWindow() {
       glitchCanvasRef.current.width = 0;
       glitchCanvasRef.current.height = 0;
     }
+    if (liveFrameCanvasRef.current) {
+      liveFrameCanvasRef.current.width = 0;
+      liveFrameCanvasRef.current.height = 0;
+    }
     const video = videoRef.current;
     if (!video) {
       return;
@@ -1175,7 +1179,7 @@ export function MediaOverlayWindow() {
 
   const isHologramVideo = isHologramVideoClip(activeClip);
   const isLiveHologram = Boolean(isHologramVideo && activeClip?.isLive);
-  const liveGlitch = useHoloGlitch(isLiveHologram, {
+  const liveGlitch = useHoloGlitch(isLiveHologram && !isMiniMode, {
     maxShiftPx: 10,
     minDelayMs: 1500,
     maxDelayMs: 5400,
@@ -1221,6 +1225,16 @@ export function MediaOverlayWindow() {
     !activeClip?.isLive &&
     corsFallbackEntryId !== activeClip?.payload.queueEntryId;
 
+  const filterAudioState = getEffectiveMediaAudio(
+    audio,
+    activeClip,
+    autoplayBlocked,
+    localMutedEntryId,
+    isMiniMode,
+  );
+  const hasAudibleVolume =
+    !filterAudioState.muted && filterAudioState.volume > 0.001;
+
   // Keep ALL hooks unconditionally before any early `return null;` so React's
   // hook order stays invariant across idle <-> active transitions in Tauri.
   useEffect(() => {
@@ -1238,8 +1252,7 @@ export function MediaOverlayWindow() {
       !isAndroidOverlay &&
       !isCorsFallback &&
       phase === "playing" &&
-      !filterAudio.muted &&
-      filterAudio.volume > 0.001;
+      hasAudibleVolume;
     const video = videoRef.current;
 
     if (!shouldFilter || !video) {
@@ -1287,9 +1300,7 @@ export function MediaOverlayWindow() {
     activeClip?.payload.clipId,
     activeClip?.forceMuted,
     autoplayBlocked,
-    audio.muted,
-    audio.videoVolume,
-    audio.tone,
+    hasAudibleVolume,
     localMutedEntryId,
     isMiniMode,
   ]);

@@ -76,6 +76,8 @@ const MOBILE_FRAME_INTERVAL_MS = 125;
 const MOBILE_JPEG_QUALITY = 0.55;
 const MOBILE_AUDIO_BUFFER_SIZE = 8192;
 
+const FRAME_PACKET_PREFIX = new Uint8Array([0x01]);
+
 export interface LiveFrameSenderOptions {
   onPacket: (packet: Blob, micLevel: number) => void;
 }
@@ -85,6 +87,7 @@ export class LiveFrameSender {
   private readonly options: LiveFrameSenderOptions;
   private video: HTMLVideoElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
   private frameTimer: number | null = null;
   private frameBusy = false;
   private audioCtx: AudioContext | null = null;
@@ -121,6 +124,8 @@ export class LiveFrameSender {
     canvas.width = mobile ? MOBILE_FRAME_WIDTH : DESKTOP_FRAME_WIDTH;
     canvas.height = mobile ? MOBILE_FRAME_HEIGHT : DESKTOP_FRAME_HEIGHT;
     this.canvas = canvas;
+    this.ctx =
+      canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
 
     this.frameTimer = window.setInterval(() => {
       this.captureFrame(mobile ? MOBILE_JPEG_QUALITY : DESKTOP_JPEG_QUALITY);
@@ -174,7 +179,12 @@ export class LiveFrameSender {
       }
       this.video = null;
     }
-    this.canvas = null;
+    if (this.canvas) {
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+      this.canvas = null;
+    }
+    this.ctx = null;
     this.stopAudio();
   }
 
@@ -191,11 +201,8 @@ export class LiveFrameSender {
     }
     const video = this.video;
     const canvas = this.canvas;
-    if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0) {
-      return;
-    }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
+    const ctx = this.ctx;
+    if (!video || !canvas || !ctx || video.readyState < 2 || video.videoWidth <= 0) {
       return;
     }
     try {
@@ -210,7 +217,7 @@ export class LiveFrameSender {
         if (!jpeg || this.paused || !this.running) {
           return;
         }
-        const packet = new Blob([new Uint8Array([0x01]), jpeg], {
+        const packet = new Blob([FRAME_PACKET_PREFIX, jpeg], {
           type: "application/octet-stream",
         });
         this.emitPacket(packet);
@@ -340,7 +347,8 @@ export class LiveFramePlayer {
       return false;
     }
     this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
+    this.ctx =
+      canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
     this.setAudio(initialAudio.volume, initialAudio.muted);
     return true;
   }
@@ -401,10 +409,21 @@ export class LiveFramePlayer {
       this.fallbackImg = null;
     }
     for (const source of this.activeAudioSources) {
+      source.onended = null;
       try {
         source.stop();
       } catch {
         // Ignore already stopped sources.
+      }
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      try {
+        source.buffer = null;
+      } catch {
+        // Ignore buffer cleanup errors.
       }
     }
     this.activeAudioSources.clear();
@@ -420,7 +439,11 @@ export class LiveFramePlayer {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
     }
-    this.canvas = null;
+    if (this.canvas) {
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+      this.canvas = null;
+    }
     this.ctx = null;
   }
 
@@ -451,7 +474,7 @@ export class LiveFramePlayer {
       return;
     }
     this.imageLoading = true;
-    const blob = new Blob([new Uint8Array(jpegBytes)], { type: "image/jpeg" });
+    const blob = new Blob([jpegBytes as BlobPart], { type: "image/jpeg" });
 
     if (typeof createImageBitmap === "function") {
       try {
@@ -594,7 +617,18 @@ export class LiveFramePlayer {
       source.start(startAt);
       this.activeAudioSources.add(source);
       source.onended = () => {
+        source.onended = null;
         this.activeAudioSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        try {
+          source.buffer = null;
+        } catch {
+          // Ignore buffer cleanup errors.
+        }
       };
     } catch {
       // Ignore transient audio queue failures.
