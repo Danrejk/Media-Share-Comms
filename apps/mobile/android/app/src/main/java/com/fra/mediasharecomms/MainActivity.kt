@@ -1,7 +1,6 @@
 package com.fra.mediasharecomms
 
 import android.app.Activity
-import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -59,13 +58,9 @@ class MainActivity : BridgeActivity() {
         super.onDestroy()
     }
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
-        ) {
+        if (DeviceHelpers.shouldTrimWebViewCaches(level)) {
             runOnUiThread {
                 runCatching { bridge?.webView?.clearCache(false) }
             }

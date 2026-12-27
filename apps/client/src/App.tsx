@@ -186,6 +186,38 @@ import { LiveMsePlayer } from "./utils/liveStreamPlayer";
 const CHAT_OVERLAY_TTL_MS = 7000;
 const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
 const HOLOGRAM_OUT_LEAD_MS = 320;
+const HOLOGRAM_PLAYED_ENTRY_IDS_MAX = 64;
+const LIVE_VIDEO_PENDING_CHUNKS_MAX = 32;
+
+function resolveEffectiveOverlayDurationMs(
+  payload: PlaybackPayload,
+  personalMaxSec: number | null,
+): number {
+  if (
+    payload.mediaType === "video" &&
+    !payload.mediaUrl.startsWith("live://") &&
+    !payload.queueEntryId.startsWith("preview:") &&
+    personalMaxSec !== null
+  ) {
+    return Math.min(payload.durationMs, personalMaxSec * 1000);
+  }
+  return payload.durationMs;
+}
+
+function addBoundedSetEntry(
+  set: Set<string>,
+  entryId: string,
+  maxSize: number,
+): void {
+  set.add(entryId);
+  while (set.size > maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    set.delete(oldest);
+  }
+}
 
 interface JoinedRoomState {
   room: RoomSummary;
@@ -676,7 +708,11 @@ function MainApp() {
     if (!entryId || hologramInPlayedEntryIdsRef.current.has(entryId)) {
       return;
     }
-    hologramInPlayedEntryIdsRef.current.add(entryId);
+    addBoundedSetEntry(
+      hologramInPlayedEntryIdsRef.current,
+      entryId,
+      HOLOGRAM_PLAYED_ENTRY_IDS_MAX,
+    );
     soundEffects.playHologramIn();
   }, []);
 
@@ -684,7 +720,11 @@ function MainApp() {
     if (!entryId || hologramOutPlayedEntryIdsRef.current.has(entryId)) {
       return;
     }
-    hologramOutPlayedEntryIdsRef.current.add(entryId);
+    addBoundedSetEntry(
+      hologramOutPlayedEntryIdsRef.current,
+      entryId,
+      HOLOGRAM_PLAYED_ENTRY_IDS_MAX,
+    );
     soundEffects.playHologramOut();
   }, []);
 
@@ -953,12 +993,16 @@ function MainApp() {
         activeOverlayEntryIdsRef.current.add(entryId);
       }
 
+      const effectiveDurationMs = resolveEffectiveOverlayDurationMs(
+        payload,
+        personalMaxVideoDurationSecRef.current,
+      );
       const elapsedMs = computeTargetPositionMs(
         payload.startAtMs,
         clockOffsetRef.current,
         Date.now(),
       );
-      const remainingMs = Math.max(0, payload.durationMs - elapsedMs);
+      const remainingMs = Math.max(0, effectiveDurationMs - elapsedMs);
 
       if (overlayVisible) {
         const outDelayMs = Math.max(0, remainingMs - HOLOGRAM_OUT_LEAD_MS);
@@ -1022,6 +1066,20 @@ function MainApp() {
   const dispatchOverlayPrepare = useCallback(
     (payload: PlaybackPayload) => {
       const entryId = payload.queueEntryId;
+      const effectiveDurationMs = resolveEffectiveOverlayDurationMs(
+        payload,
+        personalMaxVideoDurationSecRef.current,
+      );
+      const elapsedMs = computeTargetPositionMs(
+        payload.startAtMs,
+        clockOffsetRef.current,
+        Date.now(),
+      );
+      if (elapsedMs >= effectiveDurationMs) {
+        stopSingleOverlay(entryId);
+        return;
+      }
+
       activePlaybacksRef.current.set(entryId, payload);
       syncNowPlayingFromMap();
 
@@ -1053,13 +1111,13 @@ function MainApp() {
         }
       }
 
-      const prepareFallbackMs = PREBUFFER_LEAD_MS + payload.durationMs + 2500;
+      const prepareFallbackMs = PREBUFFER_LEAD_MS + effectiveDurationMs + 2500;
       const outTimerId = window.setTimeout(() => {
         overlayHologramOutTimersRef.current.delete(entryId);
         if (activeOverlayEntryIdsRef.current.has(entryId)) {
           playHologramOutOnce(entryId);
         }
-      }, Math.max(0, PREBUFFER_LEAD_MS + payload.durationMs - HOLOGRAM_OUT_LEAD_MS));
+      }, Math.max(0, PREBUFFER_LEAD_MS + effectiveDurationMs - HOLOGRAM_OUT_LEAD_MS));
       overlayHologramOutTimersRef.current.set(entryId, outTimerId);
 
       const hideTimerId = window.setTimeout(() => {
@@ -1100,6 +1158,7 @@ function MainApp() {
       isTauri,
       playHologramInOnce,
       playHologramOutOnce,
+      stopSingleOverlay,
       syncNowPlayingFromMap,
       updateRoomState,
     ],
@@ -1108,6 +1167,20 @@ function MainApp() {
   const dispatchOverlayStart = useCallback(
     (payload: PlaybackPayload) => {
       const entryId = payload.queueEntryId;
+      const effectiveDurationMs = resolveEffectiveOverlayDurationMs(
+        payload,
+        personalMaxVideoDurationSecRef.current,
+      );
+      const elapsedMs = computeTargetPositionMs(
+        payload.startAtMs,
+        clockOffsetRef.current,
+        Date.now(),
+      );
+      if (elapsedMs >= effectiveDurationMs) {
+        stopSingleOverlay(entryId);
+        return;
+      }
+
       const canPlayOverlay = shouldPlayOverlayForEvent(
         presenceRef.current,
         joinedRoomIdsRef.current,
@@ -1168,6 +1241,7 @@ function MainApp() {
       isTauri,
       playHologramInOnce,
       scheduleOverlayCompletionCleanup,
+      stopSingleOverlay,
     ],
   );
 
@@ -2837,6 +2911,9 @@ function MainApp() {
           } else {
             const buf = liveVideoPendingChunksRef.current.get(msg.streamId);
             if (buf) {
+              if (buf.length >= LIVE_VIDEO_PENDING_CHUNKS_MAX) {
+                buf.splice(buf[0]?.seq === 0 ? 1 : 0, 1);
+              }
               buf.push({ seq: msg.seq, data: msg.data });
             }
           }

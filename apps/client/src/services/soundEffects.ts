@@ -56,6 +56,26 @@ export const SOUND_EFFECT_ASSETS: Readonly<Record<SoundEffectId, string>> = {
   error: errorUrl,
 };
 
+const PRELOAD_SOUND_IDS: readonly SoundEffectId[] = [
+  "click",
+  "volumeClick",
+  "messageIn",
+  "messageOut",
+  "hologramIn",
+  "hologramOut",
+  "userOnline",
+  "userOffline",
+  "roomSwitch",
+  "ptt",
+  "ack",
+];
+
+const EPHEMERAL_SOUND_IDS: ReadonlySet<SoundEffectId> = new Set([
+  "call1",
+  "call2",
+  "call3",
+]);
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
@@ -130,8 +150,7 @@ export class SoundEffectsEngine {
       return;
     }
     this.preloadStarted = true;
-    const ids = Object.keys(SOUND_EFFECT_ASSETS) as SoundEffectId[];
-    for (const id of ids) {
+    for (const id of PRELOAD_SOUND_IDS) {
       if (!this.bufferCache.has(id)) {
         void this.loadBuffer(ctx, id);
       }
@@ -183,6 +202,7 @@ export class SoundEffectsEngine {
     buffer: AudioBuffer,
     gainScale: number,
     volumeOverride?: number,
+    evictId?: SoundEffectId,
   ): Promise<void> {
     if (volumeOverride === undefined && this.sfxVolume <= 0.001) {
       return Promise.resolve();
@@ -192,6 +212,9 @@ export class SoundEffectsEngine {
       const done = () => {
         if (!settled) {
           settled = true;
+          if (evictId) {
+            this.bufferCache.delete(evictId);
+          }
           resolve();
         }
       };
@@ -282,14 +305,15 @@ export class SoundEffectsEngine {
 
     this.startBackgroundPreload(ctx);
 
+    const evictId = EPHEMERAL_SOUND_IDS.has(id) ? id : undefined;
     const cached = this.bufferCache.get(id);
     if (cached) {
-      return this.playBuffer(ctx, cached, gainScale);
+      return this.playBuffer(ctx, cached, gainScale, undefined, evictId);
     }
 
     return this.loadBuffer(ctx, id).then((decoded) => {
       if (decoded) {
-        return this.playBuffer(ctx, decoded, gainScale);
+        return this.playBuffer(ctx, decoded, gainScale, undefined, evictId);
       }
       return this.playHtmlAudio(id, gainScale);
     });

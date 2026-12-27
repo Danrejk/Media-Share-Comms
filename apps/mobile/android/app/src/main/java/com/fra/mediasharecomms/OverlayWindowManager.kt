@@ -81,15 +81,19 @@ class OverlayWindowManager(private val context: Context) {
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) = runOnMain {
         mediaPool.trimMemory(level)
+        val shouldTrim = DeviceHelpers.shouldTrimWebViewCaches(level)
         val isCritical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
             level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        if (shouldTrim) {
+            NotificationThumbnailLoader.clearCache()
+        }
         val auxSlots = listOf(chatSlot, toastSlot, subscribeSlot)
         for (slot in auxSlots) {
             val wv = slot.webView ?: continue
             if (wv.visibility != View.VISIBLE) {
                 slot.destroy()
-            } else if (isCritical) {
+            } else if (shouldTrim) {
                 runCatching { wv.clearCache(false) }
             }
         }

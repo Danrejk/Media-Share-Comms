@@ -82,6 +82,7 @@ pub(crate) fn schedule_window_destroy(app: AppHandle, label: String) {
             thread::sleep(Duration::from_millis(WINDOW_DESTROY_DELAY_MS));
             if let Some(win) = app.get_webview_window(&label) {
                 let _ = win.destroy();
+                crate::memory::trim_process_heap();
             }
         });
 }
@@ -1203,16 +1204,23 @@ pub fn merge_overlay_geometry_update(
 pub fn configure_webview_autoplay(window: &WebviewWindow) {
     #[cfg(target_os = "linux")]
     {
-        use webkit2gtk::{SettingsExt, WebViewExt};
+        use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
 
-        let _ = window.with_webview(|webview| {
+        let is_main = window.label() == MAIN_WINDOW_LABEL;
+        let _ = window.with_webview(move |webview| {
             let inner = webview.inner();
+            if let Some(ctx) = inner.context() {
+                ctx.set_cache_model(CacheModel::DocumentViewer);
+            }
             if let Some(settings) = inner.settings() {
                 settings.set_media_playback_requires_user_gesture(false);
                 settings.set_enable_webaudio(true);
-                settings.set_enable_media_stream(true);
-                settings.set_enable_webrtc(true);
                 settings.set_enable_mediasource(true);
+                settings.set_enable_page_cache(false);
+                settings.set_enable_html5_database(false);
+                settings.set_enable_back_forward_navigation_gestures(false);
+                settings.set_enable_media_stream(is_main);
+                settings.set_enable_webrtc(is_main);
             }
         });
     }
@@ -1506,7 +1514,7 @@ fn create_overlay_window(
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = builder.additional_browser_args(crate::memory::WINDOWS_WEBVIEW2_BROWSER_ARGS);
 
     let window = builder
         .build()

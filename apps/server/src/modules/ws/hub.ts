@@ -254,6 +254,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly roomLocks = new Map<string, Promise<void>>();
   private readonly roomChatHistory = new Map<string, ChatMessage[]>();
   private readonly loadedChatRooms = new Set<string>();
+  private readonly inFlightChatSaves = new Map<string, number>();
   private readonly userChatTimestamps = new Map<string, number[]>();
   private readonly activeLiveStreams = new Map<string, ActiveLiveStream>();
 
@@ -536,6 +537,17 @@ export class WsHub implements WsHubCoordinator {
     return history ? [...history] : [];
   }
 
+  private maybePruneIdleRoomChat(roomId: string): void {
+    if (
+      !this.roomConnections.has(roomId) &&
+      Boolean(this.repo.saveChatMessage && this.repo.listRecentChatMessages) &&
+      (this.inFlightChatSaves.get(roomId) ?? 0) === 0
+    ) {
+      this.roomChatHistory.delete(roomId);
+      this.loadedChatRooms.delete(roomId);
+    }
+  }
+
   private appendRoomChatMessage(
     roomId: string,
     chatMessage: ChatMessage,
@@ -548,6 +560,10 @@ export class WsHub implements WsHubCoordinator {
     this.roomChatHistory.set(roomId, history);
 
     if (this.repo.saveChatMessage) {
+      this.inFlightChatSaves.set(
+        roomId,
+        (this.inFlightChatSaves.get(roomId) ?? 0) + 1,
+      );
       void this.repo
         .saveChatMessage({
           id: chatMessage.id,
@@ -562,6 +578,15 @@ export class WsHub implements WsHubCoordinator {
             { err, roomId, messageId: chatMessage.id },
             "Failed to persist chat message",
           );
+        })
+        .finally(() => {
+          const remaining = (this.inFlightChatSaves.get(roomId) ?? 1) - 1;
+          if (remaining <= 0) {
+            this.inFlightChatSaves.delete(roomId);
+          } else {
+            this.inFlightChatSaves.set(roomId, remaining);
+          }
+          this.maybePruneIdleRoomChat(roomId);
         });
     }
   }
@@ -1235,6 +1260,7 @@ export class WsHub implements WsHubCoordinator {
     this.roomLocks.clear();
     this.roomChatHistory.clear();
     this.loadedChatRooms.clear();
+    this.inFlightChatSaves.clear();
     this.userChatTimestamps.clear();
   }
 
@@ -2483,6 +2509,104 @@ export class WsHub implements WsHubCoordinator {
     conn.roomIds.add(roomId);
   }
 
+  private pruneTimestampArrayMap(
+    map: Map<string, number[]>,
+    key: string,
+    windowMs: number,
+    nowMs: number,
+    requireNonNegative: boolean,
+  ): void {
+    const timestamps = map.get(key);
+    if (!timestamps) {
+      return;
+    }
+    const active = timestamps.filter((ts) => {
+      const elapsed = nowMs - ts;
+      return (!requireNonNegative || elapsed >= 0) && elapsed < windowMs;
+    });
+    if (active.length === 0) {
+      map.delete(key);
+    } else if (active.length < timestamps.length) {
+      map.set(key, active);
+    }
+  }
+
+  private pruneRateLimitStateForUser(userId: string): void {
+    const nowMs = this.now();
+    this.pruneTimestampArrayMap(
+      this.userChatTimestamps,
+      userId,
+      CHAT_RATE_LIMIT_WINDOW_MS,
+      nowMs,
+      false,
+    );
+    this.pruneTimestampArrayMap(
+      this.userSubscribeSendTimes,
+      userId,
+      ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+      nowMs,
+      true,
+    );
+
+    const lastNudge = this.userLastNudgeAtMs.get(userId);
+    if (lastNudge !== undefined && nowMs - lastNudge >= NUDGE_COOLDOWN_MS) {
+      this.userLastNudgeAtMs.delete(userId);
+    }
+
+    const ackKey = `${userId}:ack`;
+    const lastAck = this.userLastSignalAtMs.get(ackKey);
+    if (lastAck !== undefined && nowMs - lastAck >= ROOM_ACK_COOLDOWN_MS) {
+      this.userLastSignalAtMs.delete(ackKey);
+    }
+
+    const callKey = `${userId}:call`;
+    const lastCall = this.userLastSignalAtMs.get(callKey);
+    if (lastCall !== undefined && nowMs - lastCall >= ROOM_CALL_COOLDOWN_MS) {
+      this.userLastSignalAtMs.delete(callKey);
+    }
+
+    const sweepThreshold = 128;
+    if (this.userChatTimestamps.size > sweepThreshold) {
+      for (const key of this.userChatTimestamps.keys()) {
+        this.pruneTimestampArrayMap(
+          this.userChatTimestamps,
+          key,
+          CHAT_RATE_LIMIT_WINDOW_MS,
+          nowMs,
+          false,
+        );
+      }
+    }
+    if (this.userSubscribeSendTimes.size > sweepThreshold) {
+      for (const key of this.userSubscribeSendTimes.keys()) {
+        this.pruneTimestampArrayMap(
+          this.userSubscribeSendTimes,
+          key,
+          ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+          nowMs,
+          true,
+        );
+      }
+    }
+    if (this.userLastNudgeAtMs.size > sweepThreshold) {
+      for (const [key, ts] of this.userLastNudgeAtMs.entries()) {
+        if (nowMs - ts >= NUDGE_COOLDOWN_MS) {
+          this.userLastNudgeAtMs.delete(key);
+        }
+      }
+    }
+    if (this.userLastSignalAtMs.size > sweepThreshold) {
+      for (const [key, ts] of this.userLastSignalAtMs.entries()) {
+        const cooldownMs = key.endsWith(":ack")
+          ? ROOM_ACK_COOLDOWN_MS
+          : ROOM_CALL_COOLDOWN_MS;
+        if (nowMs - ts >= cooldownMs) {
+          this.userLastSignalAtMs.delete(key);
+        }
+      }
+    }
+  }
+
   private detachFromRoom(conn: ClientConnection, roomId: string): void {
     if (!conn.roomIds.has(roomId)) {
       return;
@@ -2492,6 +2616,7 @@ export class WsHub implements WsHubCoordinator {
       roomSet.delete(conn);
       if (roomSet.size === 0) {
         this.roomConnections.delete(roomId);
+        this.maybePruneIdleRoomChat(roomId);
       }
     }
     conn.roomIds.delete(roomId);
@@ -2545,6 +2670,7 @@ export class WsHub implements WsHubCoordinator {
       if (userSet.size === 0) {
         this.userConnections.delete(user.id);
         this.userPresence.delete(user.id);
+        this.pruneRateLimitStateForUser(user.id);
         if (!this.shuttingDown) {
           for (const previousRoomId of previousRoomIds) {
             void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
@@ -2973,6 +3099,9 @@ export class WsHub implements WsHubCoordinator {
             buf,
             receivedAtMs: active.recordedChunkTimestampsMs[idx] ?? active.startedAtMs,
           }));
+          active.recordedChunks.length = 0;
+          active.recordedChunkTimestampsMs.length = 0;
+          active.initChunk = null;
           const archived = await archiveLiveFramesToWebm({
             packets,
             outputPath,
@@ -2985,6 +3114,9 @@ export class WsHub implements WsHubCoordinator {
           sizeBytes = archived.sizeBytes;
         } else {
           const fullBuffer = Buffer.concat(active.recordedChunks);
+          active.recordedChunks.length = 0;
+          active.recordedChunkTimestampsMs.length = 0;
+          active.initChunk = null;
           sizeBytes = fullBuffer.byteLength;
           if (sizeBytes < 1 || sizeBytes > MAX_FILE_SIZE_BYTES) {
             this.logger?.warn(

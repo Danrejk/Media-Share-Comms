@@ -1757,4 +1757,544 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(copyCalls[0]).toContain("-1");
     expect(copyCalls[0]).toContain("libopus");
   });
+
+  it("(a) includes portrait 9:16 format selectors in order and stream-copies compliant portrait VP9 video", async () => {
+    const { canStreamCopyVp9Video, transcodeVideoToWebm } = await import(
+      "../../src/modules/media/runner.js"
+    );
+
+    const selectors = HTTPS_YTDLP_FORMAT_SELECTOR.split(/\/(?=b)/);
+    const idxLandscape480B = selectors.indexOf(
+      "b[url^='https://'][height<=480]",
+    );
+    const idxPortrait480Vp9Opus = selectors.indexOf(
+      "bv*[url^='https://'][width<=480][height<=854][fps<=30][vcodec^='vp9']+ba[url^='https://'][acodec^='opus']",
+    );
+    const idxPortrait576B = selectors.indexOf(
+      "b[url^='https://'][width<=576][height<=1024]",
+    );
+    const idxLandscape720Start = selectors.indexOf(
+      "bv*[url^='https://'][height<=720][fps<=30]+ba[url^='https://']",
+    );
+    const idxLandscape720B = selectors.indexOf(
+      "b[url^='https://'][height<=720]",
+    );
+    const idxPortrait720Vp9OrFps = selectors.indexOf(
+      "bv*[url^='https://'][width<=720][height<=1280][fps<=30]+ba[url^='https://']",
+    );
+    const idxPortrait720B = selectors.indexOf(
+      "b[url^='https://'][width<=720][height<=1280]",
+    );
+    const idxUnboundedMux = selectors.indexOf(
+      "bv*[url^='https://']+ba[url^='https://']",
+    );
+    const idxSilent480 = selectors.indexOf("bv*[url^='https://'][height<=480]");
+    const idxSilentPortrait480 = selectors.indexOf(
+      "bv*[url^='https://'][width<=480][height<=854][fps<=30]",
+    );
+    const idxSilentPortrait576 = selectors.indexOf(
+      "bv*[url^='https://'][width<=576][height<=1024]",
+    );
+    const idxSilent720 = selectors.indexOf(
+      "bv*[url^='https://'][height<=720][fps<=30]",
+    );
+    const idxSilentPortrait720 = selectors.indexOf(
+      "bv*[url^='https://'][width<=720][height<=1280]",
+    );
+    const idxSilentUnbounded = selectors.indexOf("bv*[url^='https://']");
+
+    expect(idxLandscape480B).toBeGreaterThan(-1);
+    expect(idxPortrait480Vp9Opus).toBe(idxLandscape480B + 1);
+    expect(idxPortrait576B).toBeGreaterThan(idxPortrait480Vp9Opus);
+    expect(idxPortrait576B).toBeLessThan(idxLandscape720Start);
+    expect(idxPortrait720Vp9OrFps).toBe(idxLandscape720B + 1);
+    expect(idxPortrait720B).toBeGreaterThan(idxPortrait720Vp9OrFps);
+    expect(idxPortrait720B).toBeLessThan(idxUnboundedMux);
+    expect(idxSilentPortrait480).toBe(idxSilent480 + 1);
+    expect(idxSilentPortrait576).toBeGreaterThan(idxSilentPortrait480);
+    expect(idxSilentPortrait576).toBeLessThan(idxSilent720);
+    expect(idxSilentPortrait720).toBeGreaterThan(idxSilent720);
+    expect(idxSilentPortrait720).toBeLessThan(idxSilentUnbounded);
+
+    const portraitVp9 = {
+      codecName: "vp9",
+      width: 480,
+      height: 854,
+      pixFmt: "yuv420p",
+      fps: 30,
+    };
+    expect(canStreamCopyVp9Video(portraitVp9)).toBe(true);
+    expect(canStreamCopyVp9Video({ ...portraitVp9, width: 360, height: 640 })).toBe(true);
+    expect(canStreamCopyVp9Video(portraitVp9, 1)).toBe(false);
+    expect(canStreamCopyVp9Video({ ...portraitVp9, width: 576, height: 1024 })).toBe(false);
+    expect(canStreamCopyVp9Video({ ...portraitVp9, width: 854, height: 720 })).toBe(false);
+
+    const portraitCalls: Array<readonly string[]> = [];
+    await transcodeVideoToWebm(
+      {
+        async execFile(_binary, args) {
+          portraitCalls.push(args);
+          return { stdout: "", stderr: "" };
+        },
+      },
+      "/tmp/short.webm",
+      "/tmp/out-short.webm",
+      { durationSec: 12, hasAudio: true, video: portraitVp9 },
+    );
+    expect(portraitCalls).toHaveLength(1);
+    const cvIdx = portraitCalls[0]!.indexOf("-c:v");
+    expect(portraitCalls[0]![cvIdx + 1]).toBe("copy");
+    expect(portraitCalls[0]).not.toContain("libvpx-vp9");
+  });
+
+  it("(b) omits --download-sections only when knownDurationSec covers the full untrimmed clip", async () => {
+    const sampleUrl = {
+      href: "https://www.tiktok.com/@user/video/1234567890",
+      hostname: "www.tiktok.com",
+      provider: "tiktok" as const,
+      resolvedAddresses: ["23.1.2.3"],
+    };
+
+    // Unknown/invalid duration keeps --download-sections
+    expect(
+      buildYtDlpDownloadArgs(sampleUrl, 0, 20, "/tmp/o.%(ext)s"),
+    ).toContain("--download-sections");
+    expect(
+      buildYtDlpDownloadArgs(sampleUrl, 0, 20, "/tmp/o.%(ext)s", {
+        knownDurationSec: null,
+      }),
+    ).toContain("--download-sections");
+    expect(
+      buildYtDlpDownloadArgs(sampleUrl, 0, 20, "/tmp/o.%(ext)s", {
+        knownDurationSec: 0,
+      }),
+    ).toContain("--download-sections");
+
+    // Trimmed start or trimmed end keeps --download-sections
+    expect(
+      buildYtDlpDownloadArgs(sampleUrl, 0.1, 20, "/tmp/o.%(ext)s", {
+        knownDurationSec: 20,
+      }),
+    ).toContain("--download-sections");
+    expect(
+      buildYtDlpDownloadArgs(sampleUrl, 0, 19.7, "/tmp/o.%(ext)s", {
+        knownDurationSec: 20,
+      }),
+    ).toContain("--download-sections");
+
+    // Full untrimmed clip (within tolerances) omits --download-sections while keeping --max-filesize 50M
+    const fullArgs = buildYtDlpDownloadArgs(sampleUrl, 0.05, 19.75, "/tmp/o.%(ext)s", {
+      knownDurationSec: 20,
+    });
+    expect(fullArgs).not.toContain("--download-sections");
+    expect(fullArgs).toContain("--max-filesize");
+    expect(fullArgs).toContain("50M");
+
+    // downloadLinkSection forwards knownDurationSec
+    const dlDir = await mkdtemp(path.join(storageDir, "full-dl-"));
+    const recordedArgs: Array<readonly string[]> = [];
+    await downloadLinkSection(
+      {
+        async execFile(_binary, args) {
+          recordedArgs.push(args);
+          const outIdx = args.indexOf("-o");
+          await writeFile(
+            args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+            VALID_MP4_BYTES,
+          );
+          return { stdout: "", stderr: "" };
+        },
+      },
+      sampleUrl,
+      0,
+      20,
+      dlDir,
+      { knownDurationSec: 20 },
+    );
+    expect(recordedArgs).toHaveLength(1);
+    expect(recordedArgs[0]).not.toContain("--download-sections");
+    expect(recordedArgs[0]).toContain("--max-filesize");
+  });
+
+  it("(c) configures adaptive FFMPEG_THREADS, -g 60, tile-columns, and WebM front-of-file seek cues", async () => {
+    const { FFMPEG_THREADS, transcodeVideoToWebm } = await import(
+      "../../src/modules/media/runner.js"
+    );
+
+    expect(FFMPEG_THREADS).toBeGreaterThanOrEqual(1);
+    expect(FFMPEG_THREADS).toBeLessThanOrEqual(4);
+
+    const calls: Array<readonly string[]> = [];
+    const runner: MediaProcessRunner = {
+      async execFile(_binary, args) {
+        calls.push(args);
+        return { stdout: "", stderr: "" };
+      },
+    };
+
+    // Re-encode path
+    await transcodeVideoToWebm(runner, "/tmp/in.mp4", "/tmp/out.webm", {
+      durationSec: 10,
+      hasAudio: true,
+    });
+    const encodeArgs = calls[0]!;
+    const tileIdx = encodeArgs.indexOf("-tile-columns");
+    expect(encodeArgs[tileIdx + 1]).toBe(FFMPEG_THREADS <= 2 ? "1" : "2");
+    const gIdx = encodeArgs.indexOf("-g");
+    expect(encodeArgs[gIdx + 1]).toBe("60");
+    const fIdx = encodeArgs.lastIndexOf("-f");
+    expect(encodeArgs.slice(fIdx - 4, fIdx + 2)).toEqual([
+      "-reserve_index_space",
+      "16384",
+      "-cluster_time_limit",
+      "1500",
+      "-f",
+      "webm",
+    ]);
+
+    // Stream-copy path also gets front-of-file WebM Cues & 1.5s clusters
+    await transcodeVideoToWebm(runner, "/tmp/in.webm", "/tmp/out-copy.webm", {
+      durationSec: 10,
+      hasAudio: true,
+      video: {
+        codecName: "vp9",
+        width: 854,
+        height: 480,
+        pixFmt: "yuv420p",
+        fps: 30,
+      },
+    });
+    const copyArgs = calls[1]!;
+    expect(copyArgs).not.toContain("-g");
+    expect(copyArgs).not.toContain("-tile-columns");
+    const copyFIdx = copyArgs.lastIndexOf("-f");
+    expect(copyArgs.slice(copyFIdx - 4, copyFIdx + 2)).toEqual([
+      "-reserve_index_space",
+      "16384",
+      "-cluster_time_limit",
+      "1500",
+      "-f",
+      "webm",
+    ]);
+  });
+
+  it("(d) coalesces concurrent previews, caches preview metadata into enqueueLink (skipping --download-sections on full clip), and enforces live DNS SSRF re-verification", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+
+    const shortUrl = "https://youtu.be/abc123XYZ89";
+    const canonicalUrl = "https://www.youtube.com/watch?v=abc123XYZ89";
+    let fetchCount = 0;
+    let ytdlpMetaCount = 0;
+    let ytdlpDownloadArgs: readonly string[] | null = null;
+    let dnsMode: "public" | "rebind-short" | "rebind-canonical" = "public";
+    let resolveMeta!: (out: ExecFileOutput) => void;
+    const metaGate = new Promise<ExecFileOutput>((resolve) => {
+      resolveMeta = resolve;
+    });
+
+    const svc = new PipelineSvc({
+      repository,
+      runner: {
+        async execFile(binary, args) {
+          if (binary === "yt-dlp" && args.includes("--dump-single-json")) {
+            ytdlpMetaCount += 1;
+            return metaGate;
+          }
+          if (binary === "yt-dlp") {
+            ytdlpDownloadArgs = args;
+            const outIdx = args.indexOf("-o");
+            await writeFile(
+              args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+              VALID_MP4_BYTES,
+            );
+            return { stdout: "", stderr: "" };
+          }
+          if (binary === "ffprobe") {
+            return { stdout: "20\n", stderr: "" };
+          }
+          if (binary === "ffmpeg") {
+            await writeFile(args[args.length - 1]!, Buffer.from("webm-data"));
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected ${binary}`);
+        },
+      },
+      dnsLookup: async (host) => {
+        if (dnsMode === "rebind-short" && host === "youtu.be") {
+          return [{ address: "127.0.0.1", family: 4 }];
+        }
+        if (dnsMode === "rebind-canonical" && host === "www.youtube.com") {
+          return [{ address: "169.254.169.254", family: 4 }];
+        }
+        return [{ address: "142.250.190.46", family: 4 }];
+      },
+      fetchFn: async () => {
+        fetchCount += 1;
+        return fetchCount === 1
+          ? { status: 302, location: canonicalUrl }
+          : { status: 200, location: null };
+      },
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+    });
+
+    // 1. Concurrent preview calls coalesce into a single yt-dlp metadata call
+    const p1 = svc.previewLink(shortUrl);
+    const p2 = svc.previewLink(shortUrl);
+    await new Promise((r) => setTimeout(r, 15));
+    resolveMeta({
+      stdout: JSON.stringify({
+        title: "Full Short Clip",
+        duration: 20,
+        thumbnail: null,
+      }),
+      stderr: "",
+    });
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1.url).toBe(canonicalUrl);
+    expect(res2.url).toBe(canonicalUrl);
+    expect(ytdlpMetaCount).toBe(1);
+    const fetchCountAfterFirst = fetchCount;
+
+    // 2. Subsequent preview hits cache without invoking yt-dlp or redirect fetch
+    const res3 = await svc.previewLink(shortUrl);
+    expect(res3.durationSec).toBe(20);
+    expect(ytdlpMetaCount).toBe(1);
+    expect(fetchCount).toBe(fetchCountAfterFirst);
+
+    // 3. Rebinding either the shortlink host OR the cached canonical host blocks cached preview/enqueue
+    dnsMode = "rebind-short";
+    await expect(svc.previewLink(shortUrl)).rejects.toThrow();
+    await expect(
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: shortUrl,
+        startSec: 0,
+        endSec: 20,
+      }),
+    ).rejects.toThrow();
+
+    dnsMode = "rebind-canonical";
+    await expect(svc.previewLink(shortUrl)).rejects.toThrow();
+    await expect(
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: shortUrl,
+        startSec: 0,
+        endSec: 20,
+      }),
+    ).rejects.toThrow();
+
+    // 4. Restoring public DNS allows enqueueLink to hit previewCache (no redirect fetch) and skip --download-sections
+    dnsMode = "public";
+    await svc.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: shortUrl,
+      startSec: 0,
+      endSec: 20,
+    });
+    await svc.waitForBackgroundJobs();
+    expect(fetchCount).toBe(fetchCountAfterFirst);
+    expect(ytdlpDownloadArgs).not.toBeNull();
+    expect(ytdlpDownloadArgs!).not.toContain("--download-sections");
+  });
+
+  it("(e) reuses cached transcoded WebM via fast copy on duplicate link+trim enqueue and skips redundant post-transcode ffprobe", async () => {
+    const counts = { ytdlp: 0, ffprobe: 0, ffmpeg: 0 };
+    customExecFile = async (binary, args) => {
+      if (binary === "yt-dlp" && !args.includes("--dump-single-json")) {
+        counts.ytdlp += 1;
+        const outIdx = args.indexOf("-o");
+        await writeFile(
+          args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+          VALID_MP4_BYTES,
+        );
+        return { stdout: "", stderr: "" };
+      }
+      if (binary === "ffprobe") {
+        counts.ffprobe += 1;
+        return { stdout: "15.5\n", stderr: "" };
+      }
+      if (binary === "ffmpeg") {
+        counts.ffmpeg += 1;
+        await writeFile(
+          args[args.length - 1]!,
+          Buffer.from("cached-webm-payload-bytes"),
+        );
+        return { stdout: "", stderr: "" };
+      }
+      return null;
+    };
+
+    const statusEvents: WsServerMediaStatus[] = [];
+    events.on("media:status", (evt) => statusEvents.push(evt));
+
+    // First enqueue runs yt-dlp + 1 input ffprobe + ffmpeg (post-transcode ffprobe skipped!)
+    await service.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: "https://www.youtube.com/watch?v=cacheReuse1",
+      startSec: 2,
+      endSec: 12,
+    });
+    await service.waitForBackgroundJobs();
+    expect(counts).toEqual({ ytdlp: 1, ffprobe: 1, ffmpeg: 1 });
+
+    // Second identical link+trim enqueue fast-copies the cached WebM without running yt-dlp/ffprobe/ffmpeg
+    statusEvents.length = 0;
+    await service.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: "https://www.youtube.com/watch?v=cacheReuse1",
+      startSec: 2,
+      endSec: 12,
+    });
+    await service.waitForBackgroundJobs();
+    expect(counts).toEqual({ ytdlp: 1, ffprobe: 1, ffmpeg: 1 });
+    expect(statusEvents.map((e) => `${e.status}:${e.stage}`)).toEqual([
+      "processing:downloading",
+      "processing:transcoding",
+      "ready:enqueued",
+    ]);
+
+    const items = [...repository.mediaItems.values()];
+    expect(items).toHaveLength(2);
+    expect(items[0]!.filePath).not.toBe(items[1]!.filePath);
+    const copiedBytes = await readFile(
+      path.join(storageDir, items[1]!.filePath),
+      "utf8",
+    );
+    expect(copiedBytes).toBe("cached-webm-payload-bytes");
+
+    // Different trim misses cache
+    await service.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: "https://www.youtube.com/watch?v=cacheReuse1",
+      startSec: 3,
+      endSec: 12,
+    });
+    await service.waitForBackgroundJobs();
+    expect(counts).toEqual({ ytdlp: 2, ffprobe: 2, ffmpeg: 2 });
+
+    // Deleting cached source file triggers graceful re-download on next enqueue
+    await rm(path.join(storageDir, items[0]!.filePath));
+    await rm(path.join(storageDir, items[1]!.filePath));
+    await service.enqueueLink({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      url: "https://www.youtube.com/watch?v=cacheReuse1",
+      startSec: 2,
+      endSec: 12,
+    });
+    await service.waitForBackgroundJobs();
+    expect(counts).toEqual({ ytdlp: 3, ffprobe: 3, ffmpeg: 3 });
+
+    // Upload video with known duration also skips post-transcode ffprobe (1 probe instead of 2)
+    counts.ffprobe = 0;
+    const tmpUpload = path.join(storageDir, ".tmp", "known-dur.mp4");
+    await writeFile(tmpUpload, VALID_MP4_BYTES);
+    await service.processUploadedFile({
+      user: { id: USER_ID, username: "alice" },
+      roomId: ROOM_ID,
+      tempFilePath: tmpUpload,
+      originalFileName: "known.mp4",
+      sizeBytes: VALID_MP4_BYTES.length,
+      startSec: 0,
+      endSec: 8,
+    });
+    expect(counts.ffprobe).toBe(1);
+  });
+
+  it("(f) enforces maxConcurrentJobs FIFO concurrency cap across heavy jobs", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+
+    let active = 0;
+    let peakActive = 0;
+    const startOrder: string[] = [];
+    const deferredReleases: Array<() => void> = [];
+
+    const cappedService = new PipelineSvc({
+      repository,
+      runner: {
+        async execFile(binary, args) {
+          if (binary === "yt-dlp") {
+            const target = args[args.length - 1] ?? "";
+            active += 1;
+            peakActive = Math.max(peakActive, active);
+            startOrder.push(target);
+            await new Promise<void>((resolve) => {
+              deferredReleases.push(resolve);
+            });
+            const outIdx = args.indexOf("-o");
+            await writeFile(
+              args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+              VALID_MP4_BYTES,
+            );
+            active -= 1;
+            return { stdout: "", stderr: "" };
+          }
+          if (binary === "ffprobe") {
+            return { stdout: "10\n", stderr: "" };
+          }
+          if (binary === "ffmpeg") {
+            await writeFile(args[args.length - 1]!, Buffer.from("webm-ok"));
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected ${binary}`);
+        },
+      },
+      dnsLookup: async () => [{ address: "142.250.190.46", family: 4 }],
+      fetchFn: async () => ({ status: 200, location: null }),
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+      maxConcurrentJobs: 1,
+    });
+
+    const urls = [
+      "https://www.youtube.com/watch?v=capJobOne01",
+      "https://www.youtube.com/watch?v=capJobTwo02",
+      "https://www.youtube.com/watch?v=capJobThr03",
+    ];
+    for (const url of urls) {
+      await cappedService.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url,
+        startSec: 0,
+        endSec: 10,
+      });
+    }
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(peakActive).toBe(1);
+    expect(deferredReleases).toHaveLength(1);
+
+    // Release jobs sequentially and confirm FIFO order & peak <= 1
+    deferredReleases.shift()!();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(peakActive).toBe(1);
+    expect(deferredReleases).toHaveLength(1);
+
+    deferredReleases.shift()!();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(peakActive).toBe(1);
+    expect(deferredReleases).toHaveLength(1);
+
+    deferredReleases.shift()!();
+    await cappedService.waitForBackgroundJobs();
+    expect(peakActive).toBe(1);
+    expect(startOrder).toEqual(urls);
+  });
 });

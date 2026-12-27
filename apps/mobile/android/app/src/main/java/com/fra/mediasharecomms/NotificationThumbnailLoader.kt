@@ -3,16 +3,37 @@ package com.fra.mediasharecomms
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.util.Log
+import android.util.LruCache
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 object NotificationThumbnailLoader {
-    private const val MAX_WIDTH = 720
-    private const val MAX_HEIGHT = 480
+    internal const val MAX_WIDTH = 480
+    internal const val MAX_HEIGHT = 270
     private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+    private const val MAX_CACHE_KB = 1024
     private const val TIMEOUT_MS = 4000
+
+    private val cacheLock = Any()
+
+    // Lazy initialization keeps JVM unit tests calling computeInSampleSize off Android LruCache stubs.
+    @Volatile
+    private var thumbnailCache: LruCache<String, Bitmap>? = null
+
+    private fun getCache(): LruCache<String, Bitmap> =
+        thumbnailCache ?: synchronized(cacheLock) {
+            thumbnailCache ?: object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+                override fun sizeOf(key: String, value: Bitmap): Int =
+                    (value.allocationByteCount / 1024).coerceAtLeast(1)
+            }.also { thumbnailCache = it }
+        }
+
+    fun clearCache() {
+        thumbnailCache?.evictAll()
+    }
 
     fun computeInSampleSize(srcW: Int, srcH: Int, reqW: Int, reqH: Int): Int {
         if (srcW <= 0 || srcH <= 0 || reqW <= 0 || reqH <= 0) {
@@ -29,16 +50,36 @@ object NotificationThumbnailLoader {
         return inSampleSize
     }
 
-    fun loadThumbnail(mediaUrl: String, mediaType: String): Bitmap? {
+    fun loadThumbnail(
+        mediaUrl: String,
+        mediaType: String,
+        skipRemoteVideoFrame: Boolean = false,
+    ): Bitmap? {
         if (!mediaUrl.startsWith("https://") && !mediaUrl.startsWith("http://")) {
             return null
         }
+        val normalizedType = mediaType.lowercase()
+        if (normalizedType == "video" && skipRemoteVideoFrame) {
+            return null
+        }
+        val cacheKey = "$normalizedType|$mediaUrl"
+        val cache = getCache()
+        cache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) {
+                return cached
+            }
+            cache.remove(cacheKey)
+        }
         return try {
-            when (mediaType.lowercase()) {
+            val bitmap = when (normalizedType) {
                 "image", "gif" -> fetchImageBitmap(mediaUrl)
                 "video" -> extractVideoFrame(mediaUrl)
                 else -> null
             }
+            if (bitmap != null && !bitmap.isRecycled) {
+                cache.put(cacheKey, bitmap)
+            }
+            bitmap
         } catch (err: Exception) {
             Log.w("NotifThumbLoader", "Thumbnail fetch failed for $mediaType", err)
             null
@@ -70,6 +111,7 @@ object NotificationThumbnailLoader {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_WIDTH, MAX_HEIGHT)
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
             scaleDown(decoded)
@@ -82,9 +124,22 @@ object NotificationThumbnailLoader {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(urlStr, HashMap())
-            val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return null
+            val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    500_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    MAX_WIDTH,
+                    MAX_HEIGHT,
+                ) ?: retriever.getScaledFrameAtTime(
+                    0L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    MAX_WIDTH,
+                    MAX_HEIGHT,
+                )
+            } else {
+                retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } ?: return null
             scaleDown(frame)
         } finally {
             runCatching { retriever.release() }

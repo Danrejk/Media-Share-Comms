@@ -137,12 +137,14 @@ fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWi
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = builder.additional_browser_args(crate::memory::WINDOWS_WEBVIEW2_BROWSER_ARGS);
 
     let window = builder
         .build()
         .map_err(|err| format!("Failed to create toast overlay window '{label}': {err}"))?;
 
+    crate::overlay::configure_webview_autoplay(&window);
+    crate::memory::apply_auxiliary_webview_low_memory(&window);
     configure_overlay_no_focus_steal(&window);
     let _ = window.set_always_on_top(true);
     let _ = window.set_skip_taskbar(true);

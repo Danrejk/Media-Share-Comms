@@ -116,12 +116,17 @@ object RadioNotificationBuilder {
         }
 
         ensureChannels(context)
+        val isLowRam = DeviceHelpers.isLowRamDevice(context)
         val wantsThumb = !mediaUrl.isNullOrBlank() &&
-            (mediaType == "image" || mediaType == "gif" || mediaType == "video")
+            (mediaType == "image" || mediaType == "gif" || (mediaType == "video" && !isLowRam))
         if (wantsThumb) {
             val appCtx = context.applicationContext
             Thread {
-                val thumb = NotificationThumbnailLoader.loadThumbnail(mediaUrl!!, mediaType!!)
+                val thumb = NotificationThumbnailLoader.loadThumbnail(
+                    mediaUrl = mediaUrl!!,
+                    mediaType = mediaType!!,
+                    skipRemoteVideoFrame = DeviceHelpers.isLowRamDevice(appCtx),
+                )
                 notifyNow(appCtx, id, title, body, silent, previewPayloadJson, thumb)
             }.apply {
                 isDaemon = true

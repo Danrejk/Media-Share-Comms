@@ -175,10 +175,25 @@ pub fn run() {
         .on_window_event(|window, event| match window.label() {
             overlay::MAIN_WINDOW_LABEL => {
                 // Closing the main window hides it to the system tray; only Tray -> "Wyjdź" exits.
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    memory::set_main_window_hidden(window.app_handle(), true);
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        memory::set_main_window_hidden(window.app_handle(), true);
+                    }
+                    WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), true);
+                        } else if window.is_visible().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), false);
+                        }
+                    }
+                    WindowEvent::Focused(focused) => {
+                        if *focused && !window.is_minimized().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), false);
+                        }
+                    }
+                    _ => {}
                 }
             }
             label if overlay::is_overlay_window_label(label) => match event {

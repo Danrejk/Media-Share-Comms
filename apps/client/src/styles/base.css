@@ -102,3 +102,10 @@ html.msc-window-hidden *::after {
   animation-play-state: paused !important;
   backdrop-filter: none !important;
 }
+
+/* Defer layout and paint for offscreen history and chat list rows. */
+.hw-cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 24px;
+}
+

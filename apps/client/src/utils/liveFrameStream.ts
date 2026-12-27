@@ -316,6 +316,7 @@ export class LiveFramePlayer {
   private imageLoading = false;
   private pendingFrame: Uint8Array | null = null;
   private currentFrameUrl: string | null = null;
+  private fallbackImg: HTMLImageElement | null = null;
   private reportedDimensions = false;
 
   private audioCtx: AudioContext | null = null;
@@ -393,6 +394,12 @@ export class LiveFramePlayer {
       URL.revokeObjectURL(this.currentFrameUrl);
       this.currentFrameUrl = null;
     }
+    if (this.fallbackImg) {
+      this.fallbackImg.onload = null;
+      this.fallbackImg.onerror = null;
+      this.fallbackImg.src = "";
+      this.fallbackImg = null;
+    }
     for (const source of this.activeAudioSources) {
       try {
         source.stop();
@@ -429,16 +436,67 @@ export class LiveFramePlayer {
     this.loadFrame(jpegBytes);
   }
 
+  private finishFrameLoad(): void {
+    this.imageLoading = false;
+    const pending = this.pendingFrame;
+    this.pendingFrame = null;
+    if (pending && !this.destroyed) {
+      this.loadFrame(pending);
+    }
+  }
+
   private loadFrame(jpegBytes: Uint8Array): void {
     const ctx = this.ctx;
     if (!ctx || this.destroyed) {
       return;
     }
     this.imageLoading = true;
-    const blob = new Blob([jpegBytes.slice()], { type: "image/jpeg" });
+    const blob = new Blob([new Uint8Array(jpegBytes)], { type: "image/jpeg" });
+
+    if (typeof createImageBitmap === "function") {
+      try {
+        createImageBitmap(blob)
+          .then((bitmap) => {
+            try {
+              if (this.destroyed) {
+                return;
+              }
+              const canvas = this.canvas;
+              const drawCtx = this.ctx;
+              const drawWidth = canvas?.width ?? bitmap.width;
+              const drawHeight = canvas?.height ?? bitmap.height;
+              try {
+                if (drawCtx) {
+                  drawCtx.drawImage(bitmap, 0, 0, drawWidth, drawHeight);
+                }
+              } catch {
+                // Ignore transient draw errors.
+              }
+              if (
+                !this.reportedDimensions &&
+                bitmap.width > 0 &&
+                bitmap.height > 0
+              ) {
+                this.reportedDimensions = true;
+                this.options.onDimensions?.(bitmap.width, bitmap.height);
+              }
+            } finally {
+              bitmap.close();
+            }
+            this.finishFrameLoad();
+          })
+          .catch(() => {
+            this.finishFrameLoad();
+          });
+      } catch {
+        this.finishFrameLoad();
+      }
+      return;
+    }
+
     const url = URL.createObjectURL(blob);
     this.currentFrameUrl = url;
-    const img = new Image();
+    const img = this.fallbackImg ?? (this.fallbackImg = new Image());
     img.onload = () => {
       if (this.destroyed) {
         URL.revokeObjectURL(url);
@@ -463,24 +521,14 @@ export class LiveFramePlayer {
         this.currentFrameUrl = null;
       }
       URL.revokeObjectURL(url);
-      this.imageLoading = false;
-      const pending = this.pendingFrame;
-      this.pendingFrame = null;
-      if (pending && !this.destroyed) {
-        this.loadFrame(pending);
-      }
+      this.finishFrameLoad();
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
       if (this.currentFrameUrl === url) {
         this.currentFrameUrl = null;
       }
-      this.imageLoading = false;
-      const pending = this.pendingFrame;
-      this.pendingFrame = null;
-      if (pending && !this.destroyed) {
-        this.loadFrame(pending);
-      }
+      this.finishFrameLoad();
     };
     img.src = url;
   }

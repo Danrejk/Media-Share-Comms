@@ -9,6 +9,7 @@ export const TTS_SYNTHESIS_TIMEOUT_MS = 8_000;
 export const TTS_MAX_RETRIES = 1;
 export const TTS_RETRY_DELAY_MS = 250;
 const MAX_MEMORY_CACHE_ENTRIES = 128;
+export const MAX_MEMORY_CACHE_BYTES = 4 * 1024 * 1024;
 
 export interface TtsLoggerLike {
   warn(obj: unknown, msg?: string): void;
@@ -138,6 +139,7 @@ export interface TtsServiceOptions {
   voice?: string;
   synthesizer?: TtsSynthesizer;
   maxMemoryEntries?: number;
+  maxMemoryBytes?: number;
   logger?: TtsLoggerLike;
 }
 
@@ -157,7 +159,9 @@ export function createTtsService(options: TtsServiceOptions): TtsService {
         logger: options.logger,
       }));
   const maxMemoryEntries = options.maxMemoryEntries ?? MAX_MEMORY_CACHE_ENTRIES;
+  const maxMemoryBytes = options.maxMemoryBytes ?? MAX_MEMORY_CACHE_BYTES;
   const memoryCache = new Map<string, Buffer>();
+  let memoryCacheBytes = 0;
   const inFlight = new Map<string, Promise<Buffer>>();
   let cacheDirReady = false;
 
@@ -171,16 +175,39 @@ export function createTtsService(options: TtsServiceOptions): TtsService {
       .digest("hex");
   }
 
-  function rememberInMemory(key: string, audio: Buffer): void {
-    if (memoryCache.has(key)) {
+  function deleteFromMemory(key: string): void {
+    const existing = memoryCache.get(key);
+    if (existing !== undefined) {
+      memoryCacheBytes -= existing.byteLength;
       memoryCache.delete(key);
-    } else if (memoryCache.size >= maxMemoryEntries) {
-      const oldestKey = memoryCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        memoryCache.delete(oldestKey);
-      }
     }
+  }
+
+  function rememberInMemory(key: string, audio: Buffer): void {
+    deleteFromMemory(key);
+
+    if (
+      maxMemoryEntries <= 0 ||
+      maxMemoryBytes <= 0 ||
+      audio.byteLength > maxMemoryBytes
+    ) {
+      return;
+    }
+
+    while (
+      memoryCache.size > 0 &&
+      (memoryCache.size >= maxMemoryEntries ||
+        memoryCacheBytes + audio.byteLength > maxMemoryBytes)
+    ) {
+      const oldestKey = memoryCache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      deleteFromMemory(oldestKey);
+    }
+
     memoryCache.set(key, audio);
+    memoryCacheBytes += audio.byteLength;
   }
 
   async function ensureCacheDir(): Promise<void> {

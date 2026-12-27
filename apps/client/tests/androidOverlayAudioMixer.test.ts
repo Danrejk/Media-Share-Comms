@@ -236,4 +236,161 @@ describe("androidOverlayAudioMixer", () => {
     mixer.stop();
     vi.unstubAllGlobals();
   });
+
+  it("enforces personalMaxVideoDurationSec on start, drift loop (no +250ms slack), and setAudio", () => {
+    vi.useFakeTimers();
+    let clockMs = 12_000;
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => clockMs,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({
+        volume: 1,
+        muted: false,
+        videoVolume: 1,
+        mutedClipIds: [],
+        personalMaxVideoDurationSec: 10,
+      }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    // Already elapsed past 10s personal cap (even though clip is 300s long).
+    mixer.start(
+      makePayload({ queueEntryId: "e-late", clipId: "c-late", startAtMs: 1_000, durationMs: 300_000 }),
+      0,
+    );
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(created).toHaveLength(0);
+
+    // Local preview ignores personalMaxVideoDurationSec.
+    mixer.start(
+      makePayload({ queueEntryId: "preview:c-prev", clipId: "c-prev", startAtMs: 1_000, durationMs: 300_000 }),
+      0,
+    );
+    expect(mixer.getActiveCount()).toBe(1);
+    expect(created).toHaveLength(1);
+    mixer.stop("preview:c-prev");
+
+    // Non-preview clip tears down exactly at personal cap (10s) with no +250ms slack.
+    clockMs = 1_000;
+    mixer.start(
+      makePayload({ queueEntryId: "e-cap", clipId: "c-cap", startAtMs: 1_000, durationMs: 300_000 }),
+      0,
+    );
+    expect(mixer.getActiveCount()).toBe(1);
+    clockMs = 10_999;
+    vi.advanceTimersByTime(250);
+    expect(mixer.getActiveCount()).toBe(1);
+    clockMs = 11_000;
+    vi.advanceTimersByTime(250);
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(created[1].removedSrc).toBe(true);
+
+    // Lowering personalMaxVideoDurationSec mid-playback tears down elapsed track immediately.
+    clockMs = 15_000;
+    mixer.setAudio({ volume: 1, muted: false, videoVolume: 1, personalMaxVideoDurationSec: 30 });
+    mixer.start(
+      makePayload({ queueEntryId: "e-live-cap", clipId: "c-live-cap", startAtMs: 1_000, durationMs: 300_000 }),
+      0,
+    );
+    expect(mixer.getActiveCount()).toBe(1);
+    mixer.setAudio({ volume: 1, muted: false, videoVolume: 1, personalMaxVideoDurationSec: 10 });
+    expect(mixer.getActiveCount()).toBe(0);
+    expect(created[2].removedSrc).toBe(true);
+
+    vi.useRealTimers();
+  });
+
+  it("uses preload=\"none\" while muted and upgrades to \"auto\" and plays when unmuted", () => {
+    vi.useFakeTimers();
+    let clockMs = 1_000;
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => clockMs,
+      resolveUrl: (u) => u,
+      loadInitialAudio: () => ({
+        volume: 0.8,
+        muted: true,
+        videoVolume: 1,
+        mutedClipIds: ["c-clip-muted"],
+      }),
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e-muted", clipId: "c-1", startAtMs: 1_000 }), 0);
+    expect(created).toHaveLength(1);
+    expect(created[0].preload).toBe("none");
+    expect(created[0].playCount).toBe(0);
+
+    // Drift loop must not trigger play() while muted with preload="none".
+    clockMs = 3_000;
+    vi.advanceTimersByTime(500);
+    expect(created[0].playCount).toBe(0);
+
+    // Unmuting upgrades preload to "auto", seeks to elapsed time, and starts playback.
+    mixer.setAudio({ volume: 0.8, muted: false, videoVolume: 1, mutedClipIds: ["c-clip-muted"] });
+    expect(created[0].preload).toBe("auto");
+    expect(created[0].currentTime).toBeCloseTo(2);
+    expect(created[0].playCount).toBe(1);
+    expect(created[0].muted).toBe(false);
+
+    // Per-clip mute also starts with preload="none".
+    mixer.start(makePayload({ queueEntryId: "e-cm", clipId: "c-clip-muted", startAtMs: 3_000 }), 0);
+    expect(created[1].preload).toBe("none");
+    expect(created[1].playCount).toBe(0);
+
+    // Effectively zero volume also starts with preload="none".
+    mixer.setAudio({ volume: 0.01, muted: false, videoVolume: 0.05, mutedClipIds: [] });
+    mixer.start(makePayload({ queueEntryId: "e-zero", clipId: "c-zero", startAtMs: 3_000 }), 0);
+    expect(created[2].preload).toBe("none");
+    expect(created[2].playCount).toBe(0);
+
+    mixer.stop();
+    vi.useRealTimers();
+  });
+
+  it("loads personalMaxVideoDurationSec from localStorage by default", () => {
+    const data = new Map<string, string>([
+      ["msc:personalMaxVideoDurationSec", "12"],
+    ]);
+    vi.stubGlobal("window", {
+      location: { search: "" },
+      localStorage: {
+        get length() { return data.size; },
+        clear: () => data.clear(),
+        getItem: (k: string) => data.get(k) ?? null,
+        key: (i: number) => [...data.keys()][i] ?? null,
+        removeItem: (k: string) => data.delete(k),
+        setItem: (k: string, v: string) => data.set(k, v),
+      },
+    });
+    vi.stubGlobal("localStorage", (window as unknown as { localStorage: Storage }).localStorage);
+
+    const created: ReturnType<typeof createFakeAudio>[] = [];
+    const mixer = createAndroidOverlayAudioMixer({
+      isEnabled: () => true,
+      now: () => 20_000,
+      resolveUrl: (u) => u,
+      createAudioElement: () => {
+        const audio = createFakeAudio();
+        created.push(audio);
+        return audio;
+      },
+    });
+
+    mixer.start(makePayload({ queueEntryId: "e-stored-cap", clipId: "c-sc", startAtMs: 1_000, durationMs: 60_000 }), 0);
+    expect(created).toHaveLength(0);
+    expect(mixer.getActiveCount()).toBe(0);
+    vi.unstubAllGlobals();
+  });
 });

@@ -39,6 +39,15 @@ interface ActiveOverlayClip {
   isLive?: boolean;
   liveMimeType?: string;
   forceMuted?: boolean;
+  initialOffsetMs?: number;
+  displaySource?: DisplayMediaSource;
+  displayEffectiveDurationMs?: number;
+}
+
+export interface DisplayMediaSource {
+  src: string | undefined;
+  preload: "none" | "metadata" | "auto";
+  shouldSkipLoad: boolean;
 }
 
 interface OverlayAudioState {
@@ -95,6 +104,47 @@ export function getEffectiveMediaAudio(
       audioState.muted ||
       autoplayBlocked,
   };
+}
+
+export function resolveDisplayMediaSource(params: {
+  resolvedUrl: string;
+  mediaType: PlaybackPayload["mediaType"];
+  isLive?: boolean;
+  targetOffsetMs: number;
+  effectiveDurationMs: number;
+  fullDurationMs: number;
+}): DisplayMediaSource {
+  if (params.isLive) {
+    return { src: undefined, preload: "none", shouldSkipLoad: false };
+  }
+  if (
+    params.effectiveDurationMs <= 0 ||
+    params.targetOffsetMs >= params.effectiveDurationMs
+  ) {
+    return { src: undefined, preload: "none", shouldSkipLoad: true };
+  }
+  if (params.mediaType !== "video") {
+    return { src: params.resolvedUrl, preload: "auto", shouldSkipLoad: false };
+  }
+
+  const startSec =
+    params.targetOffsetMs > 500
+      ? Number((params.targetOffsetMs / 1000).toFixed(2))
+      : 0;
+  const isCapped = params.effectiveDurationMs < params.fullDurationMs;
+  const endSec = Number((params.effectiveDurationMs / 1000).toFixed(2));
+  const hashIdx = params.resolvedUrl.indexOf("#");
+  const baseUrl =
+    hashIdx >= 0 ? params.resolvedUrl.slice(0, hashIdx) : params.resolvedUrl;
+  const src =
+    startSec > 0 || isCapped
+      ? `${baseUrl}#t=${startSec}${isCapped ? `,${endSec}` : ""}`
+      : baseUrl;
+  const preload =
+    startSec > 0 || isCapped || params.effectiveDurationMs > 45_000
+      ? "metadata"
+      : "auto";
+  return { src, preload, shouldSkipLoad: false };
 }
 
 const LIVE_URL_PREFIX = "live://";
@@ -350,6 +400,10 @@ export function MediaOverlayWindow() {
   function releaseVideoElement() {
     radioFilterRef.current?.dispose();
     radioFilterRef.current = null;
+    if (glitchCanvasRef.current) {
+      glitchCanvasRef.current.width = 0;
+      glitchCanvasRef.current.height = 0;
+    }
     const video = videoRef.current;
     if (!video) {
       return;
@@ -643,6 +697,30 @@ export function MediaOverlayWindow() {
           audioRef.current = nextAudio;
           setAudio(nextAudio);
           setPlaybackNotice(null);
+          const capChanged =
+            nextAudio.personalMaxVideoDurationSec !==
+            prevAudio.personalMaxVideoDurationSec;
+          if (capChanged && clipRef.current && !clipRef.current.isLive) {
+            const currentClip = clipRef.current;
+            const nextCapMs = getEffectiveClipDurationMs(
+              currentClip,
+              nextAudio.personalMaxVideoDurationSec,
+            );
+            const isStarted =
+              startedEntryIdRef.current === currentClip.payload.queueEntryId;
+            const elapsedMs = isStarted
+              ? computeTargetPositionMs(
+                  currentClip.payload.startAtMs,
+                  currentClip.clockOffsetMs,
+                  Date.now(),
+                )
+              : 0;
+            if (isStarted && elapsedMs >= nextCapMs) {
+              stopAndReset(true);
+              break;
+            }
+            setRemainingMs(Math.max(0, nextCapMs - Math.max(0, elapsedMs)));
+          }
           const effectiveAudio = getEffectiveMediaAudio(
             nextAudio,
             clipRef.current,
@@ -705,6 +783,14 @@ export function MediaOverlayWindow() {
               isLive: true,
               liveMimeType: liveInfo.mimeType,
               forceMuted: liveInfo.forceMuted,
+              displaySource: resolveDisplayMediaSource({
+                resolvedUrl: "",
+                mediaType: command.payload.mediaType,
+                isLive: true,
+                targetOffsetMs: 0,
+                effectiveDurationMs: command.payload.durationMs,
+                fullDurationMs: command.payload.durationMs,
+              }),
             };
             clipRef.current = liveClip;
             startedEntryIdRef.current = command.payload.queueEntryId;
@@ -774,20 +860,42 @@ export function MediaOverlayWindow() {
           }
 
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
-          const nextClip: ActiveOverlayClip = {
+          const prepareTargetOffsetMs =
+            typeof command.payload.serverTimeMs === "number" &&
+            Number.isFinite(command.payload.serverTimeMs)
+              ? Math.max(0, command.payload.serverTimeMs - command.payload.startAtMs)
+              : 0;
+          const nextClipBase: ActiveOverlayClip = {
             payload: command.payload,
             resolvedUrl,
             clockOffsetMs: 0,
+            initialOffsetMs: prepareTargetOffsetMs,
+          };
+          const effectivePrepareDurationMs = getEffectiveClipDurationMs(
+            nextClipBase,
+            audioRef.current.personalMaxVideoDurationSec,
+          );
+          const prepareDisplaySource = resolveDisplayMediaSource({
+            resolvedUrl,
+            mediaType: command.payload.mediaType,
+            isLive: false,
+            targetOffsetMs: prepareTargetOffsetMs,
+            effectiveDurationMs: effectivePrepareDurationMs,
+            fullDurationMs: command.payload.durationMs,
+          });
+          if (prepareDisplaySource.shouldSkipLoad) {
+            stopAndReset(true);
+            return;
+          }
+          const nextClip: ActiveOverlayClip = {
+            ...nextClipBase,
+            displaySource: prepareDisplaySource,
+            displayEffectiveDurationMs: effectivePrepareDurationMs,
           };
           clipRef.current = nextClip;
           setActiveClip(nextClip);
           setPhase("prepared");
-          setRemainingMs(
-            getEffectiveClipDurationMs(
-              nextClip,
-              audioRef.current.personalMaxVideoDurationSec,
-            ),
-          );
+          setRemainingMs(effectivePrepareDurationMs);
           setWaitingToStartMs(0);
           setPlaybackNotice(null);
           updateSyncLockState("syncing");
@@ -800,7 +908,9 @@ export function MediaOverlayWindow() {
             if (video) {
               video.muted = true;
               video.pause();
-              video.currentTime = 0;
+              if (prepareTargetOffsetMs <= 500) {
+                video.currentTime = 0;
+              }
             }
           });
           break;
@@ -839,29 +949,60 @@ export function MediaOverlayWindow() {
           setAutoplayBlocked(false);
 
           const resolvedUrl = ensureAbsoluteMediaUrl(command.payload.mediaUrl);
-          const nextClip: ActiveOverlayClip = {
-            payload: command.payload,
-            resolvedUrl,
-            clockOffsetMs: command.clockOffsetMs,
-          };
-          clipRef.current = nextClip;
-          setActiveClip(nextClip);
-          setPlaybackNotice(null);
-
           const targetOffsetMs = computeTargetPositionMs(
             command.payload.startAtMs,
             command.clockOffsetMs,
             Date.now(),
           );
+          const safeStartOffsetMs = Math.max(0, targetOffsetMs);
+          const nextClipBase: ActiveOverlayClip = {
+            payload: command.payload,
+            resolvedUrl,
+            clockOffsetMs: command.clockOffsetMs,
+            initialOffsetMs: safeStartOffsetMs,
+          };
 
           const effectiveStartDurationMs = getEffectiveClipDurationMs(
-            nextClip,
+            nextClipBase,
             audioRef.current.personalMaxVideoDurationSec,
           );
-          if (targetOffsetMs >= effectiveStartDurationMs) {
+          const computedStartSource = resolveDisplayMediaSource({
+            resolvedUrl,
+            mediaType: command.payload.mediaType,
+            isLive: false,
+            targetOffsetMs,
+            effectiveDurationMs: effectiveStartDurationMs,
+            fullDurationMs: command.payload.durationMs,
+          });
+          if (computedStartSource.shouldSkipLoad) {
             stopAndReset(true);
             return;
           }
+          const prevClip = clipRef.current;
+          const canReusePreparedSource = Boolean(
+            prevClip &&
+              prevClip.payload.queueEntryId === command.payload.queueEntryId &&
+              !prevClip.isLive &&
+              prevClip.displaySource &&
+              prevClip.displayEffectiveDurationMs === effectiveStartDurationMs &&
+              Math.abs((prevClip.initialOffsetMs ?? 0) - safeStartOffsetMs) < 1000 &&
+              ((prevClip.initialOffsetMs ?? 0) > 500) === (safeStartOffsetMs > 500),
+          );
+          const nextClip: ActiveOverlayClip = {
+            ...nextClipBase,
+            initialOffsetMs:
+              canReusePreparedSource && prevClip
+                ? prevClip.initialOffsetMs
+                : safeStartOffsetMs,
+            displaySource:
+              canReusePreparedSource && prevClip
+                ? prevClip.displaySource
+                : computedStartSource,
+            displayEffectiveDurationMs: effectiveStartDurationMs,
+          };
+          clipRef.current = nextClip;
+          setActiveClip(nextClip);
+          setPlaybackNotice(null);
 
           if (targetOffsetMs < 0) {
             const waitMs = Math.abs(targetOffsetMs);
@@ -1028,9 +1169,18 @@ export function MediaOverlayWindow() {
     if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
       return;
     }
-    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+    const MAX_GLITCH_W = 480;
+    const MAX_GLITCH_H = 270;
+    let targetW = video.videoWidth;
+    let targetH = video.videoHeight;
+    if (targetW > MAX_GLITCH_W || targetH > MAX_GLITCH_H) {
+      const scale = Math.min(MAX_GLITCH_W / targetW, MAX_GLITCH_H / targetH);
+      targetW = Math.max(1, Math.round(targetW * scale));
+      targetH = Math.max(1, Math.round(targetH * scale));
+    }
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     const ctx2d = canvas.getContext("2d");
     if (!ctx2d) {
@@ -1320,6 +1470,20 @@ export function MediaOverlayWindow() {
   }
 
   const playInstanceKey = activeClip ? activeClip.payload.queueEntryId : "idle";
+  const displaySource = activeClip
+    ? (activeClip.displaySource ??
+      resolveDisplayMediaSource({
+        resolvedUrl: activeClip.resolvedUrl,
+        mediaType: activeClip.payload.mediaType,
+        isLive: activeClip.isLive,
+        targetOffsetMs: activeClip.initialOffsetMs ?? 0,
+        effectiveDurationMs: getEffectiveClipDurationMs(
+          activeClip,
+          audio.personalMaxVideoDurationSec,
+        ),
+        fullDurationMs: activeClip.payload.durationMs,
+      }))
+    : { src: undefined, preload: "none" as const, shouldSkipLoad: false };
   const mediaSyncClass =
     syncLockState === "syncing"
       ? " is-syncing"
@@ -1579,9 +1743,9 @@ export function MediaOverlayWindow() {
                         }
                       : undefined
                   }
-                  src={activeClip.isLive ? undefined : activeClip.resolvedUrl}
+                  src={displaySource.src}
                   crossOrigin={useCorsForVideo ? "anonymous" : undefined}
-                  preload="auto"
+                  preload={displaySource.preload}
                   playsInline
                   muted={
                     (isAndroidOverlay && !activeClip.isLive) ||
@@ -1649,6 +1813,7 @@ export function MediaOverlayWindow() {
                 className={`hud-media-element${mediaSyncClass}`}
                 src={activeClip.resolvedUrl}
                 alt={activeClip.payload.title}
+                decoding="async"
                 onLoad={(e) => {
                   notifyAspectRatio(
                     e.currentTarget.naturalWidth,

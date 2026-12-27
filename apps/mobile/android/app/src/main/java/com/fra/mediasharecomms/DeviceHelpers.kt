@@ -2,7 +2,9 @@ package com.fra.mediasharecomms
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.KeyguardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,6 +19,21 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 object DeviceHelpers {
+    fun isLowRamDevice(context: Context): Boolean =
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+
+    @Suppress("DEPRECATION")
+    fun shouldTrimWebViewCaches(level: Int): Boolean = when (level) {
+        ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+        ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+        ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+        ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+        -> true
+        else -> false
+    }
+
     fun isScreenUnlockedAndInteractive(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager

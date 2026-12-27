@@ -21,7 +21,7 @@ export async function extractWaveformFromAudioFile(
   try {
     const arrayBuffer = await file.arrayBuffer();
     audioCtx = new AudioCtx();
-    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
     const channelCount = audioBuffer.numberOfChannels;
     if (channelCount === 0 || audioBuffer.length === 0) {
       return [];
@@ -119,7 +119,7 @@ export interface SpeechEnvelopeData {
   durationSec: number;
 }
 
-const SPEECH_ENVELOPE_CACHE_MAX = 12;
+const SPEECH_ENVELOPE_CACHE_MAX = 8;
 const speechEnvelopeCache = new Map<string, SpeechEnvelopeData>();
 
 /**
@@ -155,7 +155,7 @@ export async function extractSpeechEnvelopeFromUrl(
     }
     const arrayBuffer = await response.arrayBuffer();
     audioCtx = new AudioCtx();
-    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
     const channelCount = audioBuffer.numberOfChannels;
     if (channelCount === 0 || audioBuffer.length === 0) {
       return null;

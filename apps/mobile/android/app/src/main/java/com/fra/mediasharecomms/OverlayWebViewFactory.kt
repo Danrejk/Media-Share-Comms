@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -28,6 +29,36 @@ interface OverlayHostCallbacks {
 
 object OverlayWebViewFactory {
     private const val ORIGIN = "https://localhost"
+    private val assetLoaderLock = Any()
+
+    @Volatile
+    private var cachedAssetLoaderContext: Context? = null
+
+    @Volatile
+    private var cachedAssetLoader: WebViewAssetLoader? = null
+
+    private fun getAssetLoader(context: Context): WebViewAssetLoader {
+        val appContext = context.applicationContext
+        val existing = cachedAssetLoader
+        if (existing != null && cachedAssetLoaderContext === appContext) {
+            return existing
+        }
+        return synchronized(assetLoaderLock) {
+            val current = cachedAssetLoader
+            if (current != null && cachedAssetLoaderContext === appContext) {
+                current
+            } else {
+                WebViewAssetLoader.Builder()
+                    .setDomain("localhost")
+                    .addPathHandler("/") { path -> servePublicAsset(appContext, path) }
+                    .build()
+                    .also {
+                        cachedAssetLoaderContext = appContext
+                        cachedAssetLoader = it
+                    }
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun create(
@@ -36,24 +67,30 @@ object OverlayWebViewFactory {
         hostCallbacks: OverlayHostCallbacks?,
         onPageReady: (WebView) -> Unit,
     ): WebView {
-        val assetLoader = WebViewAssetLoader.Builder()
-            .setDomain("localhost")
-            .addPathHandler("/") { path -> servePublicAsset(context, path) }
-            .build()
+        val assetLoader = getAssetLoader(context)
 
         val themedContext = ContextThemeWrapper(context, R.style.AppTheme)
         return WebView(themedContext).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setLayerType(View.LAYER_TYPE_NONE, null)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+            }
 
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 @Suppress("DEPRECATION")
-                databaseEnabled = true
+                databaseEnabled = false
+                @Suppress("DEPRECATION")
+                saveFormData = false
+                setSupportMultipleWindows(false)
+                @Suppress("DEPRECATION")
+                setGeolocationEnabled(false)
+                setNeedInitialFocus(false)
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
                 allowContentAccess = false

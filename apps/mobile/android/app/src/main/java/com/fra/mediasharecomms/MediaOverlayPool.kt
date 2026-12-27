@@ -1,6 +1,5 @@
 package com.fra.mediasharecomms
 
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -229,8 +228,8 @@ class MediaOverlayPool(
         }
     }
 
-    @Suppress("DEPRECATION")
     fun trimMemory(level: Int) = runOnMain {
+        val shouldTrim = DeviceHelpers.shouldTrimWebViewCaches(level)
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next().value
@@ -238,11 +237,7 @@ class MediaOverlayPool(
             if (wv == null || wv.visibility != View.VISIBLE) {
                 entry.slot.destroy()
                 iterator.remove()
-            } else if (
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
-            ) {
+            } else if (shouldTrim) {
                 runCatching { wv.clearCache(false) }
             }
         }
@@ -258,14 +253,15 @@ class MediaOverlayPool(
     private fun ensureEntry(entryId: String, hudScale: Float): MediaEntry {
         entries[entryId]?.let { return it }
 
-        val toEvict = evictOverflowKeys(entries.keys.toList(), MAX_MEDIA_OVERLAYS - 1)
+        val maxSlots = effectiveMaxOverlays(DeviceHelpers.isLowRamDevice(context))
+        val toEvict = evictOverflowKeys(entries.keys.toList(), maxSlots - 1)
         for (oldId in toEvict) {
             entries.remove(oldId)?.slot?.destroy()
             RadioBridgePlugin.emitRawEvent("radio:action", JSONObject().put("type", "overlay_dismissed").put("queueEntryId", oldId).toString())
         }
 
         val usedIndices = entries.values.map { it.slotIndex }.toSet()
-        val slotIndex = (0 until MAX_MEDIA_OVERLAYS).firstOrNull { it !in usedIndices } ?: 0
+        val slotIndex = (0 until maxSlots).firstOrNull { it !in usedIndices } ?: 0
         val (screenW, screenH) = screenSize()
         val aspect = 16 to 9
         val (fitW, fitH) = OverlayBounds.computeFittedSize(aspect.first, aspect.second, screenW, screenH, hudScale)
@@ -402,6 +398,8 @@ class MediaOverlayPool(
             val h = (targetHDp * safeDensity).toInt().coerceIn(minH, maxH)
             return w to h
         }
+
+        fun effectiveMaxOverlays(isLowRam: Boolean): Int = if (isLowRam) 1 else MAX_MEDIA_OVERLAYS
 
         fun evictOverflowKeys(keys: List<String>, maxRemaining: Int): List<String> {
             val safeMax = maxRemaining.coerceAtLeast(0)

@@ -42,21 +42,34 @@ export function SubscribeEffectOverlay({
 
   useEffect(() => {
     let rafId: number | null = null;
+    let errorTimer: number | null = null;
     let cancelled = false;
     let done = false;
     let started = false;
     const startedAt = performance.now();
+
+    const sheet = new Image();
+    sheet.decoding = "async";
+
+    const releaseResources = () => {
+      sheet.onload = null;
+      sheet.onerror = null;
+      sheet.src = "";
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
 
     const finish = () => {
       if (done) {
         return;
       }
       done = true;
+      releaseResources();
       onDoneRef.current();
     };
-
-    const sheet = new Image();
-    sheet.decoding = "async";
 
     const drawFrame = (elapsedMs: number) => {
       if (done || cancelled) {
@@ -114,7 +127,7 @@ export function SubscribeEffectOverlay({
 
     sheet.onload = startAnimation;
     sheet.onerror = () => {
-      window.setTimeout(finish, EFFECT_DURATION_MS);
+      errorTimer = window.setTimeout(finish, EFFECT_DURATION_MS);
     };
     sheet.src = subscribeSheetUrl;
     if (sheet.complete && sheet.naturalWidth > 0) {
@@ -128,7 +141,11 @@ export function SubscribeEffectOverlay({
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }
+      if (errorTimer !== null) {
+        window.clearTimeout(errorTimer);
+      }
       window.clearTimeout(safetyTimer);
+      releaseResources();
     };
   }, []);
 

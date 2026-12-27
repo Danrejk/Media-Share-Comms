@@ -42,6 +42,18 @@ function resolveVoiceUrl(rawMediaUrl: string): string {
   );
 }
 
+function releaseAudio(el: HTMLAudioElement | null): void {
+  if (!el) {
+    return;
+  }
+  el.pause();
+  el.ontimeupdate = null;
+  el.onended = null;
+  el.onerror = null;
+  el.removeAttribute("src");
+  el.load();
+}
+
 export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -95,10 +107,8 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
 
   useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      releaseAudio(audioRef.current);
+      audioRef.current = null;
     };
   }, []);
 
@@ -108,7 +118,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
     }
 
     if (playingId === msg.id && audioRef.current) {
-      audioRef.current.pause();
+      releaseAudio(audioRef.current);
       audioRef.current = null;
       void soundEffects.playVoiceEnd();
       setPlayingId(null);
@@ -117,7 +127,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
     }
 
     if (audioRef.current) {
-      audioRef.current.pause();
+      releaseAudio(audioRef.current);
       audioRef.current = null;
     }
 
@@ -137,11 +147,19 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
       }
     };
     audio.onended = () => {
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
       void soundEffects.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     };
     audio.onerror = () => {
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
       void soundEffects.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
@@ -149,7 +167,11 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
 
     void soundEffects.playVoiceStart();
     void audio.play().catch(() => {
-      setPlayingId(null);
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
+      setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     });
   };
@@ -203,6 +225,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
               return (
                 <div
                   key={msg.id}
+                  className="hw-cv-row"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -330,6 +353,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
               return (
                 <div
                   key={msg.id}
+                  className="hw-cv-row"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -401,7 +425,11 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
             }
 
             return (
-              <div key={msg.id} style={{ wordBreak: "break-word", flexShrink: 0 }}>
+              <div
+                key={msg.id}
+                className="hw-cv-row"
+                style={{ wordBreak: "break-word", flexShrink: 0 }}
+              >
                 <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
                 <AvatarImage
                   src={msg.sender.avatarClosedUrl}

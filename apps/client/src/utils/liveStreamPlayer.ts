@@ -6,7 +6,8 @@ export interface LiveMsePlayerOptions {
 const CATCH_UP_INTERVAL_MS = 500;
 const MAX_LIVE_LATENCY_SEC = 1.0;
 const TARGET_LIVE_LAG_SEC = 0.15;
-const MAX_BUFFERED_SEC = 20;
+const MAX_BUFFERED_SEC = 8;
+const MAX_PENDING_CHUNKS = 64;
 
 const VIDEO_MIME_FALLBACKS = [
   "video/webm;codecs=vp8,opus",
@@ -144,6 +145,13 @@ export class LiveMsePlayer {
       return;
     }
     this.pendingChunks.push(bytes);
+    if (this.pendingChunks.length > MAX_PENDING_CHUNKS) {
+      if (!this.playAttempted) {
+        this.pendingChunks.splice(1, this.pendingChunks.length - MAX_PENDING_CHUNKS);
+      } else {
+        this.pendingChunks.splice(0, this.pendingChunks.length - MAX_PENDING_CHUNKS);
+      }
+    }
     this.flushQueue();
   }
 
@@ -274,7 +282,7 @@ export class LiveMsePlayer {
       const start = sb.buffered.start(0);
       const end = sb.buffered.end(sb.buffered.length - 1);
       if (aggressive || end - start > MAX_BUFFERED_SEC) {
-        const removeEnd = Math.max(start, el.currentTime - (aggressive ? 1 : 5));
+        const removeEnd = Math.max(start, el.currentTime - (aggressive ? 0.5 : 2));
         if (removeEnd > start + 0.5) {
           sb.remove(start, removeEnd);
         }

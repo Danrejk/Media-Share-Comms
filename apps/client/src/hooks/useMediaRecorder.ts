@@ -55,8 +55,8 @@ const LIVE_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
 };
 
 const RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
-  width: { ideal: 960 },
-  height: { ideal: 540 },
+  width: { ideal: 854, max: 854 },
+  height: { ideal: 480, max: 480 },
   frameRate: { ideal: 30, max: 30 },
 };
 
@@ -627,7 +627,7 @@ export function useMediaRecorder({
               mimeType: chosenMime,
               ...(mode === "video"
                 ? {
-                    videoBitsPerSecond: isLive ? 260_000 : 1_500_000,
+                    videoBitsPerSecond: isLive ? 260_000 : 950_000,
                     audioBitsPerSecond: isLive ? 64_000 : 96_000,
                   }
                 : { audioBitsPerSecond: 64_000 }),

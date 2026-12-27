@@ -123,8 +123,11 @@ fn ensure_hit_test_worker(app: &AppHandle) {
             GetClientRect, GetCursorPos, GetWindowRect,
         };
 
+        let mut rects_buf: Vec<ChatOverlayHitRect> = Vec::new();
+        let mut sleep_ms: u64 = 32;
+
         loop {
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(sleep_ms));
 
             let Some(state) = app_handle.try_state::<ChatOverlayState>() else {
                 break;
@@ -145,14 +148,14 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                 break;
             };
 
-            let rects: Vec<ChatOverlayHitRect> = state
-                .hit_rects
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
+            rects_buf.clear();
+            if let Ok(guard) = state.hit_rects.lock() {
+                rects_buf.extend_from_slice(&guard);
+            }
+            sleep_ms = if rects_buf.is_empty() { 64 } else { 32 };
 
             let mut is_over_card = false;
-            if !rects.is_empty() {
+            if !rects_buf.is_empty() {
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd = raw_hwnd.0 as HWND;
                     let mut pt = POINT { x: 0, y: 0 };
@@ -216,7 +219,7 @@ fn ensure_hit_test_worker(app: &AppHandle) {
                         let fallback_scale = display_scale * ui_scale;
                         let dx = f64::from(pt.x - left);
                         let dy = f64::from(pt.y - top);
-                        is_over_card = rects.iter().any(|r| {
+                        is_over_card = rects_buf.iter().any(|r| {
                             let (rel_x, rel_y) = match (r.viewport_width, r.viewport_height) {
                                 (Some(vw), Some(vh))
                                     if vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0 =>
@@ -390,13 +393,14 @@ fn create_chat_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWin
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = builder.additional_browser_args(crate::memory::WINDOWS_WEBVIEW2_BROWSER_ARGS);
 
     let window = builder
         .build()
         .map_err(|err| format!("Failed to create chat overlay window '{label}': {err}"))?;
 
     overlay::configure_webview_autoplay(&window);
+    crate::memory::apply_auxiliary_webview_low_memory(&window);
     configure_overlay_no_focus_steal(&window);
     let _ = window.set_always_on_top(true);
     let _ = window.set_skip_taskbar(true);

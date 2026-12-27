@@ -144,4 +144,67 @@ describe("TTS module", () => {
       await app.close();
     }
   });
+
+  it("evicts oldest LRU entries when byte cap is exceeded and skips caching oversized buffers", async () => {
+    const cacheDir = await mkdtemp(path.join(os.tmpdir(), "msc-tts-bytes-"));
+    tempDirs.push(cacheDir);
+
+    const calls: string[] = [];
+    const payloads = new Map<string, Buffer>([
+      ["Alpha online", Buffer.alloc(40, 1)],
+      ["Bravo online", Buffer.alloc(40, 2)],
+      ["Charlie online", Buffer.alloc(40, 3)],
+      ["Oversize online", Buffer.alloc(120, 4)],
+    ]);
+
+    const synthesizer = vi.fn(async (text: string) => {
+      calls.push(text);
+      return payloads.get(text) ?? Buffer.alloc(10, 9);
+    });
+
+    const service = createTtsService({
+      cacheDir,
+      synthesizer,
+      maxMemoryBytes: 100,
+    });
+
+    // Insert Alpha (40B) and Bravo (40B) -> 80B total in memory.
+    await service.getAnnouncementAudio("online", "Alpha");
+    await service.getAnnouncementAudio("online", "Bravo");
+    // Touch Alpha so Bravo becomes the oldest LRU entry.
+    await service.getAnnouncementAudio("online", "Alpha");
+    expect(synthesizer).toHaveBeenCalledTimes(2);
+
+    // Insert Charlie (40B) -> 80 + 40 > 100, so Bravo is evicted, leaving Alpha + Charlie (80B).
+    await service.getAnnouncementAudio("online", "Charlie");
+    expect(synthesizer).toHaveBeenCalledTimes(3);
+
+    // Oversized buffer (120B > 100B) still returns and disk-caches without entering memory or evicting Alpha/Charlie.
+    const big = await service.getAnnouncementAudio("online", "Oversize");
+    expect(big.byteLength).toBe(120);
+    expect(synthesizer).toHaveBeenCalledTimes(4);
+
+    // Confirm Oversize was written to disk cache (fresh service hits disk without re-synthesizing).
+    const diskReader = createTtsService({
+      cacheDir,
+      synthesizer,
+      maxMemoryBytes: 100,
+    });
+    const bigFromDisk = await diskReader.getAnnouncementAudio("online", "Oversize");
+    expect(bigFromDisk.byteLength).toBe(120);
+    expect(synthesizer).toHaveBeenCalledTimes(4);
+
+    // Remove disk files to prove Alpha and Charlie remain in memory while Bravo and Oversize were not in memory.
+    await rm(cacheDir, { recursive: true, force: true });
+
+    await service.getAnnouncementAudio("online", "Alpha");
+    await service.getAnnouncementAudio("online", "Charlie");
+    expect(synthesizer).toHaveBeenCalledTimes(4);
+
+    await service.getAnnouncementAudio("online", "Bravo");
+    expect(synthesizer).toHaveBeenCalledTimes(5);
+
+    await service.getAnnouncementAudio("online", "Oversize");
+    expect(synthesizer).toHaveBeenCalledTimes(6);
+  });
 });

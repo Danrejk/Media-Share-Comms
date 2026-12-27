@@ -197,4 +197,75 @@ describe("liveFrameArchiver", () => {
       await rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it("streams multiple PCM audio chunks sequentially when archiving to WebM", async () => {
+    const workDir = await mkdtemp(join(tmpdir(), "msc-live-chunks-"));
+    try {
+      const sampleJpegPath = join(workDir, "frame.jpg");
+      await execFileAsync("ffmpeg", [
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=navy:s=320x180:d=0.1",
+        "-frames:v",
+        "1",
+        sampleJpegPath,
+      ]);
+      const jpeg = await readFile(sampleJpegPath);
+
+      const sampleRate = 16000;
+      const chunkCount = 4;
+      const samplesPerChunk = 2000;
+      const packets: RecordedLivePacket[] = [makeFramePacket(jpeg, 1000)];
+      for (let c = 0; c < chunkCount; c += 1) {
+        const samples = new Int16Array(samplesPerChunk);
+        for (let i = 0; i < samples.length; i += 1) {
+          const idx = c * samplesPerChunk + i;
+          samples[i] = Math.round(Math.sin((2 * Math.PI * 520 * idx) / sampleRate) * 10000);
+        }
+        packets.push(makeAudioPacket(sampleRate, samples, 1050 + c * 125));
+      }
+      packets.push(makeFramePacket(jpeg, 1300));
+      packets.push(makeFramePacket(jpeg, 1600));
+
+      const outPath = join(workDir, "chunked-audio.webm");
+      const concatSpy = Buffer.concat;
+      let largeConcatCalled = false;
+      Buffer.concat = ((list: readonly Uint8Array[], totalLength?: number) => {
+        const total =
+          totalLength ?? list.reduce((sum, item) => sum + item.byteLength, 0);
+        if (total >= chunkCount * samplesPerChunk * 2) {
+          largeConcatCalled = true;
+        }
+        return concatSpy(list, totalLength);
+      }) as typeof Buffer.concat;
+
+      let result;
+      try {
+        result = await archiveLiveFramesToWebm({
+          packets,
+          outputPath: outPath,
+          totalDurationMs: 700,
+          tempParentDir: workDir,
+        });
+      } finally {
+        Buffer.concat = concatSpy;
+      }
+
+      expect(largeConcatCalled).toBe(false);
+      expect(result).not.toBeNull();
+      expect(result?.frameCount).toBe(3);
+      expect(result?.hasAudio).toBe(true);
+      expect(result!.sizeBytes).toBeGreaterThan(0);
+
+      const webmBytes = await readFile(outPath);
+      expect(webmBytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))).toBe(true);
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

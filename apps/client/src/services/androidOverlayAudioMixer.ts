@@ -1,6 +1,12 @@
 import type { PlaybackPayload } from "@media-share/shared";
 import { isAndroidOverlayWebview, isAndroidRuntime } from "./platform";
-import { loadAudioSettings, loadAuthToken, loadServerUrl, loadVideoVolume } from "./storage";
+import {
+  loadAudioSettings,
+  loadAuthToken,
+  loadPersonalMaxVideoDurationSec,
+  loadServerUrl,
+  loadVideoVolume,
+} from "./storage";
 import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
 import { computeDriftCorrection, computeTargetPositionMs } from "../utils/playbackSync";
 
@@ -9,6 +15,7 @@ export interface MixerAudioState {
   muted: boolean;
   videoVolume: number;
   mutedClipIds: string[];
+  personalMaxVideoDurationSec?: number | null;
 }
 
 export interface MixerAudioUpdate {
@@ -17,6 +24,7 @@ export interface MixerAudioUpdate {
   videoVolume?: number;
   mutedClipIds?: string[];
   tone?: number;
+  personalMaxVideoDurationSec?: number | null;
 }
 
 export interface MixerAudioElement {
@@ -82,10 +90,35 @@ const defaultLoadInitialAudio = (): MixerAudioState => {
     muted: Boolean(s.muted),
     videoVolume: clampUnit(loadVideoVolume(), 1),
     mutedClipIds: [],
+    personalMaxVideoDurationSec: loadPersonalMaxVideoDurationSec(),
   };
 };
 
 const isMixableVideo = (p: PlaybackPayload) => p.mediaType === "video" && !p.mediaUrl.startsWith("live://");
+
+const isTrackMuted = (payload: PlaybackPayload, state: MixerAudioState) =>
+  state.muted ||
+  clampUnit(state.volume * state.videoVolume, 0) <= 0.001 ||
+  state.mutedClipIds.includes(payload.clipId);
+
+const getEffectiveTrackDurationMs = (
+  payload: PlaybackPayload,
+  state: MixerAudioState,
+): { durationMs: number; isCapped: boolean } => {
+  const capSec = state.personalMaxVideoDurationSec;
+  const isLocalPreview = payload.queueEntryId.startsWith("preview:");
+  if (
+    isLocalPreview ||
+    !isMixableVideo(payload) ||
+    typeof capSec !== "number" ||
+    !Number.isFinite(capSec) ||
+    capSec <= 0
+  ) {
+    return { durationMs: payload.durationMs, isCapped: false };
+  }
+  const durationMs = Math.min(payload.durationMs, capSec * 1000);
+  return { durationMs, isCapped: durationMs < payload.durationMs };
+};
 
 /**
  * Plays up to 3 concurrent non-live Android overlay video audio tracks inside
@@ -182,7 +215,8 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
     }
     const audio = createAudioElement();
     if (!audio) return null;
-    audio.preload = "auto";
+    const state = getAudioState();
+    audio.preload = isTrackMuted(payload, state) ? "none" : "auto";
     audio.src = resolveUrl(payload.mediaUrl);
     const track: MixerTrack = {
       entryId, payload, clockOffsetMs: 0, audio, startTimer: null, driftInterval: null, started: false,
@@ -196,24 +230,32 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
   const beginPlay = (track: MixerTrack) => {
     if (tracks.get(track.entryId) !== track) return;
     clearTrackTimers(track);
+    const state = getAudioState();
     const expectedNowMs = computeTargetPositionMs(track.payload.startAtMs, track.clockOffsetMs, now());
-    if (expectedNowMs >= track.payload.durationMs) {
+    const { durationMs: effectiveDurationMs } = getEffectiveTrackDurationMs(track.payload, state);
+    if (expectedNowMs >= effectiveDurationMs) {
       stop(track.entryId);
       return;
     }
     applyTrackAudio(track);
-    resumeAudioContext();
-    const targetSec = Math.max(0, expectedNowMs / 1000);
-    if (Number.isFinite(targetSec) && targetSec > 0.05) {
-      try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
+    const deferForMute = track.audio.preload === "none" && isTrackMuted(track.payload, state);
+    if (!deferForMute) {
+      resumeAudioContext();
+      const targetSec = Math.max(0, expectedNowMs / 1000);
+      if (Number.isFinite(targetSec) && targetSec > 0.05) {
+        try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
+      }
+      track.audio.playbackRate = 1;
+      void track.audio.play().catch(() => undefined);
     }
-    track.audio.playbackRate = 1;
-    void track.audio.play().catch(() => undefined);
 
     track.driftInterval = setInterval(() => {
       if (tracks.get(track.entryId) !== track) return;
+      const currentState = getAudioState();
       const expectedMs = computeTargetPositionMs(track.payload.startAtMs, track.clockOffsetMs, now());
-      if (expectedMs >= track.payload.durationMs + 250) { stop(track.entryId); return; }
+      const { durationMs: capDurationMs, isCapped } = getEffectiveTrackDurationMs(track.payload, currentState);
+      if (expectedMs >= capDurationMs + (isCapped ? 0 : 250)) { stop(track.entryId); return; }
+      if (track.audio.preload === "none") return;
       if (track.audio.readyState < 2 || expectedMs < 0) return;
       if (track.audio.paused && !track.audio.ended) void track.audio.play().catch(() => undefined);
       const correction = computeDriftCorrection(track.audio.currentTime * 1000, expectedMs);
@@ -230,14 +272,18 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
 
   const start = (payload: PlaybackPayload, clockOffsetMs: number) => {
     if (!isEnabled() || !isMixableVideo(payload)) return;
+    const expectedMs = computeTargetPositionMs(payload.startAtMs, clockOffsetMs, now());
+    const { durationMs: effectiveDurationMs } = getEffectiveTrackDurationMs(payload, getAudioState());
+    if (expectedMs >= effectiveDurationMs) {
+      if (tracks.has(payload.queueEntryId)) stop(payload.queueEntryId);
+      return;
+    }
     const track = prepare(payload);
     if (!track) return;
     track.payload = payload;
     track.clockOffsetMs = clockOffsetMs;
     if (track.started) { applyTrackAudio(track); return; }
     track.started = true;
-    const expectedMs = computeTargetPositionMs(payload.startAtMs, clockOffsetMs, now());
-    if (expectedMs >= payload.durationMs) { stop(track.entryId); return; }
     if (expectedMs < -20) {
       track.startTimer = setTimeout(() => { track.startTimer = null; beginPlay(track); }, Math.abs(expectedMs));
     } else {
@@ -247,13 +293,40 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
 
   const setAudio = (next: MixerAudioUpdate) => {
     const prev = getAudioState();
-    audioState = {
+    const nextState: MixerAudioState = {
       volume: clampUnit(next.volume, prev.volume),
       muted: next.muted,
       videoVolume: clampUnit(next.videoVolume, prev.videoVolume),
       mutedClipIds: next.mutedClipIds !== undefined ? next.mutedClipIds : prev.mutedClipIds,
+      personalMaxVideoDurationSec:
+        next.personalMaxVideoDurationSec !== undefined
+          ? next.personalMaxVideoDurationSec
+          : prev.personalMaxVideoDurationSec,
     };
-    tracks.forEach(applyTrackAudio);
+    audioState = nextState;
+    for (const track of [...tracks.values()]) {
+      if (tracks.get(track.entryId) !== track) continue;
+      const expectedMs = computeTargetPositionMs(track.payload.startAtMs, track.clockOffsetMs, now());
+      const { durationMs: effectiveDurationMs } = getEffectiveTrackDurationMs(track.payload, nextState);
+      if (track.started && expectedMs >= effectiveDurationMs) {
+        stop(track.entryId);
+        continue;
+      }
+      const wasPreloadNone = track.audio.preload === "none";
+      applyTrackAudio(track);
+      if (wasPreloadNone && !isTrackMuted(track.payload, nextState)) {
+        track.audio.preload = "auto";
+        if (track.started && expectedMs >= 0) {
+          resumeAudioContext();
+          const targetSec = expectedMs / 1000;
+          if (Number.isFinite(targetSec) && targetSec > 0.05) {
+            try { track.audio.currentTime = targetSec; } catch { /* retry in drift loop */ }
+          }
+          track.audio.playbackRate = 1;
+          void track.audio.play().catch(() => undefined);
+        }
+      }
+    }
   };
 
   return {

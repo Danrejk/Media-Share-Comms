@@ -117,6 +117,7 @@ class OverlaySlot(
         runCatching { view.stopLoading() }
         runCatching { view.onPause() }
         runCatching { view.clearHistory() }
+        runCatching { view.clearCache(false) }
         runCatching { view.loadUrl("about:blank") }
         runCatching { view.removeJavascriptInterface("__MSC_OVERLAY_HOST__") }
         runCatching { view.webChromeClient = null }

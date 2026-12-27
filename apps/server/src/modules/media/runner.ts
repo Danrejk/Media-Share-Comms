@@ -1,6 +1,6 @@
 import { execFile as cpExecFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, readdir, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MAX_FILE_SIZE_MB } from "@media-share/shared";
@@ -22,7 +22,15 @@ export const MAX_VIDEO_FPS = 30;
 export const MAX_IMAGE_DIMENSION = 720;
 export const MAX_GIF_DIMENSION = 720;
 export const MAX_AVATAR_DIMENSION = 256;
-export const FFMPEG_THREADS = 4;
+export const FFMPEG_THREADS = Math.max(
+  1,
+  Math.min(
+    4,
+    typeof os.availableParallelism === "function"
+      ? os.availableParallelism()
+      : os.cpus().length || 2,
+  ),
+);
 
 const BASE_YTDLP_EXTRACTORS =
   "youtube,youtube:clip,youtubeytbe,tiktok,vm.tiktok,reddit,facebook,facebook:reel,facebookredirecturl,facebookpluginsvideo,instagram,instagram:story";
@@ -43,9 +51,11 @@ export const ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC = `${BASE_YTDLP_EXTRACTORS},g
 /**
  * Strictly requires HTTPS stream URLs (`url^='https://'`) and prefers <=480p <=30fps
  * streams directly at download time (matching MAX_VIDEO_HEIGHT=480) to minimize
- * download size and decode/encode work. Prefers VP9+Opus when available (e.g.
- * YouTube 480p) so ffmpeg can stream-copy video without re-encoding, with clean
- * fallbacks to <=480p, <=720p, and video-only silent clips.
+ * download size and decode/encode work. Includes portrait 9:16 tiers
+ * (`<=480x854`, `<=576x1024`, `<=720x1280`) so TikTok/Reels/Shorts/vertical Reddit
+ * clips do not fall through to unbounded streams. Prefers VP9+Opus when available
+ * so ffmpeg can stream-copy video without re-encoding, with clean fallbacks to
+ * <=720p and video-only silent clips.
  */
 export const HTTPS_YTDLP_FORMAT_SELECTOR = [
   "bv*[url^='https://'][height<=480][fps<=30][vcodec^='vp9']+ba[url^='https://'][acodec^='opus']",
@@ -53,15 +63,31 @@ export const HTTPS_YTDLP_FORMAT_SELECTOR = [
   "bv*[url^='https://'][height<=480][fps<=30]+ba[url^='https://']",
   "bv*[url^='https://'][height<=480]+ba[url^='https://']",
   "b[url^='https://'][height<=480]",
+  "bv*[url^='https://'][width<=480][height<=854][fps<=30][vcodec^='vp9']+ba[url^='https://'][acodec^='opus']",
+  "bv*[url^='https://'][width<=480][height<=854][fps<=30]+ba[url^='https://']",
+  "bv*[url^='https://'][width<=480][height<=854]+ba[url^='https://']",
+  "b[url^='https://'][width<=480][height<=854]",
+  "bv*[url^='https://'][width<=576][height<=1024][fps<=30]+ba[url^='https://']",
+  "bv*[url^='https://'][width<=576][height<=1024]+ba[url^='https://']",
+  "b[url^='https://'][width<=576][height<=1024]",
   "bv*[url^='https://'][height<=720][fps<=30]+ba[url^='https://']",
   "bv*[url^='https://'][height<=720]+ba[url^='https://']",
   "b[url^='https://'][height<=720]",
+  "bv*[url^='https://'][width<=720][height<=1280][fps<=30]+ba[url^='https://']",
+  "bv*[url^='https://'][width<=720][height<=1280]+ba[url^='https://']",
+  "b[url^='https://'][width<=720][height<=1280]",
   "bv*[url^='https://']+ba[url^='https://']",
   "b[url^='https://']",
   "bv*[url^='https://'][height<=480][fps<=30]",
   "bv*[url^='https://'][height<=480]",
+  "bv*[url^='https://'][width<=480][height<=854][fps<=30]",
+  "bv*[url^='https://'][width<=480][height<=854]",
+  "bv*[url^='https://'][width<=576][height<=1024][fps<=30]",
+  "bv*[url^='https://'][width<=576][height<=1024]",
   "bv*[url^='https://'][height<=720][fps<=30]",
   "bv*[url^='https://'][height<=720]",
+  "bv*[url^='https://'][width<=720][height<=1280][fps<=30]",
+  "bv*[url^='https://'][width<=720][height<=1280]",
   "bv*[url^='https://']",
 ].join("/");
 
@@ -296,11 +322,13 @@ export interface LinkMetadataResult {
 export interface YtDlpExecutionOptions {
   cookiesFile?: string;
   onCookiesReadError?: (errorCode: string) => void;
+  knownDurationSec?: number | null;
 }
 
 export interface YtDlpArgBuildOptions {
   useImpersonate?: boolean;
   cookiesPath?: string | null;
+  knownDurationSec?: number | null;
 }
 
 export function buildYtDlpMetadataArgs(
@@ -350,6 +378,12 @@ export function buildYtDlpDownloadArgs(
   options: YtDlpArgBuildOptions = {},
 ): string[] {
   const sectionSpec = `*${formatSecondsArg(startSec)}-${formatSecondsArg(endSec)}`;
+  const coversFullClip =
+    typeof options.knownDurationSec === "number" &&
+    Number.isFinite(options.knownDurationSec) &&
+    options.knownDurationSec > 0 &&
+    startSec <= 0.05 &&
+    endSec >= options.knownDurationSec - 0.25;
   const extractors = isShortlinkFallbackUrl(safeUrl)
     ? ALLOWED_YTDLP_EXTRACTORS_WITH_GENERIC
     : ALLOWED_YTDLP_EXTRACTORS;
@@ -368,15 +402,18 @@ export function buildYtDlpDownloadArgs(
     "2",
     "--concurrent-fragments",
     String(YTDLP_CONCURRENT_FRAGMENTS),
-    "--download-sections",
-    sectionSpec,
+  ];
+  if (!coversFullClip) {
+    args.push("--download-sections", sectionSpec);
+  }
+  args.push(
     "--max-filesize",
     `${MAX_FILE_SIZE_MB}M`,
     "-f",
     HTTPS_YTDLP_FORMAT_SELECTOR,
     "--use-extractors",
     extractors,
-  ];
+  );
   if (safeUrl.provider === "youtube") {
     args.push("--extractor-args", "youtube:skip=translated_subs");
   }
@@ -408,8 +445,8 @@ async function withTemporaryCookiesCopy<T>(
 
   const tempPath = path.join(os.tmpdir(), `ytdlp-cookies-${randomUUID()}.txt`);
   try {
-    const content = await readFile(trimmed);
-    await writeFile(tempPath, content, { mode: 0o600 });
+    await copyFile(trimmed, tempPath);
+    await chmod(tempPath, 0o600);
   } catch (err) {
     const code =
       err &&
@@ -525,6 +562,7 @@ export async function downloadLinkSection(
           buildYtDlpDownloadArgs(safeUrl, startSec, endSec, outputTemplate, {
             useImpersonate,
             cookiesPath: tempCookiesPath,
+            knownDurationSec: options.knownDurationSec,
           }),
         {
           timeoutMs: DOWNLOAD_TIMEOUT_MS,
@@ -653,10 +691,15 @@ export function canStreamCopyVp9Video(
     video.width === null ||
     video.height === null ||
     video.width <= 0 ||
-    video.height <= 0 ||
-    video.width > MAX_VIDEO_WIDTH ||
-    video.height > MAX_VIDEO_HEIGHT
+    video.height <= 0
   ) {
+    return false;
+  }
+  const fitsLandscape =
+    video.width <= MAX_VIDEO_WIDTH && video.height <= MAX_VIDEO_HEIGHT;
+  const fitsPortrait =
+    video.width <= MAX_VIDEO_HEIGHT && video.height <= MAX_VIDEO_WIDTH;
+  if (!fitsLandscape && !fitsPortrait) {
     return false;
   }
   if (video.fps === null || video.fps <= 0 || video.fps > MAX_VIDEO_FPS + 0.5) {
@@ -767,9 +810,10 @@ export interface TranscodeVideoOptions {
   hasAudio?: boolean | null;
   /**
    * Optional probed video stream metadata. When the input is already
-   * compliant VP9 (`<=854x480`, `<=30fps`, `yuv420p`) and no startSec trim
-   * is required, ffmpeg stream-copies video (`-c:v copy`) instead of
-   * re-encoding, cutting processing time from seconds to milliseconds.
+   * compliant VP9 (`<=854x480` landscape or `<=480x854` portrait, `<=30fps`,
+   * `yuv420p`) and no startSec trim is required, ffmpeg stream-copies video
+   * (`-c:v copy`) instead of re-encoding, cutting processing time from seconds
+   * to milliseconds.
    */
   video?: ProbedVideoStreamInfo | null;
 }
@@ -841,9 +885,11 @@ function buildTranscodeArgs(
       "-row-mt",
       "1",
       "-tile-columns",
-      "2",
+      FFMPEG_THREADS <= 2 ? "1" : "2",
       "-threads",
       String(FFMPEG_THREADS),
+      "-g",
+      "60",
       "-lag-in-frames",
       "0",
     );
@@ -864,7 +910,15 @@ function buildTranscodeArgs(
     );
   }
 
-  args.push("-f", "webm", outputPath);
+  args.push(
+    "-reserve_index_space",
+    "16384",
+    "-cluster_time_limit",
+    "1500",
+    "-f",
+    "webm",
+    outputPath,
+  );
   return args;
 }
 

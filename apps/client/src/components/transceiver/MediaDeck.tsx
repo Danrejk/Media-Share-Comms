@@ -283,6 +283,15 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function releaseMediaElement(el: HTMLMediaElement | null): void {
+  if (!el) {
+    return;
+  }
+  el.pause();
+  el.removeAttribute("src");
+  el.load();
+}
+
 export function MediaDeck({
   activeTab,
   onChangeTab,
@@ -1150,6 +1159,7 @@ export function MediaDeck({
     const cleanTitle = clip.title.trim() || undefined;
 
     previewReqSeqRef.current += 1;
+    releaseMediaElement(mediaPreviewRef.current);
     setStagedClip(null);
     setLinkInput("");
     setPreviewPlaying(false);
@@ -1197,6 +1207,7 @@ export function MediaDeck({
 
   const handleCancelStaged = () => {
     previewReqSeqRef.current += 1;
+    releaseMediaElement(mediaPreviewRef.current);
     setStagedClip(null);
     setLinkInput("");
     setPreviewPlaying(false);
@@ -1232,6 +1243,7 @@ export function MediaDeck({
       return;
     }
     videoRecorder.cancel();
+    releaseMediaElement(voiceAudioRef.current);
     setStagedVoiceClip(null);
     setVoicePreviewPlaying(false);
     setVoicePreviewCurrentSec(0);
@@ -1253,9 +1265,7 @@ export function MediaDeck({
   };
 
   const handleCancelStagedVoice = () => {
-    if (voiceAudioRef.current) {
-      voiceAudioRef.current.pause();
-    }
+    releaseMediaElement(voiceAudioRef.current);
     setStagedVoiceClip(null);
     setVoicePreviewPlaying(false);
     setVoicePreviewCurrentSec(0);
@@ -1354,6 +1364,7 @@ export function MediaDeck({
       waveform: trimmedWaveform.length > 0 ? trimmedWaveform : undefined,
     });
     if (ok) {
+      releaseMediaElement(voiceAudioRef.current);
       setStagedVoiceClip(null);
       setVoicePreviewPlaying(false);
       setVoicePreviewCurrentSec(0);
@@ -1890,6 +1901,8 @@ export function MediaDeck({
                     <img
                       src={stagedClip.preview.thumbnailUrl}
                       alt={stagedClip.title}
+                      loading="lazy"
+                      decoding="async"
                       style={{
                         maxWidth: "100%",
                         maxHeight: "100%",
@@ -2249,6 +2262,7 @@ export function MediaDeck({
                       return (
                         <div
                           key={entry.id}
+                          className="hw-cv-row"
                           onContextMenu={(e) => {
                             if (isLiveEntry) {
                               return;
