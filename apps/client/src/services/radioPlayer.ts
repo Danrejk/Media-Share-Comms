@@ -28,12 +28,451 @@ export interface RadioPlayerSnapshot {
 }
 
 type SnapshotListener = (snapshot: RadioPlayerSnapshot) => void;
+type TransportMode = "direct" | "proxy";
 
 const DUCK_MULTIPLIER = 0.22;
-const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000] as const;
+const RECONNECT_DELAYS_MS = [1000, 2500, 5000, 10000] as const;
 const RAMP_DURATION_MS = 220;
 const RAMP_STEP_MS = 20;
-const CONNECT_WATCHDOG_MS = 2000;
+
+const DIRECT_STALL_WATCHDOG_MS = 2500;
+const DIRECT_BUFFER_GRACE_MS = 4500;
+const NATIVE_PROXY_STALL_WATCHDOG_MS = 45_000;
+
+const MSE_CONNECT_TIMEOUT_DIRECT_MS = 3_500;
+const MSE_CONNECT_TIMEOUT_PROXY_MS = 8_000;
+const MSE_MAX_PENDING_BYTES = 256 * 1024;
+const MSE_TRIM_START_TIME_SEC = 45;
+const MSE_KEEP_BACK_SEC = 15;
+const MSE_QUOTA_KEEP_BACK_SEC = 5;
+
+const TRANSPORT_CACHE_TTL_MS = 30 * 60 * 1000;
+const MAX_TRANSPORT_CACHE_ENTRIES = 200;
+
+interface TransportCacheEntry {
+  mode: TransportMode;
+  expiresAt: number;
+}
+
+const transportCache = new Map<string, TransportCacheEntry>();
+
+function isNonStandardPort(port: string): boolean {
+  return port !== "" && port !== "80" && port !== "443";
+}
+
+function setTransportEntry(key: string, mode: TransportMode): void {
+  if (transportCache.has(key)) {
+    transportCache.delete(key);
+  } else if (transportCache.size >= MAX_TRANSPORT_CACHE_ENTRIES) {
+    const oldest = transportCache.keys().next().value;
+    if (oldest !== undefined) {
+      transportCache.delete(oldest);
+    }
+  }
+  transportCache.set(key, {
+    mode,
+    expiresAt: Date.now() + TRANSPORT_CACHE_TTL_MS,
+  });
+}
+
+function getTransportEntry(key: string): TransportMode | null {
+  const entry = transportCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    transportCache.delete(key);
+    return null;
+  }
+  return entry.mode;
+}
+
+function recordTransportPreference(streamUrl: string, mode: TransportMode): void {
+  const trimmed = streamUrl.trim();
+  if (!trimmed) return;
+  const urlKey = trimmed.toLowerCase();
+  setTransportEntry(urlKey, mode);
+
+  if (mode === "proxy") {
+    try {
+      const parsed = new URL(trimmed);
+      if (isNonStandardPort(parsed.port)) {
+        setTransportEntry(parsed.origin.toLowerCase(), "proxy");
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+}
+
+export function getCachedRadioTransport(streamUrl: string): TransportMode | null {
+  const trimmed = streamUrl.trim();
+  if (!trimmed) return null;
+  const directHit = getTransportEntry(trimmed.toLowerCase());
+  if (directHit) return directHit;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (isNonStandardPort(parsed.port)) {
+      const originHit = getTransportEntry(parsed.origin.toLowerCase());
+      if (originHit === "proxy") return "proxy";
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
+
+export function clearRadioTransportCache(): void {
+  transportCache.clear();
+}
+
+export function resolveMseMimeType(
+  rawContentType: string | null | undefined,
+): string | null {
+  if (
+    typeof MediaSource === "undefined" ||
+    typeof MediaSource.isTypeSupported !== "function" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return null;
+  }
+  const baseMime = (rawContentType?.split(";", 1)[0] ?? "")
+    .trim()
+    .toLowerCase();
+  let normalized: string | null = null;
+  if (baseMime === "audio/mpeg" || baseMime === "audio/mp3") {
+    normalized = "audio/mpeg";
+  } else if (baseMime === "audio/aac" || baseMime === "audio/aacp") {
+    normalized = "audio/aac";
+  }
+  if (!normalized) {
+    return null;
+  }
+  return MediaSource.isTypeSupported(normalized) ? normalized : null;
+}
+
+function canUseMse(): boolean {
+  return (
+    typeof MediaSource !== "undefined" &&
+    typeof MediaSource.isTypeSupported === "function" &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function" &&
+    typeof URL.revokeObjectURL === "function" &&
+    typeof fetch === "function"
+  );
+}
+
+interface MsePlaybackCallbacks {
+  audio: HTMLAudioElement;
+  url: string;
+  usingProxy: boolean;
+  isActive: () => boolean;
+  onFallbackToNative: () => void;
+  onFailure: (message: string) => void;
+  onNotAllowed: () => void;
+}
+
+function startMsePlayback({
+  audio,
+  url,
+  usingProxy,
+  isActive,
+  onFallbackToNative,
+  onFailure,
+  onNotAllowed,
+}: MsePlaybackCallbacks): () => void {
+  let cleaned = false;
+  let objectUrl: string | null = null;
+  let mediaSource: MediaSource | null = null;
+  let sourceBuffer: SourceBuffer | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let connectTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingBytes = 0;
+  let playAttempted = false;
+  let autoplayBlocked = false;
+  const queue: Uint8Array<ArrayBuffer>[] = [];
+  const abortController = new AbortController();
+
+  const clearConnectTimer = () => {
+    if (connectTimer !== null) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
+  };
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearConnectTimer();
+    try {
+      abortController.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    if (reader) {
+      const r = reader;
+      reader = null;
+      void r.cancel().catch(() => {});
+    }
+    if (objectUrl) {
+      const toRevoke = objectUrl;
+      objectUrl = null;
+      try {
+        URL.revokeObjectURL(toRevoke);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+    queue.length = 0;
+    pendingBytes = 0;
+    sourceBuffer = null;
+    mediaSource = null;
+  };
+
+  const enqueueChunk = (rawChunk: Uint8Array) => {
+    if (rawChunk.byteLength === 0) return;
+    // Copy into a dedicated ArrayBuffer-backed Uint8Array for strict BufferSource typing
+    const chunk = new Uint8Array(rawChunk.byteLength);
+    chunk.set(rawChunk);
+    queue.push(chunk);
+    pendingBytes += chunk.byteLength;
+    while (pendingBytes > MSE_MAX_PENDING_BYTES && queue.length > 1) {
+      const dropped = queue.shift()!;
+      pendingBytes -= dropped.byteLength;
+    }
+  };
+
+  const tryPlay = () => {
+    if (cleaned || autoplayBlocked || !isActive()) return;
+    playAttempted = true;
+    void Promise.resolve(audio.play()).catch((err: unknown) => {
+      if (cleaned || !isActive()) return;
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError") {
+        autoplayBlocked = true;
+        cleanup();
+        onNotAllowed();
+        return;
+      }
+      if (name === "AbortError") {
+        return;
+      }
+    });
+  };
+
+  const trimBufferIfNeeded = (keepBackSec: number): boolean => {
+    if (
+      !sourceBuffer ||
+      sourceBuffer.updating ||
+      !mediaSource ||
+      mediaSource.readyState !== "open"
+    ) {
+      return false;
+    }
+    try {
+      if (sourceBuffer.buffered.length === 0) return false;
+      const currentTime = Number.isFinite(audio.currentTime)
+        ? audio.currentTime
+        : 0;
+      const trimEnd = currentTime - keepBackSec;
+      const start = sourceBuffer.buffered.start(0);
+      if (trimEnd > start + 0.5) {
+        sourceBuffer.remove(0, trimEnd);
+        return true;
+      }
+    } catch {
+      // Ignore range errors during rapid buffer transitions
+    }
+    return false;
+  };
+
+  const pump = () => {
+    if (
+      cleaned ||
+      !isActive() ||
+      !sourceBuffer ||
+      sourceBuffer.updating ||
+      !mediaSource ||
+      mediaSource.readyState !== "open"
+    ) {
+      return;
+    }
+
+    const currentTime = Number.isFinite(audio.currentTime)
+      ? audio.currentTime
+      : 0;
+    if (currentTime > MSE_TRIM_START_TIME_SEC) {
+      if (trimBufferIfNeeded(MSE_KEEP_BACK_SEC)) {
+        return;
+      }
+    }
+
+    const next = queue.shift();
+    if (!next) return;
+    pendingBytes -= next.byteLength;
+
+    try {
+      sourceBuffer.appendBuffer(next);
+    } catch (err: unknown) {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "QuotaExceededError") {
+        queue.unshift(next);
+        pendingBytes += next.byteLength;
+        trimBufferIfNeeded(MSE_QUOTA_KEEP_BACK_SEC);
+        return;
+      }
+      cleanup();
+      onFailure("Błąd dekodowania strumienia");
+    }
+  };
+
+  connectTimer = setTimeout(
+    () => {
+      connectTimer = null;
+      if (cleaned || !isActive()) return;
+      cleanup();
+      onFailure("Przekroczono czas oczekiwania");
+    },
+    usingProxy ? MSE_CONNECT_TIMEOUT_PROXY_MS : MSE_CONNECT_TIMEOUT_DIRECT_MS,
+  );
+
+  void (async () => {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "GET",
+        mode: "cors",
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+    } catch (err: unknown) {
+      if (cleaned || !isActive()) return;
+      if (err instanceof Error && err.name === "AbortError") return;
+      clearConnectTimer();
+      cleanup();
+      onFailure("Nie udało się połączyć ze strumieniem");
+      return;
+    }
+
+    if (cleaned || !isActive()) {
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
+
+    if (!response.ok || !response.body) {
+      clearConnectTimer();
+      void response.body?.cancel().catch(() => {});
+      cleanup();
+      onFailure("Błąd połączenia ze strumieniem");
+      return;
+    }
+
+    const mseMime = resolveMseMimeType(response.headers.get("content-type"));
+    if (!mseMime) {
+      clearConnectTimer();
+      void response.body.cancel().catch(() => {});
+      cleanup();
+      onFallbackToNative();
+      return;
+    }
+
+    try {
+      mediaSource = new MediaSource();
+    } catch {
+      clearConnectTimer();
+      void response.body.cancel().catch(() => {});
+      cleanup();
+      onFallbackToNative();
+      return;
+    }
+
+    const ms = mediaSource;
+    ms.addEventListener("sourceopen", () => {
+      if (
+        cleaned ||
+        !isActive() ||
+        mediaSource !== ms ||
+        ms.readyState !== "open" ||
+        sourceBuffer !== null
+      ) {
+        return;
+      }
+      try {
+        const sb = ms.addSourceBuffer(mseMime);
+        try {
+          sb.mode = "sequence";
+        } catch {
+          // Some environments ignore or reject setting mode
+        }
+        sourceBuffer = sb;
+        sb.addEventListener("updateend", () => {
+          if (cleaned || !isActive()) return;
+          if (!playAttempted || audio.paused) {
+            tryPlay();
+          }
+          pump();
+        });
+        sb.addEventListener("error", () => {
+          if (cleaned || !isActive()) return;
+          cleanup();
+          onFailure("Błąd dekodowania strumienia");
+        });
+        pump();
+      } catch {
+        clearConnectTimer();
+        cleanup();
+        onFallbackToNative();
+      }
+    });
+
+    objectUrl = URL.createObjectURL(ms);
+    try {
+      audio.pause();
+    } catch {
+      // Ignore pause errors on uninitialized elements
+    }
+    audio.src = objectUrl;
+    try {
+      audio.load();
+    } catch {
+      // Ignore load errors on minimal mock audio elements
+    }
+    tryPlay();
+
+    reader = response.body.getReader();
+    let gotFirstChunk = false;
+
+    try {
+      while (!cleaned && isActive()) {
+        const { value, done } = await reader.read();
+        if (cleaned || !isActive()) {
+          return;
+        }
+        if (done) {
+          cleanup();
+          onFailure("Strumień został zakończony");
+          return;
+        }
+        if (value && value.byteLength > 0) {
+          if (!gotFirstChunk) {
+            gotFirstChunk = true;
+            clearConnectTimer();
+          }
+          enqueueChunk(value);
+          pump();
+        }
+      }
+    } catch (err: unknown) {
+      if (cleaned || !isActive()) return;
+      if (err instanceof Error && err.name === "AbortError") return;
+      clearConnectTimer();
+      cleanup();
+      onFailure("Błąd połączenia ze strumieniem");
+    }
+  })();
+
+  return cleanup;
+}
 
 interface StreamController {
   roomId: string;
@@ -46,6 +485,7 @@ interface StreamController {
   reconnectAttempt: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   watchdogTimer: ReturnType<typeof setTimeout> | null;
+  cleanupMse: (() => void) | null;
   disposed: boolean;
   currentGain: number;
   rampTimer: ReturnType<typeof setInterval> | null;
@@ -58,9 +498,12 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function shouldPreferProxy(streamUrl: string): boolean {
+export function shouldPreferProxy(streamUrl: string): boolean {
   const trimmed = streamUrl.trim();
-  if (/\.(pls|m3u)(\?|$)/i.test(trimmed)) {
+  if (!trimmed) {
+    return false;
+  }
+  if (/\.(pls|m3u|nsv)(\?|$)/i.test(trimmed)) {
     return true;
   }
   if (
@@ -70,23 +513,75 @@ function shouldPreferProxy(streamUrl: string): boolean {
   ) {
     return true;
   }
+
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname || "/";
+    if (pathname.includes("/;")) {
+      return true;
+    }
+    if (
+      parsed.protocol === "http:" &&
+      isNonStandardPort(parsed.port) &&
+      (pathname === "/" || pathname === "")
+    ) {
+      return true;
+    }
+    if (/(^|[/?&=._-])aacp([/?&=._-]|$)/i.test(`${pathname}${parsed.search}`)) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+
   return false;
+}
+
+function shouldStartWithProxy(
+  streamUrl: string,
+  auth: RadioAuthContext | null,
+): boolean {
+  if (!auth) return false;
+  if (shouldPreferProxy(streamUrl)) return true;
+  return getCachedRadioTransport(streamUrl) === "proxy";
 }
 
 function buildProxyUrl(
   auth: RadioAuthContext,
   roomId: string,
+  cacheBust = false,
 ): string {
   const base = auth.serverBaseUrl.replace(/\/+$/, "");
-  return `${base}/api/radio/rooms/${encodeURIComponent(roomId)}/stream?token=${encodeURIComponent(auth.token)}`;
+  const suffix = cacheBust ? `&_r=${Date.now()}` : "";
+  return `${base}/api/radio/rooms/${encodeURIComponent(roomId)}/stream?token=${encodeURIComponent(auth.token)}${suffix}`;
 }
 
 function buildPreviewProxyUrl(
   auth: RadioAuthContext,
   streamUrl: string,
+  cacheBust = false,
 ): string {
   const base = auth.serverBaseUrl.replace(/\/+$/, "");
-  return `${base}/api/radio/preview?url=${encodeURIComponent(streamUrl.trim())}&token=${encodeURIComponent(auth.token)}`;
+  const suffix = cacheBust ? `&_r=${Date.now()}` : "";
+  return `${base}/api/radio/preview?url=${encodeURIComponent(streamUrl.trim())}&token=${encodeURIComponent(auth.token)}${suffix}`;
+}
+
+function assignAudioSourceAndPlay(
+  audio: HTMLAudioElement,
+  url: string,
+): Promise<void> {
+  try {
+    audio.pause();
+  } catch {
+    // Ignore pause errors on uninitialized elements in mocks/tests
+  }
+  audio.src = url;
+  try {
+    audio.load();
+  } catch {
+    // Ignore load errors on minimal mock audio elements
+  }
+  return audio.play();
 }
 
 /**
@@ -123,6 +618,8 @@ class RadioPlayerService {
   private previewAudio: HTMLAudioElement | null = null;
   private previewUrl: string | null = null;
   private previewStatus: RadioStreamStatus = "idle";
+  private previewWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private previewCleanupMse: (() => void) | null = null;
 
   subscribe(listener: SnapshotListener): () => void {
     this.listeners.add(listener);
@@ -152,6 +649,21 @@ class RadioPlayerService {
     const snap = this.getSnapshot();
     for (const listener of this.listeners) {
       listener(snap);
+    }
+  }
+
+  private clearPreviewWatchdog(): void {
+    if (this.previewWatchdog !== null) {
+      clearTimeout(this.previewWatchdog);
+      this.previewWatchdog = null;
+    }
+  }
+
+  private clearPreviewMse(): void {
+    if (this.previewCleanupMse) {
+      const cleanup = this.previewCleanupMse;
+      this.previewCleanupMse = null;
+      cleanup();
     }
   }
 
@@ -304,7 +816,10 @@ class RadioPlayerService {
     const existing = this.controllers.get(roomId);
     if (!existing) return;
     existing.reconnectAttempt = 0;
-    existing.usingProxy = shouldPreferProxy(existing.station.streamUrl) && this.auth !== null;
+    existing.usingProxy = shouldStartWithProxy(
+      existing.station.streamUrl,
+      this.auth,
+    );
     this.startStream(existing);
   }
 
@@ -321,22 +836,19 @@ class RadioPlayerService {
       return;
     }
 
-    let usingProxy = shouldPreferProxy(trimmed) && this.auth !== null;
-    let previewWatchdog: ReturnType<typeof setTimeout> | null = null;
-    const clearWatchdog = () => {
-      if (previewWatchdog !== null) {
-        clearTimeout(previewWatchdog);
-        previewWatchdog = null;
-      }
-    };
-    const resolveUrl = () =>
-      usingProxy && this.auth ? buildPreviewProxyUrl(this.auth, trimmed) : trimmed;
+    let usingProxy = shouldStartWithProxy(trimmed, this.auth);
+    let bufferGraceUsed = false;
+    let usingMse = false;
+
+    const resolveUrl = (cacheBust = false) =>
+      usingProxy && this.auth
+        ? buildPreviewProxyUrl(this.auth, trimmed, cacheBust)
+        : trimmed;
 
     const audio = document.createElement("audio");
     audio.preload = "auto";
     audio.volume = this.muted ? 0 : clamp01(this.volume);
     audio.muted = this.muted;
-    audio.src = resolveUrl();
 
     this.previewAudio = audio;
     this.previewUrl = trimmed;
@@ -344,37 +856,110 @@ class RadioPlayerService {
     this.applyAllGains(true);
     this.emit();
 
+    const schedulePreviewWatchdog = () => {
+      this.clearPreviewWatchdog();
+      if (!usingProxy && this.auth) {
+        this.previewWatchdog = setTimeout(() => {
+          this.previewWatchdog = null;
+          if (this.previewAudio !== audio || this.previewStatus === "playing") {
+            return;
+          }
+          if (!bufferGraceUsed && audio.readyState >= 1) {
+            bufferGraceUsed = true;
+            this.previewWatchdog = setTimeout(() => {
+              this.previewWatchdog = null;
+              if (
+                this.previewAudio === audio &&
+                this.previewStatus !== "playing"
+              ) {
+                tryProxyFallback();
+              }
+            }, DIRECT_BUFFER_GRACE_MS);
+            return;
+          }
+          tryProxyFallback();
+        }, DIRECT_STALL_WATCHDOG_MS);
+      } else if (usingProxy) {
+        this.previewWatchdog = setTimeout(() => {
+          this.previewWatchdog = null;
+          if (
+            this.previewAudio === audio &&
+            this.previewStatus !== "playing" &&
+            audio.readyState === 0
+          ) {
+            this.previewStatus = "error";
+            this.emit();
+          }
+        }, NATIVE_PROXY_STALL_WATCHDOG_MS);
+      }
+    };
+
+    const startNativePreview = () => {
+      usingMse = false;
+      this.clearPreviewMse();
+      if (this.previewAudio !== audio) return;
+      schedulePreviewWatchdog();
+      void assignAudioSourceAndPlay(audio, resolveUrl(false)).catch(
+        (err: unknown) => {
+          if (this.previewAudio !== audio) return;
+          if (err instanceof Error && err.name === "AbortError") return;
+          tryProxyFallback();
+        },
+      );
+    };
+
+    const launchPreviewAttempt = () => {
+      this.clearPreviewWatchdog();
+      this.clearPreviewMse();
+      if (this.previewAudio !== audio) return;
+      if (canUseMse()) {
+        usingMse = true;
+        this.previewCleanupMse = startMsePlayback({
+          audio,
+          url: resolveUrl(false),
+          usingProxy,
+          isActive: () => this.previewAudio === audio,
+          onFallbackToNative: () => {
+            if (this.previewAudio !== audio) return;
+            startNativePreview();
+          },
+          onFailure: () => {
+            if (this.previewAudio !== audio) return;
+            tryProxyFallback();
+          },
+          onNotAllowed: () => {
+            if (this.previewAudio !== audio) return;
+            this.previewStatus = "error";
+            this.emit();
+          },
+        });
+        return;
+      }
+      startNativePreview();
+    };
+
     const tryProxyFallback = () => {
-      clearWatchdog();
+      this.clearPreviewWatchdog();
+      this.clearPreviewMse();
       if (this.previewAudio !== audio) return;
       if (!usingProxy && this.auth) {
         usingProxy = true;
+        recordTransportPreference(trimmed, "proxy");
         this.previewStatus = "connecting";
-        audio.src = resolveUrl();
         this.emit();
-        void audio.play().catch(() => {
-          if (this.previewAudio !== audio) return;
-          this.previewStatus = "error";
-          this.emit();
-        });
+        launchPreviewAttempt();
         return;
       }
       this.previewStatus = "error";
       this.emit();
     };
 
-    if (!usingProxy && this.auth) {
-      previewWatchdog = setTimeout(() => {
-        previewWatchdog = null;
-        if (this.previewAudio === audio && this.previewStatus !== "playing") {
-          tryProxyFallback();
-        }
-      }, CONNECT_WATCHDOG_MS);
-    }
-
     audio.addEventListener("playing", () => {
-      clearWatchdog();
+      this.clearPreviewWatchdog();
       if (this.previewAudio !== audio) return;
+      if (!usingProxy) {
+        recordTransportPreference(trimmed, "direct");
+      }
       this.previewStatus = "playing";
       this.emit();
     });
@@ -383,24 +968,36 @@ class RadioPlayerService {
       this.previewStatus = "buffering";
       this.emit();
     });
-    audio.addEventListener("error", tryProxyFallback);
-
-    void audio.play().catch((err: unknown) => {
+    audio.addEventListener("error", () => {
       if (this.previewAudio !== audio) return;
-      if (err instanceof Error && err.name === "AbortError") return;
+      if (usingMse) {
+        return;
+      }
       tryProxyFallback();
     });
+
+    launchPreviewAttempt();
   }
 
   stopPreview(): void {
+    this.clearPreviewWatchdog();
+    this.clearPreviewMse();
     const audio = this.previewAudio;
     this.previewAudio = null;
     this.previewUrl = null;
     this.previewStatus = "idle";
     if (audio) {
-      audio.pause();
+      try {
+        audio.pause();
+      } catch {
+        // Ignore pause errors on uninitialized elements
+      }
       audio.removeAttribute("src");
-      audio.load();
+      try {
+        audio.load();
+      } catch {
+        // Ignore load errors on minimal mocks
+      }
     }
     this.applyAllGains(false);
     this.emit();
@@ -426,10 +1023,11 @@ class RadioPlayerService {
       audio,
       status: "connecting",
       error: null,
-      usingProxy: shouldPreferProxy(target.station.streamUrl) && this.auth !== null,
+      usingProxy: shouldStartWithProxy(target.station.streamUrl, this.auth),
       reconnectAttempt: 0,
       reconnectTimer: null,
       watchdogTimer: null,
+      cleanupMse: null,
       disposed: false,
       currentGain: this.targetGainFor(target.roomId),
       rampTimer: null,
@@ -440,6 +1038,9 @@ class RadioPlayerService {
       if (ctrl.watchdogTimer !== null) {
         clearTimeout(ctrl.watchdogTimer);
         ctrl.watchdogTimer = null;
+      }
+      if (!ctrl.usingProxy) {
+        recordTransportPreference(ctrl.station.streamUrl, "direct");
       }
       ctrl.status = "playing";
       ctrl.error = null;
@@ -460,6 +1061,9 @@ class RadioPlayerService {
     });
     audio.addEventListener("error", () => {
       if (ctrl.disposed) return;
+      if (ctrl.cleanupMse) {
+        return;
+      }
       this.handleStreamFailure(ctrl, "Błąd połączenia ze strumieniem");
     });
 
@@ -470,43 +1074,61 @@ class RadioPlayerService {
 
   private resolvePlaybackUrl(ctrl: StreamController): string {
     if (ctrl.usingProxy && this.auth) {
-      return buildProxyUrl(this.auth, ctrl.roomId);
+      return buildProxyUrl(this.auth, ctrl.roomId, ctrl.reconnectAttempt > 0);
     }
     return ctrl.station.streamUrl;
   }
 
-  private startStream(ctrl: StreamController): void {
-    if (ctrl.disposed) return;
-    if (ctrl.reconnectTimer !== null) {
-      clearTimeout(ctrl.reconnectTimer);
-      ctrl.reconnectTimer = null;
+  private clearControllerMse(ctrl: StreamController): void {
+    if (ctrl.cleanupMse) {
+      const cleanup = ctrl.cleanupMse;
+      ctrl.cleanupMse = null;
+      cleanup();
     }
-    if (ctrl.watchdogTimer !== null) {
-      clearTimeout(ctrl.watchdogTimer);
-      ctrl.watchdogTimer = null;
-    }
+  }
 
-    const url = this.resolvePlaybackUrl(ctrl);
-    ctrl.status = ctrl.reconnectAttempt > 0 ? "reconnecting" : "connecting";
-    ctrl.error = null;
-    ctrl.audio.src = url;
-    this.applyGain(ctrl, true);
-    this.emit();
+  private startNativeStream(ctrl: StreamController, url: string): void {
+    if (ctrl.disposed) return;
+    this.clearControllerMse(ctrl);
 
     if (!ctrl.usingProxy && this.auth) {
       ctrl.watchdogTimer = setTimeout(() => {
         ctrl.watchdogTimer = null;
         if (ctrl.disposed || ctrl.status === "playing") return;
+        if (ctrl.audio.readyState >= 1) {
+          ctrl.watchdogTimer = setTimeout(() => {
+            ctrl.watchdogTimer = null;
+            if (ctrl.disposed || ctrl.status === "playing") return;
+            recordTransportPreference(ctrl.station.streamUrl, "proxy");
+            ctrl.usingProxy = true;
+            ctrl.reconnectAttempt = 0;
+            this.startStream(ctrl);
+          }, DIRECT_BUFFER_GRACE_MS);
+          return;
+        }
+        recordTransportPreference(ctrl.station.streamUrl, "proxy");
         ctrl.usingProxy = true;
         ctrl.reconnectAttempt = 0;
         this.startStream(ctrl);
-      }, CONNECT_WATCHDOG_MS);
+      }, DIRECT_STALL_WATCHDOG_MS);
+    } else if (ctrl.usingProxy) {
+      ctrl.watchdogTimer = setTimeout(() => {
+        ctrl.watchdogTimer = null;
+        if (ctrl.disposed || ctrl.status === "playing") return;
+        if (ctrl.audio.readyState === 0) {
+          this.handleStreamFailure(ctrl, "Przekroczono czas oczekiwania");
+        }
+      }, NATIVE_PROXY_STALL_WATCHDOG_MS);
     }
 
-    void ctrl.audio.play().catch((err: unknown) => {
+    void assignAudioSourceAndPlay(ctrl.audio, url).catch((err: unknown) => {
       if (ctrl.disposed) return;
       const name = err instanceof Error ? err.name : "";
       if (name === "NotAllowedError") {
+        if (ctrl.watchdogTimer !== null) {
+          clearTimeout(ctrl.watchdogTimer);
+          ctrl.watchdogTimer = null;
+        }
         ctrl.status = "error";
         ctrl.error = "Kliknij, aby wznowić radio";
         this.emit();
@@ -519,11 +1141,64 @@ class RadioPlayerService {
     });
   }
 
+  private startStream(ctrl: StreamController): void {
+    if (ctrl.disposed) return;
+    if (ctrl.reconnectTimer !== null) {
+      clearTimeout(ctrl.reconnectTimer);
+      ctrl.reconnectTimer = null;
+    }
+    if (ctrl.watchdogTimer !== null) {
+      clearTimeout(ctrl.watchdogTimer);
+      ctrl.watchdogTimer = null;
+    }
+    this.clearControllerMse(ctrl);
+
+    const url = this.resolvePlaybackUrl(ctrl);
+    ctrl.status = ctrl.reconnectAttempt > 0 ? "reconnecting" : "connecting";
+    ctrl.error = null;
+    this.applyGain(ctrl, true);
+    this.emit();
+
+    if (canUseMse()) {
+      ctrl.cleanupMse = startMsePlayback({
+        audio: ctrl.audio,
+        url,
+        usingProxy: ctrl.usingProxy,
+        isActive: () => !ctrl.disposed,
+        onFallbackToNative: () => {
+          if (ctrl.disposed) return;
+          this.startNativeStream(ctrl, url);
+        },
+        onFailure: (message) => {
+          if (ctrl.disposed) return;
+          this.clearControllerMse(ctrl);
+          this.handleStreamFailure(ctrl, message);
+        },
+        onNotAllowed: () => {
+          if (ctrl.disposed) return;
+          this.clearControllerMse(ctrl);
+          ctrl.status = "error";
+          ctrl.error = "Kliknij, aby wznowić radio";
+          this.emit();
+        },
+      });
+      return;
+    }
+
+    this.startNativeStream(ctrl, url);
+  }
+
   private handleStreamFailure(ctrl: StreamController, message: string): void {
     if (ctrl.disposed) return;
+    if (ctrl.watchdogTimer !== null) {
+      clearTimeout(ctrl.watchdogTimer);
+      ctrl.watchdogTimer = null;
+    }
+    this.clearControllerMse(ctrl);
 
-    // First failure on direct stream -> try server SSRF-safe proxy immediately
+    // First failure on direct stream -> cache proxy and switch immediately
     if (!ctrl.usingProxy && this.auth) {
+      recordTransportPreference(ctrl.station.streamUrl, "proxy");
       ctrl.usingProxy = true;
       ctrl.reconnectAttempt = 0;
       this.startStream(ctrl);
@@ -537,7 +1212,7 @@ class RadioPlayerService {
     const delay =
       RECONNECT_DELAYS_MS[
         Math.min(ctrl.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)
-      ] ?? 15000;
+      ] ?? 10000;
     ctrl.reconnectAttempt += 1;
 
     if (ctrl.reconnectTimer !== null) {
@@ -567,9 +1242,18 @@ class RadioPlayerService {
       clearInterval(ctrl.rampTimer);
       ctrl.rampTimer = null;
     }
-    ctrl.audio.pause();
+    this.clearControllerMse(ctrl);
+    try {
+      ctrl.audio.pause();
+    } catch {
+      // Ignore pause errors on uninitialized elements
+    }
     ctrl.audio.removeAttribute("src");
-    ctrl.audio.load();
+    try {
+      ctrl.audio.load();
+    } catch {
+      // Ignore load errors on minimal mocks
+    }
     this.controllers.delete(roomId);
   }
 }

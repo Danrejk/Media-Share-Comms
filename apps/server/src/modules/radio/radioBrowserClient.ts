@@ -16,6 +16,7 @@ const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const PRESETS_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 100;
 const FETCH_TIMEOUT_MS = 6_000;
+const HEDGE_DELAY_MS = 1_200;
 
 interface RawRadioBrowserStation {
   stationuuid?: string;
@@ -68,7 +69,7 @@ export const POLISH_RADIO_PRESETS: readonly PresetDefinition[] = [
     fallback: {
       stationUuid: null,
       name: "Radio Kaszëbë",
-      streamUrl: "https://stream.radiokaszebe.pl/live.mp3",
+      streamUrl: "http://x.radiokaszebe.pl:9000/",
       homepageUrl: "https://radiokaszebe.pl",
       faviconUrl: null,
       countryCode: "PL",
@@ -204,7 +205,7 @@ export const POLISH_RADIO_PRESETS: readonly PresetDefinition[] = [
     fallback: {
       stationUuid: null,
       name: "Radio Gdańsk",
-      streamUrl: "https://stream.radiogdansk.pl/radiogdansk.mp3",
+      streamUrl: "https://stream.task.gda.pl:8443/rg1",
       homepageUrl: "https://radiogdansk.pl",
       faviconUrl: null,
       countryCode: "PL",
@@ -221,7 +222,7 @@ export const POLISH_RADIO_PRESETS: readonly PresetDefinition[] = [
     fallback: {
       stationUuid: null,
       name: "Polskie Radio Trójka",
-      streamUrl: "https://stream3.polskieradio.pl:8904/",
+      streamUrl: "http://stream3.polskieradio.pl:8904/;",
       homepageUrl: "https://trojka.polskieradio.pl",
       faviconUrl: null,
       countryCode: "PL",
@@ -363,6 +364,7 @@ export interface RadioBrowserClientOptions {
   fetchFn?: FetchLike;
   now?: () => number;
   timeoutMs?: number;
+  hedgeDelayMs?: number;
 }
 
 export class RadioBrowserClient {
@@ -370,6 +372,8 @@ export class RadioBrowserClient {
   private readonly fetchFn: FetchLike;
   private readonly now: () => number;
   private readonly timeoutMs: number;
+  private readonly hedgeDelayMs: number;
+  private preferredMirrorIndex = 0;
   private readonly searchCache = new Map<string, CacheEntry<RadioStation[]>>();
   private readonly geoCache = new Map<string, CacheEntry<RadioStation[]>>();
   private tagsCache: CacheEntry<RadioTagSummary[]> | null = null;
@@ -381,6 +385,7 @@ export class RadioBrowserClient {
     this.fetchFn = options.fetchFn ?? ((url, init) => fetch(url, init));
     this.now = options.now ?? (() => Date.now());
     this.timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
+    this.hedgeDelayMs = options.hedgeDelayMs ?? HEDGE_DELAY_MS;
   }
 
   private setCache(key: string, value: RadioStation[]): void {
@@ -400,41 +405,115 @@ export class RadioBrowserClient {
     pathnameWithQuery: string,
     timeoutMsOverride?: number,
   ): Promise<T[]> {
-    const effectiveTimeout = timeoutMsOverride ?? this.timeoutMs;
-    let lastError: unknown = new Error("No Radio Browser mirrors configured");
-    for (const mirror of this.mirrors) {
-      const base = mirror.replace(/\/+$/, "");
-      const url = `${base}${pathnameWithQuery}`;
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), effectiveTimeout);
-        try {
-          const response = await this.fetchFn(url, {
-            method: "GET",
-            headers: {
-              Accept: "application/json",
-              "User-Agent": USER_AGENT,
-            },
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            lastError = new Error(`Radio Browser returned HTTP ${response.status}`);
-            continue;
-          }
-          const data = (await response.json()) as unknown;
-          if (!Array.isArray(data)) {
-            lastError = new Error("Radio Browser returned invalid JSON payload");
-            continue;
-          }
-          return data as T[];
-        } finally {
-          clearTimeout(timer);
-        }
-      } catch (err) {
-        lastError = err;
-      }
+    const mirrorCount = this.mirrors.length;
+    if (mirrorCount === 0) {
+      throw new Error("No Radio Browser mirrors configured");
     }
-    throw lastError;
+
+    const effectiveTimeout = timeoutMsOverride ?? this.timeoutMs;
+    const orderedIndices: number[] = [];
+    const startIdx = this.preferredMirrorIndex % mirrorCount;
+    for (let offset = 0; offset < mirrorCount; offset += 1) {
+      orderedIndices.push((startIdx + offset) % mirrorCount);
+    }
+
+    return new Promise<T[]>((resolve, reject) => {
+      let settled = false;
+      let nextPos = 0;
+      let failureCount = 0;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastError: unknown = new Error("No Radio Browser mirrors configured");
+      const activeControllers = new Map<number, AbortController>();
+
+      const clearHedgeTimer = () => {
+        if (hedgeTimer !== null) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+      };
+
+      const abortAllExcept = (winnerIdx: number) => {
+        for (const [idx, controller] of activeControllers.entries()) {
+          if (idx !== winnerIdx) {
+            controller.abort();
+          }
+        }
+        activeControllers.clear();
+      };
+
+      const launchMirror = (mirrorIdx: number) => {
+        if (settled) return;
+        const mirror = this.mirrors[mirrorIdx]!;
+        const base = mirror.replace(/\/+$/, "");
+        const url = `${base}${pathnameWithQuery}`;
+        const controller = new AbortController();
+        activeControllers.set(mirrorIdx, controller);
+        const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
+        void (async () => {
+          try {
+            const response = await this.fetchFn(url, {
+              method: "GET",
+              headers: {
+                Accept: "application/json",
+                "User-Agent": USER_AGENT,
+              },
+              signal: controller.signal,
+            });
+            if (!response.ok) {
+              throw new Error(`Radio Browser returned HTTP ${response.status}`);
+            }
+            const data = (await response.json()) as unknown;
+            if (!Array.isArray(data)) {
+              throw new Error("Radio Browser returned invalid JSON payload");
+            }
+            if (!settled) {
+              settled = true;
+              clearHedgeTimer();
+              this.preferredMirrorIndex = mirrorIdx;
+              abortAllExcept(mirrorIdx);
+              resolve(data as T[]);
+            }
+          } catch (err) {
+            if (settled) return;
+            lastError = err;
+            activeControllers.delete(mirrorIdx);
+            failureCount += 1;
+            if (failureCount >= mirrorCount) {
+              settled = true;
+              clearHedgeTimer();
+              reject(lastError);
+              return;
+            }
+            // Start the next mirror immediately on failure (no hedge wait needed)
+            if (nextPos < mirrorCount) {
+              const nextIdx = orderedIndices[nextPos]!;
+              nextPos += 1;
+              launchMirror(nextIdx);
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        })();
+      };
+
+      const firstIdx = orderedIndices[nextPos]!;
+      nextPos += 1;
+      launchMirror(firstIdx);
+
+      if (mirrorCount > 1 && this.hedgeDelayMs >= 0) {
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = null;
+          if (settled) return;
+          while (nextPos < mirrorCount) {
+            const idx = orderedIndices[nextPos]!;
+            nextPos += 1;
+            launchMirror(idx);
+          }
+        }, this.hedgeDelayMs);
+        hedgeTimer.unref?.();
+      }
+    });
   }
 
   private async fetchFromMirrors(

@@ -767,4 +767,68 @@ describe("RoomsService radio channel support", () => {
       limit: 50,
     });
   });
+
+  it("uses verified Polish preset fallback URLs for Kaszëbë, Gdańsk, and Trójka", () => {
+    const byName = new Map(
+      POLISH_RADIO_PRESETS.map((p) => [p.searchName, p.fallback.streamUrl]),
+    );
+    expect(byName.get("Radio Kaszëbë")).toBe("http://x.radiokaszebe.pl:9000/");
+    expect(byName.get("Radio Gdańsk")).toBe(
+      "https://stream.task.gda.pl:8443/rg1",
+    );
+    expect(byName.get("Polskie Radio Trójka")).toBe(
+      "http://stream3.polskieradio.pl:8904/;",
+    );
+  });
+
+  it("hedges slow Radio Browser mirror and remembers winning mirror", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn<typeof fetch>((input) => {
+        const url = String(input);
+        if (url.startsWith("https://m1.example")) {
+          // Hang until aborted by hedge winner
+          return new Promise<Response>(() => {});
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                stationuuid: "fast-2",
+                name: "Fast Mirror FM",
+                url_resolved: "https://fast.example/live.mp3",
+                hls: 0,
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      });
+
+      const client = new RadioBrowserClient({
+        mirrors: ["https://m1.example", "https://m2.example"],
+        fetchFn: fetchMock,
+        hedgeDelayMs: 50,
+      });
+
+      const searchPromise = client.searchStations({ q: "fast", limit: 5 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(50);
+      const results = await searchPromise;
+      expect(results.map((s) => s.name)).toEqual(["Fast Mirror FM"]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Next distinct query starts directly with winning mirror (m2)
+      const secondResults = await client.searchStations({
+        q: "fast2",
+        limit: 5,
+      });
+      expect(secondResults.map((s) => s.name)).toEqual(["Fast Mirror FM"]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[2]?.[0])).toContain("m2.example");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

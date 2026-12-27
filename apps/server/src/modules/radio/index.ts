@@ -16,7 +16,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { radioStationHistory, rooms } from "../../db/schema.js";
 import type { ServerModuleContext } from "../../types.js";
 import { RadioBrowserClient } from "./radioBrowserClient.js";
-import { proxyRadioStream } from "./streamProxy.js";
+import { disposeAllHubs, proxyRadioStream } from "./streamProxy.js";
 
 function sendApiError(
   reply: FastifyReply,
@@ -32,6 +32,10 @@ export async function registerRadioModule(
   ctx: ServerModuleContext,
 ): Promise<void> {
   const client = new RadioBrowserClient();
+
+  app.addHook("onClose", async () => {
+    disposeAllHubs();
+  });
 
   app.get("/api/radio/stations/presets", async (request, reply) => {
     const auth = await ctx.auth.authenticateRequest(request);
@@ -307,3 +311,10 @@ export {
   probeIcyNowPlayingDetailed,
   validateRadioStreamUrl,
 } from "./icyMetadata.js";
+export {
+  clearStreamProxyCaches,
+  disposeAllHubs,
+  getActiveHubCount,
+  normalizeStreamContentType,
+  proxyRadioStream,
+} from "./streamProxy.js";
