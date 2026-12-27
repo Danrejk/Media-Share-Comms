@@ -148,6 +148,19 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "radio-overlay") {
+    document.body.classList.add("radio-overlay-mode");
+    const { RadioOverlayWindow } = await import(
+      "./components/RadioOverlayWindow"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <RadioOverlayWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   if (winMode === "bg-radio") {
     document.documentElement.classList.add("msc-window-hidden");
     const { App } = await import("./App");

@@ -36,6 +36,10 @@ const STORAGE_KEYS = {
   androidShareAutoSend: "msc:android-share-auto-send",
   personalMaxVideoDurationSec: "msc:personalMaxVideoDurationSec",
   systemOnlineAnnouncedUser: "msc_system_online_announced_user",
+  radioVolume: "msc:radioVolume",
+  radioMuted: "msc:radioMuted",
+  radioDuckingEnabled: "msc:radioDuckingEnabled",
+  radioHudMode: "msc:radioHudMode",
 } as const;
 
 export const MIN_PERSONAL_VIDEO_DURATION_SEC = 5;
@@ -686,4 +690,59 @@ export function saveSystemOnlineAnnouncedUser(userId: string | null): void {
     return;
   }
   safeSetItem(STORAGE_KEYS.systemOnlineAnnouncedUser, userId);
+}
+
+export type StoredRadioHudMode = "expanded" | "minimized" | "hidden";
+export const DEFAULT_RADIO_VOLUME = 0.35;
+
+export function loadRadioVolume(): number {
+  const raw = safeGetItem(STORAGE_KEYS.radioVolume);
+  if (raw === null) {
+    return DEFAULT_RADIO_VOLUME;
+  }
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_RADIO_VOLUME;
+  }
+  return Math.max(0, Math.min(1, parsed));
+}
+
+export function saveRadioVolume(volume: number): void {
+  const clamped = Number.isFinite(volume)
+    ? Math.max(0, Math.min(1, volume))
+    : DEFAULT_RADIO_VOLUME;
+  safeSetItem(STORAGE_KEYS.radioVolume, String(clamped));
+}
+
+export function loadRadioMuted(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.radioMuted);
+  return raw === "1" || raw === "true";
+}
+
+export function saveRadioMuted(muted: boolean): void {
+  safeSetItem(STORAGE_KEYS.radioMuted, muted ? "1" : "0");
+}
+
+export function loadRadioDuckingEnabled(): boolean {
+  const raw = safeGetItem(STORAGE_KEYS.radioDuckingEnabled);
+  if (raw === null) {
+    return true;
+  }
+  return raw !== "0" && raw !== "false";
+}
+
+export function saveRadioDuckingEnabled(enabled: boolean): void {
+  safeSetItem(STORAGE_KEYS.radioDuckingEnabled, enabled ? "1" : "0");
+}
+
+export function loadRadioHudMode(): StoredRadioHudMode {
+  const raw = safeGetItem(STORAGE_KEYS.radioHudMode);
+  if (raw === "minimized" || raw === "hidden") {
+    return raw;
+  }
+  return "expanded";
+}
+
+export function saveRadioHudMode(mode: StoredRadioHudMode): void {
+  safeSetItem(STORAGE_KEYS.radioHudMode, mode);
 }

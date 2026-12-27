@@ -46,6 +46,7 @@ import {
   canTargetForModeration,
 } from "../rooms/permissions.js";
 import { toRoomMembers, toRoomSummary } from "../rooms/service.js";
+import { RadioMetadataMonitor } from "../radio/icyMetadata.js";
 import type {
   BroadcastClientUpdateInput,
   BroadcastClientUpdateResult,
@@ -266,6 +267,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly inFlightChatSaves = new Map<string, number>();
   private readonly userChatTimestamps = new Map<string, number[]>();
   private readonly activeLiveStreams = new Map<string, ActiveLiveStream>();
+  private readonly radioMonitor: RadioMetadataMonitor;
 
   private readonly onMediaStatusListener: (event: WsServerMediaStatus) => void;
   private readonly onMediaEnqueuedListener: (payload: {
@@ -288,6 +290,21 @@ export class WsHub implements WsHubCoordinator {
     this.mediaStorageDir = options.mediaStorageDir;
     this.mediaRetentionHours = options.mediaRetentionHours ?? 24;
     this.publishedAtIso = new Date(this.now()).toISOString();
+    this.radioMonitor = new RadioMetadataMonitor({
+      onTrackChanged: (roomId, stationName, trackTitle) => {
+        if (this.shuttingDown) {
+          return;
+        }
+        const msg: ServerWsMessage = {
+          type: "radio:now_playing",
+          roomId,
+          stationName,
+          trackTitle,
+          serverTimeMs: this.now(),
+        };
+        this.broadcastToRoom(roomId, msg);
+      },
+    });
 
     this.onMediaStatusListener = (event) => {
       this.handleMediaStatus(event);
@@ -555,6 +572,7 @@ export class WsHub implements WsHubCoordinator {
     ) {
       this.roomChatHistory.delete(roomId);
       this.loadedChatRooms.delete(roomId);
+      this.radioMonitor.stopMonitoring(roomId);
     }
   }
 
@@ -1018,6 +1036,7 @@ export class WsHub implements WsHubCoordinator {
 
       this.roomChatHistory.delete(roomId);
       this.loadedChatRooms.delete(roomId);
+      this.radioMonitor.stopMonitoring(roomId);
 
       const streamsToStop: string[] = [];
       for (const [id, stream] of this.activeLiveStreams.entries()) {
@@ -1047,6 +1066,19 @@ export class WsHub implements WsHubCoordinator {
         }
       }
     });
+  }
+
+  onRoomRadioStationUpdated(
+    roomId: string,
+    stationName: string,
+    streamUrl: string,
+  ): void {
+    const conns = this.roomConnections.get(roomId);
+    if (!conns || conns.size === 0) {
+      this.radioMonitor.stopMonitoring(roomId);
+      return;
+    }
+    this.radioMonitor.ensureMonitoring(roomId, stationName, streamUrl);
   }
 
   async broadcastRoomState(roomId: string): Promise<void> {
@@ -1251,6 +1283,7 @@ export class WsHub implements WsHubCoordinator {
       }
     }
     this.activeLiveStreams.clear();
+    this.radioMonitor.dispose();
 
     for (const conn of [...this.allConnections]) {
       if (conn.authTimer) {
@@ -2466,6 +2499,20 @@ export class WsHub implements WsHubCoordinator {
       this.loadRoomChatHistory(room.id),
     ]);
 
+    const isRadioRoom = room.kind === "radio" && room.radioStation !== null;
+    if (isRadioRoom && room.radioStation) {
+      const hasListeners = (this.roomConnections.get(room.id)?.size ?? 0) > 0;
+      if (hasListeners) {
+        this.radioMonitor.ensureMonitoring(
+          room.id,
+          room.radioStation.name,
+          room.radioStation.streamUrl,
+        );
+      } else {
+        this.radioMonitor.stopMonitoring(room.id);
+      }
+    }
+
     return {
       type: "room:state",
       room: toRoomSummary(room, this.getRoomOnlineCount(room.id)),
@@ -2484,11 +2531,14 @@ export class WsHub implements WsHubCoordinator {
       activePlaybacks: this.getRoomActivePlaybacks(room.id),
       voteSkip: this.getRoomVoteSkipState(room.id),
       chatMessages,
+      ...(isRadioRoom
+        ? { radioNowPlaying: this.radioMonitor.getNowPlaying(room.id) }
+        : {}),
       serverTimeMs: this.now(),
     };
   }
 
-  private isUserInRoom(roomId: string, userId: string): boolean {
+  isUserInRoom(roomId: string, userId: string): boolean {
     const conns = this.roomConnections.get(roomId);
     if (!conns || conns.size === 0) {
       return false;
@@ -2640,6 +2690,7 @@ export class WsHub implements WsHubCoordinator {
       roomSet.delete(conn);
       if (roomSet.size === 0) {
         this.roomConnections.delete(roomId);
+        this.radioMonitor.stopMonitoring(roomId);
         this.maybePruneIdleRoomChat(roomId);
       }
     }

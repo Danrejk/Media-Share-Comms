@@ -17,6 +17,8 @@ pub const MENU_ID_TOGGLE_WINDOW: &str = "tray_toggle_window";
 pub const MENU_ID_REPLAY_LAST: &str = "tray_replay_last";
 pub const MENU_ID_TOGGLE_MUTE: &str = "tray_toggle_mute";
 pub const MENU_ID_TOGGLE_AFK: &str = "tray_toggle_afk";
+pub const MENU_ID_TOGGLE_RADIO_HUD: &str = "tray_toggle_radio_hud";
+pub const MENU_ID_TOGGLE_RADIO_MUTE: &str = "tray_toggle_radio_mute";
 pub const MENU_ID_CHECK_UPDATES: &str = "tray_check_updates";
 pub const MENU_ID_QUIT: &str = "tray_quit";
 
@@ -38,6 +40,8 @@ pub enum TrayActionEvent {
     CheckUpdates,
     FocusMain,
     RequestQuit,
+    ToggleRadioHud,
+    ToggleRadioMute,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +49,9 @@ struct TraySyncData {
     presence: PresenceStatus,
     volume: f64,
     muted: bool,
+    radio_active: bool,
+    radio_hud_visible: bool,
+    radio_muted: bool,
 }
 
 impl Default for TraySyncData {
@@ -53,6 +60,9 @@ impl Default for TraySyncData {
             presence: PresenceStatus::Online,
             volume: 1.0,
             muted: false,
+            radio_active: false,
+            radio_hud_visible: false,
+            radio_muted: false,
         }
     }
 }
@@ -60,6 +70,8 @@ impl Default for TraySyncData {
 struct TrayHandles {
     mute_item: CheckMenuItem<Wry>,
     afk_item: CheckMenuItem<Wry>,
+    radio_hud_item: CheckMenuItem<Wry>,
+    radio_mute_item: CheckMenuItem<Wry>,
 }
 
 /// Managed Tauri state holding references to tray check items and synced UI state.
@@ -186,6 +198,22 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         initial.presence == PresenceStatus::Afk,
         None::<&str>,
     )?;
+    let radio_hud_item = CheckMenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_RADIO_HUD,
+        "Pokaż widget radia",
+        initial.radio_active,
+        initial.radio_hud_visible,
+        None::<&str>,
+    )?;
+    let radio_mute_item = CheckMenuItem::with_id(
+        app,
+        MENU_ID_TOGGLE_RADIO_MUTE,
+        "Wycisz radio",
+        initial.radio_active,
+        initial.radio_muted,
+        None::<&str>,
+    )?;
     let check_updates_item = MenuItem::with_id(
         app,
         MENU_ID_CHECK_UPDATES,
@@ -203,6 +231,8 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
             &replay_last_item,
             &mute_item,
             &afk_item,
+            &radio_hud_item,
+            &radio_mute_item,
             &check_updates_item,
             &separator,
             &quit_item,
@@ -215,6 +245,8 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         *handles = Some(TrayHandles {
             mute_item: mute_item.clone(),
             afk_item: afk_item.clone(),
+            radio_hud_item: radio_hud_item.clone(),
+            radio_mute_item: radio_mute_item.clone(),
         });
     }
 
@@ -286,6 +318,20 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
                     &TrayActionEvent::SetPresence {
                         status: updated.presence,
                     },
+                );
+            }
+            MENU_ID_TOGGLE_RADIO_HUD => {
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::ToggleRadioHud,
+                );
+            }
+            MENU_ID_TOGGLE_RADIO_MUTE => {
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::ToggleRadioMute,
                 );
             }
             MENU_ID_CHECK_UPDATES => {
@@ -403,6 +449,46 @@ pub fn set_volume_in_tray(app: &AppHandle, volume: f64, muted: bool) -> Result<(
     }
     if tooltip_changed {
         refresh_tray_tooltip(app, updated);
+    }
+    Ok(())
+}
+
+/// Syncs radio channel status from the main UI into the system tray without emitting `tray:action`.
+pub fn set_radio_state_in_tray(
+    app: &AppHandle,
+    active: bool,
+    hud_visible: bool,
+    muted: bool,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return Ok(());
+    };
+    {
+        let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.radio_active == active
+            && guard.radio_hud_visible == hud_visible
+            && guard.radio_muted == muted
+        {
+            return Ok(());
+        }
+        guard.radio_active = active;
+        guard.radio_hud_visible = hud_visible;
+        guard.radio_muted = muted;
+    }
+    let (hud_item, mute_item) = {
+        let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(h) => (Some(h.radio_hud_item.clone()), Some(h.radio_mute_item.clone())),
+            None => (None, None),
+        }
+    };
+    if let Some(item) = hud_item {
+        let _ = item.set_enabled(active);
+        let _ = item.set_checked(active && hud_visible);
+    }
+    if let Some(item) = mute_item {
+        let _ = item.set_enabled(active);
+        let _ = item.set_checked(active && muted);
     }
     Ok(())
 }

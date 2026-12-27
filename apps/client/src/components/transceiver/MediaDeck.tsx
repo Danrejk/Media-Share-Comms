@@ -115,6 +115,11 @@ export interface MediaDeckProps {
   onToggleJoinRoom: (room: RoomSummary) => void;
   onDeleteRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
+  onOpenCreateRadioRoom?: () => void;
+  radioNowPlayingByRoomId?: Record<string, string | null>;
+  mutedRadioRoomIds?: ReadonlySet<string>;
+  onToggleMuteRadioRoom?: (roomId: string) => void;
+  radioStrip?: React.ReactNode;
   onKickMember: (member: RoomMember) => void;
   onBanMember: (member: RoomMember) => void;
   onLogout: () => void;
@@ -311,6 +316,11 @@ export function MediaDeck({
   onToggleJoinRoom,
   onDeleteRoom,
   onOpenCreateRoom,
+  onOpenCreateRadioRoom,
+  radioNowPlayingByRoomId,
+  mutedRadioRoomIds,
+  onToggleMuteRadioRoom,
+  radioStrip,
   onKickMember,
   onBanMember,
   onLogout,
@@ -2273,6 +2283,7 @@ export function MediaDeck({
                   overflow: "hidden",
                 }}
               >
+                {radioStrip}
                 <div
                   className="hw-lcd-dim"
                   style={{
@@ -2621,10 +2632,14 @@ export function MediaDeck({
               rooms={rooms}
               joinedRoomIds={joinedRoomIds}
               activeRoom={activeRoom}
+              radioNowPlayingByRoomId={radioNowPlayingByRoomId}
+              mutedRadioRoomIds={mutedRadioRoomIds}
               onSelectRoom={onSelectRoom}
               onToggleJoinRoom={onToggleJoinRoom}
+              onToggleMuteRadioRoom={onToggleMuteRadioRoom}
               onDeleteRoom={onDeleteRoom}
               onOpenCreateRoom={onOpenCreateRoom}
+              onOpenCreateRadioRoom={onOpenCreateRadioRoom}
             />
           ) : activeTab === "media" ? (
             isVideoRecordingActive || videoRecorder.status === "error" ? (

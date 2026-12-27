@@ -276,7 +276,8 @@ describe("Rooms & Moderation REST module", () => {
     const ownerMember = joinedData.members.find(
       (m) => m.userId === owner.user.id,
     );
-    expect(guestMember?.status).toBe("online");
+    // Room-scoped presence: guest is not attached via WS to lockedRoom yet
+    expect(guestMember?.status).toBe("offline");
     expect(ownerMember?.isRoomOwner).toBe(true);
     expect(ownerMember?.status).toBe("offline");
 

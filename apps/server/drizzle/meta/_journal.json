@@ -43,6 +43,13 @@
       "when": 1797808800000,
       "tag": "0005_media_source_recording",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797812400000,
+      "tag": "0006_radio_channels",
+      "breakpoints": true
     }
   ]
 }

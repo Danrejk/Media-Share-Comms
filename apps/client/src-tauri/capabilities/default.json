@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for main and lazy-created overlay, chat_overlay, and toast_overlay windows",
+  "description": "Default desktop capabilities for main and lazy-created overlay, chat_overlay, toast_overlay, and radio_overlay windows",
   "windows": [
     "main",
     "overlay",
@@ -9,7 +9,9 @@
     "chat_overlay",
     "chat_overlay_*",
     "toast_overlay",
-    "toast_overlay_*"
+    "toast_overlay_*",
+    "radio_overlay",
+    "radio_overlay_*"
   ],
   "permissions": [
     "core:default",

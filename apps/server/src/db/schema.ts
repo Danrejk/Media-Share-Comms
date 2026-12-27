@@ -1,4 +1,4 @@
-import type { ChatAudioAttachment } from "@media-share/shared";
+import type { ChatAudioAttachment, RadioStation } from "@media-share/shared";
 import {
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
@@ -37,6 +37,7 @@ export const queueStatusEnum = pgEnum("queue_status", [
   "skipped",
   "failed",
 ]);
+export const roomKindEnum = pgEnum("room_kind", ["standard", "radio"]);
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -103,6 +104,8 @@ export const rooms = pgTable("rooms", {
   maxClipSec: integer("max_clip_sec").notNull().default(MAX_VIDEO_DURATION_SEC),
   maxVoiceSec: integer("max_voice_sec").notNull().default(MAX_VOICE_DURATION_SEC),
   fifoQueue: boolean("fifo_queue").notNull().default(false),
+  kind: roomKindEnum("kind").notNull().default("standard"),
+  radioStation: jsonb("radio_station").$type<RadioStation | null>().default(null),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

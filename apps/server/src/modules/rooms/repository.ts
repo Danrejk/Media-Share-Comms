@@ -1,4 +1,4 @@
-import type { QueueEntryStatus, UserRole } from "@media-share/shared";
+import type { QueueEntryStatus, RadioStation, RoomKind, UserRole } from "@media-share/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
@@ -19,6 +19,8 @@ export interface RoomRecord {
   maxClipSec: number;
   maxVoiceSec: number;
   fifoQueue: boolean;
+  kind: RoomKind;
+  radioStation: RadioStation | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -64,6 +66,8 @@ export interface CreateRoomRecordParams {
   maxClipSec: number;
   maxVoiceSec: number;
   fifoQueue: boolean;
+  kind?: RoomKind;
+  radioStation?: RadioStation | null;
 }
 
 export interface UpdateRoomSettingsRecordParams {
@@ -72,6 +76,7 @@ export interface UpdateRoomSettingsRecordParams {
   maxVoiceSec?: number;
   fifoQueue?: boolean;
   passwordHash?: string | null;
+  radioStation?: RadioStation | null;
   updatedAt: Date;
 }
 
@@ -131,11 +136,13 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
         .from(rooms)
-        .orderBy(desc(rooms.isDefault), asc(rooms.createdAt));
+        .orderBy(desc(rooms.isDefault), asc(rooms.kind), asc(rooms.createdAt));
     },
 
     async findRoomById(roomId: string): Promise<RoomRecord | null> {
@@ -150,6 +157,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -171,6 +180,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -193,6 +204,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             maxClipSec: params.maxClipSec,
             maxVoiceSec: params.maxVoiceSec,
             fifoQueue: params.fifoQueue,
+            kind: params.kind ?? "standard",
+            radioStation: params.radioStation ?? null,
           })
           .returning({
             id: rooms.id,
@@ -204,6 +217,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             maxClipSec: rooms.maxClipSec,
             maxVoiceSec: rooms.maxVoiceSec,
             fifoQueue: rooms.fifoQueue,
+            kind: rooms.kind,
+            radioStation: rooms.radioStation,
             createdAt: rooms.createdAt,
             updatedAt: rooms.updatedAt,
           });
@@ -237,6 +252,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
         maxVoiceSec?: number;
         fifoQueue?: boolean;
         passwordHash?: string | null;
+        radioStation?: RadioStation | null;
         updatedAt: Date;
       } = {
         updatedAt: params.updatedAt,
@@ -257,6 +273,9 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       if (params.passwordHash !== undefined) {
         updatePayload.passwordHash = params.passwordHash;
       }
+      if (params.radioStation !== undefined) {
+        updatePayload.radioStation = params.radioStation;
+      }
 
       const updated = await db
         .update(rooms)
@@ -272,6 +291,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         });

@@ -28,6 +28,7 @@ import {
   logoutResponseSchema,
   meResponseSchema,
   moderationActionResponseSchema,
+  radioStationSearchResponseSchema,
   registerRequestSchema,
   roomHistoryResponseSchema,
   roomNudgeResponseSchema,
@@ -74,6 +75,8 @@ import type {
   MeResponse,
   ModerationActionResponse,
   QueueEntry,
+  RadioStationSearchQuery,
+  RadioStationSearchResponse,
   RegisterRequest,
   RoomHistoryResponse,
   RoomNudgeResponse,
@@ -919,5 +922,46 @@ export const apiClient = {
       throw await parseErrorResponse(response);
     }
     return response.arrayBuffer();
+  },
+
+  async getRadioPresets(
+    baseUrl: string,
+    token: string,
+  ): Promise<RadioStationSearchResponse> {
+    return requestJson(baseUrl, "/api/radio/stations/presets", {
+      method: "GET",
+      token,
+      schema: radioStationSearchResponseSchema,
+    });
+  },
+
+  async searchRadioStations(
+    baseUrl: string,
+    token: string,
+    query: Partial<RadioStationSearchQuery>,
+  ): Promise<RadioStationSearchResponse> {
+    const params = new URLSearchParams();
+    if (query.q && query.q.trim().length > 0) {
+      params.set("q", query.q.trim());
+    }
+    if (query.countryCode && query.countryCode.trim().length > 0) {
+      params.set("countryCode", query.countryCode.trim().toUpperCase());
+    }
+    if (query.tag && query.tag.trim().length > 0) {
+      params.set("tag", query.tag.trim());
+    }
+    if (query.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    const qs = params.toString();
+    return requestJson(
+      baseUrl,
+      `/api/radio/stations/search${qs ? `?${qs}` : ""}`,
+      {
+        method: "GET",
+        token,
+        schema: radioStationSearchResponseSchema,
+      },
+    );
   },
 };

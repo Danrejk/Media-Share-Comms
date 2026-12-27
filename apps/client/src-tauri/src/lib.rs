@@ -6,6 +6,7 @@ mod layer_shell;
 mod memory;
 mod overlay;
 mod quick_send;
+mod radio_overlay;
 mod subscribe_overlay;
 mod toast_overlay;
 mod tray;
@@ -135,6 +136,7 @@ pub fn run() {
         .manage(ui_scale::create_initial_ui_scale_state())
         .manage(chat_overlay::ChatOverlayState::default())
         .manage(toast_overlay::ToastOverlayState::default())
+        .manage(radio_overlay::RadioOverlayState::default())
         .manage(subscribe_overlay::SubscribeOverlayState::default());
     if let Some(overlay_state) = overlay::create_initial_overlay_state() {
         builder = builder.manage(overlay_state);
@@ -147,6 +149,7 @@ pub fn run() {
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
             toast_overlay::init_toast_overlay(app.handle())?;
+            radio_overlay::init_radio_overlay(app.handle())?;
             subscribe_overlay::init_subscribe_overlay(app.handle())?;
             ui_scale::apply_ui_scale(app.handle(), scale)?;
             tray::init_tray(app.handle())?;
@@ -228,6 +231,18 @@ pub fn run() {
                 }
                 _ => {}
             },
+            label if radio_overlay::is_radio_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                }
+                WindowEvent::Destroyed => {
+                    radio_overlay::handle_radio_overlay_window_destroyed(
+                        window.app_handle(),
+                        label,
+                    );
+                }
+                _ => {}
+            },
             label if subscribe_overlay::is_subscribe_overlay_window_label(label) => match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
@@ -275,6 +290,15 @@ pub fn run() {
             commands::get_subscribe_overlay_trigger,
             commands::set_presence_in_tray,
             commands::set_volume_in_tray,
+            commands::sync_radio_overlay,
+            commands::hide_radio_overlay,
+            commands::get_radio_overlay_state,
+            commands::emit_radio_overlay_action,
+            commands::start_radio_overlay_drag,
+            commands::update_radio_overlay_drag,
+            commands::end_radio_overlay_drag,
+            commands::move_radio_overlay_by,
+            commands::set_radio_state_in_tray,
             commands::check_update,
             commands::install_update,
             commands::sync_quick_send_session,

@@ -2286,3 +2286,494 @@ html.msc-android .hud-unlock-btn {
   background: rgba(0, 216, 255, 0.14);
 }
 
+/* ============================================================================
+ * 4. Radio HUD Overlay (?window=radio-overlay) — Semi-visible Ambient Widget
+ * ========================================================================== */
+
+html:has(body.radio-overlay-mode),
+body.radio-overlay-mode,
+body.radio-overlay-mode #root {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.hud-radio-shell {
+  width: 100vw;
+  height: 100vh;
+  padding: 1px;
+  box-sizing: border-box;
+  background: rgba(56, 217, 119, 0.72);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 8px) 0,
+    100% 8px,
+    100% 100%,
+    8px 100%,
+    0 calc(100% - 8px)
+  );
+  opacity: 0.48;
+  transition: opacity 180ms ease;
+}
+
+.hud-radio-shell:hover,
+.hud-radio-shell:focus-within {
+  opacity: 1;
+}
+
+.hud-radio-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: rgba(13, 17, 14, 0.94);
+  color: #e8f5ec;
+  clip-path: polygon(
+    0 0,
+    calc(100% - 7.5px) 0,
+    100% 7.5px,
+    100% 100%,
+    7.5px 100%,
+    0 calc(100% - 7.5px)
+  );
+  overflow: hidden;
+}
+
+.hud-radio-dragbar {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background-color: rgba(18, 28, 22, 0.95);
+  border-bottom: 1px solid rgba(56, 217, 119, 0.36);
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.hud-radio-dragbar:active {
+  cursor: grabbing;
+}
+
+.hud-radio-dragbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-radio-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38d977;
+  box-shadow: 0 0 6px rgba(56, 217, 119, 0.85);
+  flex-shrink: 0;
+  animation: hud-radio-pulse 1.8s ease-in-out infinite;
+}
+
+.hud-radio-dot.is-muted {
+  background: #6b7280;
+  box-shadow: none;
+  animation: none;
+}
+
+.hud-radio-tag {
+  font-family: var(--hud-font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  background: rgba(56, 217, 119, 0.18);
+  border: 1px solid rgba(56, 217, 119, 0.55);
+  color: #86efac;
+  flex-shrink: 0;
+}
+
+.hud-radio-channel-title {
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffd27d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-win-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.hud-radio-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #d6dce2;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.hud-radio-icon-btn:hover {
+  border-color: rgba(56, 217, 119, 0.65);
+  background: rgba(56, 217, 119, 0.16);
+}
+
+.hud-radio-icon-btn.is-close:hover {
+  border-color: rgba(229, 82, 72, 0.75);
+  background: rgba(229, 82, 72, 0.22);
+  color: #ffb4ad;
+}
+
+.hud-radio-icon-btn.is-muted {
+  color: #9ca3af;
+  opacity: 0.75;
+}
+
+.hud-radio-body {
+  flex: 1;
+  min-height: 0;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.hud-radio-body.is-multiple {
+  justify-content: flex-start;
+  padding: 6px 10px;
+  gap: 0;
+}
+
+.hud-radio-empty {
+  font-family: var(--hud-font-mono);
+  font-size: 10px;
+  color: #8b939c;
+  text-align: center;
+}
+
+.hud-radio-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-radio-body.is-multiple .hud-radio-row {
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(56, 217, 119, 0.14);
+}
+
+.hud-radio-body.is-multiple .hud-radio-row:first-child {
+  padding-top: 1px;
+}
+
+.hud-radio-body.is-multiple .hud-radio-row:last-child {
+  padding-bottom: 1px;
+  border-bottom: 0;
+}
+
+.hud-radio-row.is-muted {
+  opacity: 0.52;
+}
+
+.hud-radio-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-radio-station {
+  font-family: var(--hud-font-content);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #d6ffe6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-track {
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: #6be4ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-track-tooltip {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  transform: translateY(-100%);
+  padding: 4px 7px;
+  border-radius: 3px;
+  background: rgba(8, 14, 11, 0.96);
+  border: 1px solid rgba(107, 228, 255, 0.55);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  color: #d6f7ff;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  line-height: 1.3;
+  white-space: normal;
+  word-break: break-word;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.hud-radio-track-tooltip.is-below {
+  transform: none;
+}
+
+.hud-radio-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.hud-radio-eq span {
+  width: 2.5px;
+  height: 100%;
+  background: #38d977;
+  transform-origin: bottom;
+  animation: hud-radio-bar 0.9s ease-in-out infinite;
+}
+
+.hud-radio-eq span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.hud-radio-eq span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.hud-radio-eq span:nth-child(4) {
+  animation-delay: 0.54s;
+}
+
+.hud-radio-eq.is-idle span {
+  animation: none;
+  transform: scaleY(0.25);
+  opacity: 0.45;
+}
+
+.hud-radio-controls {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid rgba(56, 217, 119, 0.24);
+  background: rgba(8, 12, 10, 0.7);
+  flex-shrink: 0;
+}
+
+.hud-radio-vol-pct {
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #86efac;
+  min-width: 28px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* Native accessible range slider (separate WebKit/Firefox blocks) */
+.hud-radio-slider {
+  --slider-track-size: 4px;
+  --slider-thumb-size: 12px;
+  --slider-track-color: rgba(255, 255, 255, 0.22);
+  --slider-fill-color: #38d977;
+  --slider-thumb-color: #ffd27d;
+  --attr-min: 0;
+  --attr-max: 100;
+  --control-value: 35;
+  --slider-progress: calc(
+    progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+  );
+
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@supports not (opacity: progress(1, 0, 100)) {
+  .hud-radio-slider {
+    --slider-progress: calc(
+      (var(--control-value) - var(--attr-min)) /
+      (var(--attr-max) - var(--attr-min)) * 100%
+    );
+  }
+}
+
+.hud-radio-slider::-webkit-slider-runnable-track {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.hud-radio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 1px solid #0d110e;
+  border-radius: 2px;
+  background: var(--slider-thumb-color);
+}
+
+.hud-radio-slider::-moz-range-track {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: var(--slider-track-color);
+}
+
+.hud-radio-slider::-moz-range-progress {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: var(--slider-fill-color);
+}
+
+.hud-radio-slider::-moz-range-thumb {
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  border: 1px solid #0d110e;
+  border-radius: 2px;
+  background: var(--slider-thumb-color);
+}
+
+.hud-radio-slider:focus-visible {
+  outline: 2px solid #ffd27d;
+  outline-offset: 2px;
+}
+
+/* Minimized Mini Pill */
+.hud-radio-pill {
+  width: 100vw;
+  height: 100vh;
+  padding: 1px;
+  box-sizing: border-box;
+  background: rgba(56, 217, 119, 0.72);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 6px) 0,
+    100% 6px,
+    100% 100%,
+    6px 100%,
+    0 calc(100% - 6px)
+  );
+  opacity: 0.38;
+  transition: opacity 180ms ease;
+  cursor: grab;
+}
+
+.hud-radio-pill:hover,
+.hud-radio-pill:focus-within {
+  opacity: 1;
+}
+
+.hud-radio-pill-inner {
+  width: 100%;
+  height: 100%;
+  padding: 0 5px 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  background: rgba(13, 17, 14, 0.94);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 5.5px) 0,
+    100% 5.5px,
+    100% 100%,
+    5.5px 100%,
+    0 calc(100% - 5.5px)
+  );
+}
+
+.hud-radio-pill-label {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #86efac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-pill-vol {
+  font-family: var(--hud-font-mono);
+  font-size: 9px;
+  color: #ffd27d;
+  flex-shrink: 0;
+}
+
+@keyframes hud-radio-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes hud-radio-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* Disable infinite keyframe animations on Linux WebKitGTK */
+.msc-linux .hud-radio-dot,
+.msc-linux .hud-radio-eq span {
+  animation: none !important;
+}
+

@@ -12,6 +12,7 @@ import { registerAdminModule } from "./modules/admin/index.js";
 import { registerAuthModule } from "./modules/auth/index.js";
 import { registerMediaModule } from "./modules/media/index.js";
 import { registerRoomsModule } from "./modules/rooms/index.js";
+import { registerRadioModule } from "./modules/radio/index.js";
 import { registerTtsModule } from "./modules/tts/index.js";
 import { registerWsModule } from "./modules/ws/index.js";
 import { createSanitizedLoggerOptions } from "./security/logRedaction.js";
@@ -101,6 +102,7 @@ export async function buildApp({
 
   await registerAuthModule(app, moduleCtx);
   await registerRoomsModule(app, moduleCtx);
+  await registerRadioModule(app, moduleCtx);
   await registerWsModule(app, moduleCtx);
   await registerMediaModule(app, moduleCtx);
   await registerTtsModule(app, moduleCtx);

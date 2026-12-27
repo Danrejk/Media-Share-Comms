@@ -29,6 +29,7 @@ import {
   verifyPassword,
 } from "../auth/crypto.js";
 import type { WsHubCoordinator } from "../ws/coordinator.js";
+import { validateRadioStreamUrl } from "../radio/icyMetadata.js";
 import {
   canModerateRoom,
   canTargetForModeration,
@@ -74,6 +75,7 @@ export interface RoomsServiceDeps {
   repo: RoomsRepository;
   getCoordinator: () => WsHubCoordinator | null;
   now?: () => number;
+  validateRadioUrl?: (url: string) => Promise<unknown>;
 }
 
 export interface RoomsService {
@@ -151,6 +153,8 @@ export function toRoomSummary(
     maxClipSec: clampRoomMaxClipSec(room.maxClipSec),
     maxVoiceSec: clampRoomMaxVoiceSec(room.maxVoiceSec),
     fifoQueue: room.fifoQueue,
+    kind: room.kind ?? "standard",
+    radioStation: room.radioStation ?? null,
     memberCount,
     createdAt: room.createdAt.toISOString(),
   };
@@ -200,6 +204,7 @@ export function toRoomMembers(
 export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
   const { repo, getCoordinator } = deps;
   const getNowMs = deps.now ?? (() => Date.now());
+  const checkRadioUrl = deps.validateRadioUrl ?? validateRadioStreamUrl;
 
   function getOnlineCount(roomId: string): number {
     return getCoordinator()?.getRoomOnlineCount(roomId) ?? 0;
@@ -236,6 +241,11 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         if (a.isDefault !== b.isDefault) {
           return a.isDefault ? -1 : 1;
         }
+        const aIsRadio = a.kind === "radio" ? 1 : 0;
+        const bIsRadio = b.kind === "radio" ? 1 : 0;
+        if (aIsRadio !== bIsRadio) {
+          return aIsRadio - bIsRadio;
+        }
         return a.createdAt.getTime() - b.createdAt.getTime();
       });
 
@@ -250,6 +260,28 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
       actor: UserPublic,
       input: CreateRoomRequest,
     ): Promise<CreateRoomResponse> {
+      const kind = input.kind ?? "standard";
+      const radioStation = kind === "radio" ? input.radioStation ?? null : null;
+
+      if (kind === "radio") {
+        if (!radioStation) {
+          throw new RoomsServiceError(
+            400,
+            "VALIDATION_ERROR",
+            "Radio channel requires a selected radio station",
+          );
+        }
+        try {
+          await checkRadioUrl(radioStation.streamUrl);
+        } catch (err) {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_RADIO_URL",
+            err instanceof Error ? err.message : "Invalid radio stream URL",
+          );
+        }
+      }
+
       const passwordHash =
         input.password !== undefined
           ? await hashPassword(input.password)
@@ -269,6 +301,8 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             maxClipSec,
             maxVoiceSec,
             fifoQueue: input.fifoQueue ?? false,
+            kind,
+            radioStation,
           });
           return {
             room: toRoomSummary(created, getOnlineCount(created.id)),
@@ -327,10 +361,26 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
 
       await repo.addRoomMember(room.id, actor.id);
       const memberRows = await repo.listRoomMembers(room.id);
+      const coordinator = getCoordinator();
 
       return {
         room: toRoomSummary(room, getOnlineCount(room.id)),
-        members: toRoomMembers(memberRows, room.ownerId, getPresence),
+        members: toRoomMembers(
+          memberRows,
+          room.ownerId,
+          (userId) =>
+            coordinator?.isUserInRoom
+              ? coordinator.isUserInRoom(room.id, userId)
+                ? getPresence(userId)
+                : "offline"
+              : getPresence(userId),
+          coordinator?.isUserInRoom
+            ? (userId) =>
+                coordinator.isUserInRoom!(room.id, userId)
+                  ? (coordinator.getUserDevices(userId) ?? [])
+                  : []
+            : undefined,
+        ),
       };
     },
 
@@ -356,6 +406,25 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         passwordHash = null;
       }
 
+      if (input.radioStation !== undefined) {
+        if (room.kind !== "radio") {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_ROOM_SETTING",
+            "Cannot attach a radio station to a standard channel",
+          );
+        }
+        try {
+          await checkRadioUrl(input.radioStation.streamUrl);
+        } catch (err) {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_RADIO_URL",
+            err instanceof Error ? err.message : "Invalid radio stream URL",
+          );
+        }
+      }
+
       const updated = await repo.updateRoomSettings(room.id, {
         name: input.name,
         maxClipSec:
@@ -368,6 +437,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             : undefined,
         fifoQueue: input.fifoQueue,
         passwordHash,
+        radioStation: input.radioStation,
         updatedAt: new Date(getNowMs()),
       });
 
@@ -377,6 +447,17 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
 
       const coordinator = getCoordinator();
       if (coordinator) {
+        if (
+          input.radioStation !== undefined &&
+          updated.kind === "radio" &&
+          updated.radioStation
+        ) {
+          coordinator.onRoomRadioStationUpdated?.(
+            updated.id,
+            updated.radioStation.name,
+            updated.radioStation.streamUrl,
+          );
+        }
         if (room.fifoQueue && !updated.fifoQueue) {
           await coordinator.advanceRoomPlayback(updated.id);
         }

@@ -14,6 +14,7 @@ import {
   usernameSchema,
   uuidSchema,
 } from "./common.js";
+import { radioStationSchema, roomKindSchema } from "./radio.js";
 
 export const roomNameSchema = z
   .string()
@@ -55,6 +56,8 @@ export const roomSummarySchema = z.object({
   maxClipSec: roomMaxClipSecSchema,
   maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
   fifoQueue: z.boolean().default(false),
+  kind: roomKindSchema.default("standard"),
+  radioStation: radioStationSchema.nullable().default(null),
   memberCount: z.number().int().min(0),
   createdAt: isoDateStringSchema,
 });
@@ -78,13 +81,32 @@ export const listRoomsResponseSchema = z.object({
 });
 export type ListRoomsResponse = z.infer<typeof listRoomsResponseSchema>;
 
-export const createRoomRequestSchema = z.object({
-  name: roomNameSchema,
-  password: roomPasswordSchema.optional(),
-  maxClipSec: roomMaxClipSecSchema.default(MAX_VIDEO_DURATION_SEC),
-  maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
-  fifoQueue: z.boolean().default(false),
-});
+export const createRoomRequestSchema = z
+  .object({
+    name: roomNameSchema,
+    password: roomPasswordSchema.optional(),
+    maxClipSec: roomMaxClipSecSchema.default(MAX_VIDEO_DURATION_SEC),
+    maxVoiceSec: roomMaxVoiceSecSchema.default(MAX_VOICE_DURATION_SEC),
+    fifoQueue: z.boolean().default(false),
+    kind: roomKindSchema.default("standard"),
+    radioStation: radioStationSchema.nullable().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.kind === "radio" && !data.radioStation) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["radioStation"],
+        message: "Radio channel requires a selected radio station",
+      });
+    }
+    if (data.kind === "standard" && data.radioStation) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["radioStation"],
+        message: "Standard channel cannot have a radio station attached",
+      });
+    }
+  });
 export type CreateRoomRequest = z.infer<typeof createRoomRequestSchema>;
 
 export const createRoomResponseSchema = z.object({
@@ -116,6 +138,8 @@ export const updateRoomSettingsRequestSchema = z
     fifoQueue: z.boolean().optional(),
     /** Pass string to set/change password, null to make room open, omit to keep unchanged. */
     password: roomPasswordSchema.nullable().optional(),
+    /** Replace pinned radio station on a radio channel. */
+    radioStation: radioStationSchema.optional(),
   })
   .refine(
     (data) =>
@@ -123,7 +147,8 @@ export const updateRoomSettingsRequestSchema = z
       data.maxClipSec !== undefined ||
       data.maxVoiceSec !== undefined ||
       data.fifoQueue !== undefined ||
-      data.password !== undefined,
+      data.password !== undefined ||
+      data.radioStation !== undefined,
     { message: "At least one room setting must be provided" },
   );
 export type UpdateRoomSettingsRequest = z.infer<

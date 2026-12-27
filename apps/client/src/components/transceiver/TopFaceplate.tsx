@@ -46,10 +46,9 @@ export const TopFaceplate = memo(function TopFaceplate({
   };
 
   const onlineInRoom = activeRoom
-    ? Math.max(
-        activeRoom.memberCount,
-        members.filter((m) => m.status !== "offline").length,
-      )
+    ? members.length > 0
+      ? members.filter((m) => m.status !== "offline").length
+      : activeRoom.memberCount
     : 0;
   const totalMembers = activeRoom
     ? Math.max(onlineInRoom, members.length)
@@ -157,24 +156,6 @@ export const TopFaceplate = memo(function TopFaceplate({
         title="Następny połączony kanał"
       >
         ▶
-      </TactileKey>
-
-      <TactileKey
-        type="button"
-        variant="primary"
-        onClick={onOpenCreateRoom}
-        style={{
-          minHeight: 32,
-          minWidth: 30,
-          padding: "0 8px",
-          fontSize: 13,
-          lineHeight: 1,
-          flexShrink: 0,
-        }}
-        aria-label="Nowy kanał"
-        title="Nowy kanał"
-      >
-        +
       </TactileKey>
     </div>
   );

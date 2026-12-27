@@ -10,6 +10,8 @@ import {
   updateRoomSettingsRequestSchema,
 } from "@media-share/shared";
 import type {
+  RadioStation,
+  RoomKind,
   RoomSummary,
   UpdateRoomSettingsRequest,
 } from "@media-share/shared";
@@ -19,6 +21,8 @@ import type { UpdaterProgressEvent } from "../services/nativeBridge";
 import { soundEffects } from "../services/soundEffects";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
+import { RadioStationPicker } from "./RadioStationPicker";
+import { RadioSignalIcon } from "./hardware/RadioIcons";
 
 /* ==========================================================================
    1. Create Room Modal
@@ -27,6 +31,7 @@ import { TactileKey } from "./hardware/TactileKey";
 interface CreateRoomModalProps {
   serverBaseUrl: string;
   token: string;
+  initialKind?: RoomKind;
   onClose: () => void;
   onCreated: (room: RoomSummary, roomPassword?: string) => void;
 }
@@ -34,9 +39,13 @@ interface CreateRoomModalProps {
 export function CreateRoomModal({
   serverBaseUrl,
   token,
+  initialKind = "standard",
   onClose,
   onCreated,
 }: CreateRoomModalProps) {
+  const [kind, setKind] = useState<RoomKind>(initialKind);
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(null);
+  const [nameTouched, setNameTouched] = useState(false);
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
   const [password, setPassword] = useState("");
@@ -50,11 +59,19 @@ export function CreateRoomModal({
     event.preventDefault();
     setError(null);
 
+    if (kind === "radio" && !radioStation) {
+      soundEffects.playError();
+      setError("Wybierz stację radiową dla tego kanału.");
+      return;
+    }
+
     const payload = {
       name: name.trim(),
       maxClipSec,
       maxVoiceSec,
       fifoQueue,
+      kind,
+      radioStation: kind === "radio" ? radioStation : undefined,
       password: isPrivate ? password : undefined,
     };
 
@@ -104,14 +121,89 @@ export function CreateRoomModal({
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="hw-modal-body">
+            {/* Kind switcher */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => setKind("standard")}
+                style={{
+                  padding: "6px 8px",
+                  borderRadius: 3,
+                  fontSize: 10.5,
+                  fontFamily: "var(--hw-font-mono)",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  backgroundColor:
+                    kind === "standard"
+                      ? "rgba(245, 166, 35, 0.2)"
+                      : "rgba(255, 255, 255, 0.04)",
+                  border:
+                    kind === "standard"
+                      ? "1px solid rgba(245, 166, 35, 0.65)"
+                      : "1px solid rgba(255, 255, 255, 0.12)",
+                  color: kind === "standard" ? "#ffd27d" : "#9aa2ab",
+                }}
+              >
+                Kanał zwykły
+              </button>
+              <button
+                type="button"
+                onClick={() => setKind("radio")}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 5,
+                  padding: "6px 8px",
+                  borderRadius: 3,
+                  fontSize: 10.5,
+                  fontFamily: "var(--hw-font-mono)",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  backgroundColor:
+                    kind === "radio"
+                      ? "rgba(56, 217, 119, 0.2)"
+                      : "rgba(255, 255, 255, 0.04)",
+                  border:
+                    kind === "radio"
+                      ? "1px solid rgba(56, 217, 119, 0.65)"
+                      : "1px solid rgba(255, 255, 255, 0.12)",
+                  color: kind === "radio" ? "#86efac" : "#9aa2ab",
+                }}
+              >
+                <RadioSignalIcon size={11} />
+                <span>Kanał radiowy</span>
+              </button>
+            </div>
+
+            {kind === "radio" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="hw-field-label">Stacja radiowa na żywo</span>
+                <RadioStationPicker
+                  serverBaseUrl={serverBaseUrl}
+                  token={token}
+                  selected={radioStation}
+                  onSelect={(station) => {
+                    setRadioStation(station);
+                    if (!nameTouched || name.trim().length === 0) {
+                      setName(station.name.slice(0, 48));
+                    }
+                  }}
+                />
+              </div>
+            )}
+
             <label className="hw-field-label">
               Nazwa kanału (2–48 znaków)
               <input
                 type="text"
                 className="hw-input"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="np. Piątkowe Memy"
+                onChange={(e) => {
+                  setNameTouched(true);
+                  setName(e.target.value);
+                }}
+                placeholder={kind === "radio" ? "np. Radio Kaszëbë" : "np. Piątkowe Memy"}
                 minLength={2}
                 maxLength={48}
                 required
@@ -318,6 +410,10 @@ export function RoomSettingsModal({
     room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
   );
   const [fifoQueue, setFifoQueue] = useState(Boolean(room.fifoQueue));
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(
+    room.radioStation ?? null,
+  );
+  const [showStationEditor, setShowStationEditor] = useState(false);
   const [passwordMode, setPasswordMode] = useState<PasswordChangeMode>("keep");
   const [roomPassword, setRoomPassword] = useState("");
   const [roomSaving, setRoomSaving] = useState(false);
@@ -350,6 +446,13 @@ export function RoomSettingsModal({
     }
     if (fifoQueue !== Boolean(room.fifoQueue)) {
       payload.fifoQueue = fifoQueue;
+    }
+    if (
+      room.kind === "radio" &&
+      radioStation &&
+      radioStation.streamUrl !== room.radioStation?.streamUrl
+    ) {
+      payload.radioStation = radioStation;
     }
     if (passwordMode === "set") {
       payload.password = roomPassword;
@@ -525,6 +628,49 @@ export function RoomSettingsModal({
             <span className="hw-field-hint" style={{ marginTop: -6 }}>
               Ogranicza odtwarzanie do 1 klipu naraz wyłącznie na tym kanale (nie blokuje innych kanałów).
             </span>
+
+            {room.kind === "radio" && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  padding: 8,
+                  borderRadius: 3,
+                  backgroundColor: "rgba(11, 20, 16, 0.7)",
+                  border: "1px solid rgba(56, 217, 119, 0.35)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <span className="hw-field-label" style={{ margin: 0, color: "#86efac" }}>
+                    Stacja radiowa: {radioStation?.name ?? "—"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStationEditor((v) => !v)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#6be4ff",
+                      fontFamily: "var(--hw-font-mono)",
+                      fontSize: 9.5,
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    {showStationEditor ? "Ukryj" : "Zmień stację"}
+                  </button>
+                </div>
+                {showStationEditor && (
+                  <RadioStationPicker
+                    serverBaseUrl={serverBaseUrl}
+                    token={token}
+                    selected={radioStation}
+                    onSelect={setRadioStation}
+                  />
+                )}
+              </div>
+            )}
 
             {!room.isDefault && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

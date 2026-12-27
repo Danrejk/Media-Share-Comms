@@ -13,6 +13,7 @@ use tauri::{PhysicalPosition, PhysicalSize, Position};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
+use crate::radio_overlay;
 use crate::subscribe_overlay;
 use crate::toast_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition, OverlayWindowInitState};
@@ -138,6 +139,72 @@ pub fn get_app_version() -> String {
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+#[tauri::command]
+pub async fn sync_radio_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        radio_overlay::sync_radio_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Failed to sync radio overlay: {err}"))?
+}
+
+#[tauri::command]
+pub async fn hide_radio_overlay(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || radio_overlay::hide_radio_overlay(&app))
+        .await
+        .map_err(|err| format!("Failed to hide radio overlay: {err}"))?
+}
+
+#[tauri::command]
+pub fn get_radio_overlay_state(app: AppHandle) -> Option<serde_json::Value> {
+    radio_overlay::get_radio_overlay_state(&app)
+}
+
+#[tauri::command]
+pub fn emit_radio_overlay_action(
+    app: AppHandle,
+    action: serde_json::Value,
+) -> Result<(), String> {
+    radio_overlay::emit_radio_overlay_action(&app, action)
+}
+
+#[tauri::command]
+pub fn start_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::start_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn update_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::update_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn end_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::end_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn move_radio_overlay_by(
+    app: AppHandle,
+    delta_x: f64,
+    delta_y: f64,
+) -> Result<(), String> {
+    radio_overlay::move_radio_overlay_by(&app, delta_x, delta_y)
+}
+
+#[tauri::command]
+pub fn set_radio_state_in_tray(
+    app: AppHandle,
+    active: bool,
+    hud_visible: bool,
+    muted: bool,
+) -> Result<(), String> {
+    tray::set_radio_state_in_tray(&app, active, hud_visible, muted)
 }
 
 #[tauri::command]
