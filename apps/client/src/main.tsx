@@ -129,6 +129,19 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "invite-overlay") {
+    document.body.classList.add("invite-overlay-mode");
+    const { ChannelInviteOverlayWindow } = await import(
+      "./components/ChannelInviteOverlay"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <ChannelInviteOverlayWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   if (winMode === "subscribe-overlay") {
     document.documentElement.classList.add("subscribe-overlay-mode");
     document.body.classList.add("subscribe-overlay-mode");

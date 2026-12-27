@@ -13,6 +13,7 @@ use tauri::{PhysicalPosition, PhysicalSize, Position};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
+use crate::invite_overlay;
 use crate::radio_map_overlay;
 use crate::radio_overlay;
 use crate::subscribe_overlay;
@@ -554,6 +555,67 @@ pub fn get_toast_overlay_items(
     window: tauri::WebviewWindow,
 ) -> Vec<serde_json::Value> {
     toast_overlay::get_toast_overlay_items(&app, &window)
+}
+
+#[tauri::command]
+pub async fn push_invite_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        invite_overlay::push_invite_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Invite overlay task join error: {err}"))?
+}
+
+#[tauri::command]
+pub fn hide_invite_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::hide_invite_overlay(&app, Some(window.label()))
+}
+
+#[tauri::command]
+pub fn get_invite_overlay_items(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<serde_json::Value> {
+    invite_overlay::get_invite_overlay_items(&app, &window)
+}
+
+#[tauri::command]
+pub fn respond_invite_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    invite_overlay::respond_invite_overlay(&app, window.label(), payload)
+}
+
+#[tauri::command]
+pub fn start_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::start_invite_overlay_drag(&app, window.label())
+}
+
+#[tauri::command]
+pub fn update_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::update_invite_overlay_drag(&app, window.label())
+}
+
+#[tauri::command]
+pub fn end_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::end_invite_overlay_drag(&app, window.label())
 }
 
 #[tauri::command]

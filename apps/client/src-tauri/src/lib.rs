@@ -1,6 +1,7 @@
 mod chat_overlay;
 mod commands;
 mod context_menu;
+mod invite_overlay;
 #[cfg(target_os = "linux")]
 mod layer_shell;
 mod memory;
@@ -137,6 +138,7 @@ pub fn run() {
         .manage(ui_scale::create_initial_ui_scale_state())
         .manage(chat_overlay::ChatOverlayState::default())
         .manage(toast_overlay::ToastOverlayState::default())
+        .manage(invite_overlay::InviteOverlayState::default())
         .manage(radio_overlay::RadioOverlayState::default())
         .manage(radio_map_overlay::RadioMapOverlayState::default())
         .manage(subscribe_overlay::SubscribeOverlayState::default());
@@ -151,6 +153,7 @@ pub fn run() {
             overlay::init_overlay(app.handle())?;
             chat_overlay::init_chat_overlay(app.handle())?;
             toast_overlay::init_toast_overlay(app.handle())?;
+            invite_overlay::init_invite_overlay(app.handle())?;
             radio_overlay::init_radio_overlay(app.handle())?;
             subscribe_overlay::init_subscribe_overlay(app.handle())?;
             ui_scale::apply_ui_scale(app.handle(), scale)?;
@@ -244,6 +247,18 @@ pub fn run() {
                 }
                 _ => {}
             },
+            label if invite_overlay::is_invite_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                }
+                WindowEvent::Destroyed => {
+                    invite_overlay::handle_invite_overlay_window_destroyed(
+                        window.app_handle(),
+                        label,
+                    );
+                }
+                _ => {}
+            },
             label if radio_overlay::is_radio_overlay_window_label(label) => match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
@@ -310,6 +325,13 @@ pub fn run() {
             commands::push_toast_overlay,
             commands::hide_toast_overlay,
             commands::get_toast_overlay_items,
+            commands::push_invite_overlay,
+            commands::hide_invite_overlay,
+            commands::get_invite_overlay_items,
+            commands::respond_invite_overlay,
+            commands::start_invite_overlay_drag,
+            commands::update_invite_overlay_drag,
+            commands::end_invite_overlay_drag,
             commands::push_subscribe_overlay,
             commands::hide_subscribe_overlay,
             commands::get_subscribe_overlay_trigger,

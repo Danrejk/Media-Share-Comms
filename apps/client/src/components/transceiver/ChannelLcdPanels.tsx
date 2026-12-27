@@ -12,6 +12,7 @@ import { DevicePresenceIcons } from "../hardware/DevicePresenceIcons";
 import { LedPip } from "../hardware/LedPip";
 import { RadioSignalIcon, VolumeMutedIcon, VolumeOnIcon } from "../hardware/RadioIcons";
 import { TactileKey } from "../hardware/TactileKey";
+import { ChannelContextMenu } from "./ChannelContextMenu";
 
 export interface ChannelMembersLcdPanelProps {
   currentUser: UserPublic;
@@ -293,6 +294,8 @@ export interface ChannelListLcdPanelProps {
   onSelectRoom: (room: RoomSummary) => void;
   onToggleJoinRoom: (room: RoomSummary) => void;
   onToggleMuteRadioRoom?: (roomId: string) => void;
+  onInviteRoom: (room: RoomSummary) => void;
+  onEditRoom: (room: RoomSummary) => void;
   onDeleteRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
   onOpenCreateRadioRoom?: () => void;
@@ -308,12 +311,20 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
   onSelectRoom,
   onToggleJoinRoom,
   onToggleMuteRadioRoom,
+  onInviteRoom,
+  onEditRoom,
   onDeleteRoom,
   onOpenCreateRoom,
   onOpenCreateRadioRoom,
 }: ChannelListLcdPanelProps) {
-  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(
-    null,
+  const [contextMenu, setContextMenu] = useState<{
+    roomId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRoom = useMemo(
+    () => (contextMenu ? rooms.find((r) => r.id === contextMenu.roomId) ?? null : null),
+    [contextMenu, rooms],
   );
   const joinedSet = useMemo(() => new Set(joinedRoomIds), [joinedRoomIds]);
   const standardRooms = useMemo(
@@ -344,14 +355,9 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           nowPlaying,
         )
       : null;
-    const canDelete =
-      !room.isDefault &&
-      !isRadioMap &&
-      (currentUser.role === "admin" || room.ownerId === currentUser.id);
-    const isConfirmingDelete = confirmDeleteRoomId === room.id;
     const rowTooltip = isRadio
-      ? `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · ${room.memberCount} os. online${room.radioStation?.name ? ` · ${room.radioStation.name}` : ""}${isJoined && nowPlaying ? ` · ${nowPlaying}` : ""}`
-      : `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · ${room.memberCount} os. online · WID ${room.maxClipSec}s · GŁOS ${room.maxVoiceSec}s${room.fifoQueue ? " · FIFO" : ""}`;
+      ? `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · PPM: opcje i szczegóły · ${room.memberCount} os. online${room.radioStation?.name ? ` · ${room.radioStation.name}` : ""}${isJoined && nowPlaying ? ` · ${nowPlaying}` : ""}`
+      : `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · PPM: opcje i szczegóły · ${room.memberCount} os. online · WID ${room.maxClipSec}s · GŁOS ${room.maxVoiceSec}s${room.fifoQueue ? " · FIFO" : ""}`;
 
     return (
       <div
@@ -359,6 +365,15 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
         role="button"
         tabIndex={0}
         onClick={() => onToggleJoinRoom(room)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({
+            roomId: room.id,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -550,36 +565,6 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
                 {isRadioMuted ? <VolumeMutedIcon size={10} /> : <VolumeOnIcon size={10} />}
               </button>
             )}
-            {canDelete && !isConfirmingDelete && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDeleteRoomId(room.id);
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: "rgba(229, 82, 72, 0.1)",
-                  border: "1px solid rgba(229, 82, 72, 0.35)",
-                  borderRadius: 3,
-                  color: "#ff8a80",
-                  fontFamily: "var(--hw-font-mono)",
-                  fontSize: 11,
-                  fontWeight: 700,
-                  lineHeight: 1,
-                  width: 18,
-                  height: 16,
-                  padding: 0,
-                  cursor: "pointer",
-                }}
-                aria-label="Usuń kanał"
-                title="Usuń kanał"
-              >
-                ×
-              </button>
-            )}
           </div>
         </div>
 
@@ -597,65 +582,6 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
             }}
           >
             {isJoined && nowPlaying ? `♪ ${radioSubtitle}` : radioSubtitle}
-          </div>
-        )}
-
-        {isConfirmingDelete && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 6,
-              padding: "2px 5px",
-              borderRadius: 3,
-              backgroundColor: "rgba(229, 82, 72, 0.12)",
-              border: "1px solid rgba(229, 82, 72, 0.4)",
-              fontSize: 9.5,
-              color: "#ffb4ad",
-            }}
-          >
-            <span>Usunąć?</span>
-            <div style={{ display: "inline-flex", gap: 4 }}>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDeleteRoomId(null);
-                  onDeleteRoom(room);
-                }}
-                style={{
-                  background: "rgba(229, 82, 72, 0.28)",
-                  border: "1px solid rgba(229, 82, 72, 0.65)",
-                  borderRadius: 3,
-                  color: "#fff",
-                  fontSize: 9,
-                  fontWeight: 700,
-                  padding: "1px 5px",
-                  cursor: "pointer",
-                }}
-              >
-                Tak
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDeleteRoomId(null);
-                }}
-                style={{
-                  background: "none",
-                  border: "1px solid rgba(255, 255, 255, 0.2)",
-                  borderRadius: 3,
-                  color: "#c8d0d8",
-                  fontSize: 9,
-                  padding: "1px 5px",
-                  cursor: "pointer",
-                }}
-              >
-                Anuluj
-              </button>
-            </div>
           </div>
         )}
       </div>
@@ -800,6 +726,25 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           </div>
         </div>
       </div>
+
+      {contextMenu && contextMenuRoom && (
+        <ChannelContextMenu
+          room={contextMenuRoom}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          currentUser={currentUser}
+          activeRoom={activeRoom}
+          radioNowPlaying={
+            contextMenuRoom.kind === "radio"
+              ? radioNowPlayingByRoomId?.[contextMenuRoom.id] ?? null
+              : null
+          }
+          onClose={() => setContextMenu(null)}
+          onInvite={onInviteRoom}
+          onEdit={onEditRoom}
+          onDelete={onDeleteRoom}
+        />
+      )}
     </div>
   );
 });

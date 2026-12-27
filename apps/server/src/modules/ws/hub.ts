@@ -15,6 +15,8 @@ import {
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
   ROOM_CALL_COOLDOWN_MS,
+  ROOM_INVITE_COOLDOWN_MS,
+  ROOM_INVITE_TTL_MS,
   ROOM_MEDIA_RETENTION_LIMIT,
   ROOM_SUBSCRIBE_MAX_PER_WINDOW,
   ROOM_SUBSCRIBE_RATE_WINDOW_MS,
@@ -254,6 +256,7 @@ export class WsHub implements WsHubCoordinator {
   >();
   private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly userLastSignalAtMs = new Map<string, number>();
+  private readonly userLastInviteAtMs = new Map<string, number>();
   private readonly userSubscribeSendTimes = new Map<string, number[]>();
   private readonly presenceFlapGuard: PresenceFlapGuard;
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
@@ -1383,6 +1386,9 @@ export class WsHub implements WsHubCoordinator {
       case "room:signal":
         await this.handleRoomSignal(conn, message.roomId, message.kind);
         break;
+      case "room:invite":
+        await this.handleRoomInvite(conn, message.fromRoomId, message.targetRoomId);
+        break;
       case "chat:send":
         await this.handleChatSend(conn, message.roomId, message.text);
         break;
@@ -2111,6 +2117,130 @@ export class WsHub implements WsHubCoordinator {
         }
         this.sendRaw(peer, encoded);
       }
+    }
+  }
+
+  private async handleRoomInvite(
+    conn: ClientConnection,
+    fromRoomId: string,
+    targetRoomId: string,
+  ): Promise<void> {
+    const actor = conn.user;
+    if (!actor) {
+      return;
+    }
+    if (!conn.roomIds.has(fromRoomId)) {
+      this.send(conn, {
+        type: "error",
+        code: "NOT_IN_ROOM",
+        message: "Dołącz do kanału przed wysłaniem zaproszenia.",
+      });
+      return;
+    }
+    if (fromRoomId === targetRoomId) {
+      this.send(conn, {
+        type: "error",
+        code: "INVITE_SAME_ROOM",
+        message: "Nie można wysłać zaproszenia na kanał, na którym już jesteś.",
+      });
+      return;
+    }
+
+    const [fromRoom, targetRoom] = await Promise.all([
+      this.repo.findRoomById(fromRoomId),
+      this.repo.findRoomById(targetRoomId),
+    ]);
+    if (!fromRoom) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Obecny kanał nie istnieje.",
+      });
+      return;
+    }
+    if (!targetRoom) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_NOT_FOUND",
+        message: "Docelowy kanał nie istnieje.",
+      });
+      return;
+    }
+
+    const [bannedInFrom, bannedInTarget] = await Promise.all([
+      this.repo.isUserBanned(fromRoomId, actor.id),
+      this.repo.isUserBanned(targetRoomId, actor.id),
+    ]);
+    if (bannedInFrom || bannedInTarget) {
+      this.send(conn, {
+        type: "error",
+        code: "ROOM_BANNED",
+        message: "Nie możesz zapraszać z powodu bana na kanale.",
+      });
+      return;
+    }
+
+    const nowMs = this.now();
+    const lastInviteAt = this.userLastInviteAtMs.get(actor.id);
+    if (
+      lastInviteAt !== undefined &&
+      nowMs - lastInviteAt < ROOM_INVITE_COOLDOWN_MS
+    ) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((ROOM_INVITE_COOLDOWN_MS - (nowMs - lastInviteAt)) / 1000),
+      );
+      this.send(conn, {
+        type: "error",
+        code: "INVITE_COOLDOWN",
+        message: `Odczekaj ${retryAfterSec}s przed wysłaniem kolejnego zaproszenia.`,
+      });
+      return;
+    }
+    this.userLastInviteAtMs.set(actor.id, nowMs);
+
+    const targetSummary = toRoomSummary(
+      targetRoom,
+      this.getRoomOnlineCount(targetRoom.id),
+    );
+    const isTargetRadio =
+      targetRoom.kind === "radio" && targetRoom.radioStation !== null;
+    const radioNowPlaying = isTargetRadio
+      ? this.radioMonitor.getNowPlaying(targetRoom.id)
+      : null;
+
+    const conns = this.roomConnections.get(fromRoomId);
+    if (!conns || conns.size === 0) {
+      return;
+    }
+
+    const encoded = JSON.stringify({
+      type: "room:invite",
+      inviteId: randomUUID(),
+      fromRoomId: fromRoom.id,
+      fromRoomName: fromRoom.name,
+      from: {
+        id: actor.id,
+        username: actor.username,
+        ...(actor.avatarClosedUrl
+          ? { avatarClosedUrl: actor.avatarClosedUrl }
+          : {}),
+        ...(actor.avatarOpenUrl ? { avatarOpenUrl: actor.avatarOpenUrl } : {}),
+      },
+      targetRoom: targetSummary,
+      ...(isTargetRadio ? { radioNowPlaying } : {}),
+      ttlMs: ROOM_INVITE_TTL_MS,
+      serverTimeMs: nowMs,
+    } satisfies ServerWsMessage);
+
+    for (const peer of conns) {
+      if (!peer.user || peer.user.id === actor.id) {
+        continue;
+      }
+      if (this.getUserPresence(peer.user.id) === "afk") {
+        continue;
+      }
+      this.sendRaw(peer, encoded);
     }
   }
 

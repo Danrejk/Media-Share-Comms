@@ -118,6 +118,8 @@ export interface MediaDeckProps {
   members: RoomMember[];
   onSelectRoom: (room: RoomSummary) => void;
   onToggleJoinRoom: (room: RoomSummary) => void;
+  onInviteRoom: (room: RoomSummary) => void;
+  onEditRoom: (room: RoomSummary) => void;
   onDeleteRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
   onOpenCreateRadioRoom?: () => void;
@@ -327,6 +329,8 @@ export function MediaDeck({
   members,
   onSelectRoom,
   onToggleJoinRoom,
+  onInviteRoom,
+  onEditRoom,
   onDeleteRoom,
   onOpenCreateRoom,
   onOpenCreateRadioRoom,
@@ -2677,6 +2681,8 @@ export function MediaDeck({
               onSelectRoom={onSelectRoom}
               onToggleJoinRoom={onToggleJoinRoom}
               onToggleMuteRadioRoom={onToggleMuteRadioRoom}
+              onInviteRoom={onInviteRoom}
+              onEditRoom={onEditRoom}
               onDeleteRoom={onDeleteRoom}
               onOpenCreateRoom={onOpenCreateRoom}
               onOpenCreateRadioRoom={onOpenCreateRadioRoom}

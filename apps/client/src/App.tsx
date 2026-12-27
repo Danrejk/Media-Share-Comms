@@ -6,6 +6,7 @@ import {
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
   PREBUFFER_LEAD_MS,
+  ROOM_INVITE_TTL_MS,
   isRadioMapRoom,
 } from "@media-share/shared";
 import type {
@@ -63,6 +64,14 @@ import type {
   PresenceToastItem,
   PresenceToastTone,
 } from "./components/PresenceToastStack";
+import {
+  ChannelInviteOverlayStack,
+  ChannelInviteOverlayWindow,
+} from "./components/ChannelInviteOverlay";
+import type {
+  ActiveChannelInviteEntry,
+  ChannelInvitePayload,
+} from "./components/ChannelInviteOverlay";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
 import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
@@ -266,6 +275,7 @@ function detectWindowMode():
   | "overlay"
   | "chat-overlay"
   | "toast-overlay"
+  | "invite-overlay"
   | "subscribe-overlay" {
   const params = new URLSearchParams(window.location.search);
   const win = params.get("window");
@@ -277,6 +287,9 @@ function detectWindowMode():
   }
   if (win === "toast-overlay") {
     return "toast-overlay";
+  }
+  if (win === "invite-overlay") {
+    return "invite-overlay";
   }
   if (win === "subscribe-overlay") {
     return "subscribe-overlay";
@@ -433,6 +446,10 @@ function MainApp() {
   const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
+  const [roomSettingsTargetId, setRoomSettingsTargetId] = useState<string | null>(null);
+  const [incomingInvites, setIncomingInvites] = useState<ActiveChannelInviteEntry[]>([]);
+  const inviteTimersRef = useRef<Map<string, number>>(new Map());
+  const inviteExitTimersRef = useRef<Map<string, number>>(new Map());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
@@ -2907,6 +2924,49 @@ function MainApp() {
           break;
         }
 
+        case "room:invite": {
+          if (presenceRef.current !== "afk") {
+            if (isTauri) {
+              void nativeBridge.pushChannelInviteOverlay(msg).catch((err) => {
+                console.error("[invite-overlay] pushChannelInviteOverlay failed:", err);
+              });
+            } else {
+              soundEffects.playHologramIn();
+              const ttlMs = msg.ttlMs > 0 ? msg.ttlMs : ROOM_INVITE_TTL_MS;
+              const now = Date.now();
+              setIncomingInvites((prev) => {
+                const filtered = prev.filter(
+                  (e) => e.invite.inviteId !== msg.inviteId,
+                );
+                return [...filtered, { invite: msg, receivedAtMs: now }].slice(-3);
+              });
+              const existingTimer = inviteTimersRef.current.get(msg.inviteId);
+              if (existingTimer !== undefined) {
+                window.clearTimeout(existingTimer);
+              }
+              const timer = window.setTimeout(() => {
+                inviteTimersRef.current.delete(msg.inviteId);
+                setIncomingInvites((prev) =>
+                  prev.map((e) =>
+                    e.invite.inviteId === msg.inviteId
+                      ? { ...e, dismissing: true }
+                      : e,
+                  ),
+                );
+                const exitTimer = window.setTimeout(() => {
+                  inviteExitTimersRef.current.delete(msg.inviteId);
+                  setIncomingInvites((prev) =>
+                    prev.filter((e) => e.invite.inviteId !== msg.inviteId),
+                  );
+                }, 280);
+                inviteExitTimersRef.current.set(msg.inviteId, exitTimer);
+              }, ttlMs);
+              inviteTimersRef.current.set(msg.inviteId, timer);
+            }
+          }
+          break;
+        }
+
         case "chat:message": {
           if (joinedRoomIdsRef.current.has(msg.message.roomId)) {
             updateRoomState(msg.message.roomId, (prev) => {
@@ -3746,6 +3806,167 @@ function MainApp() {
     },
     [performJoinRoom, performLeaveRoom],
   );
+
+  const dismissLocalInvite = useCallback((inviteId: string) => {
+    const ttlTimer = inviteTimersRef.current.get(inviteId);
+    if (ttlTimer !== undefined) {
+      window.clearTimeout(ttlTimer);
+      inviteTimersRef.current.delete(inviteId);
+    }
+    if (inviteExitTimersRef.current.has(inviteId)) {
+      return;
+    }
+    setIncomingInvites((prev) =>
+      prev.map((e) =>
+        e.invite.inviteId === inviteId ? { ...e, dismissing: true } : e,
+      ),
+    );
+    const exitTimer = window.setTimeout(() => {
+      inviteExitTimersRef.current.delete(inviteId);
+      setIncomingInvites((prev) =>
+        prev.filter((e) => e.invite.inviteId !== inviteId),
+      );
+    }, 280);
+    inviteExitTimersRef.current.set(inviteId, exitTimer);
+  }, []);
+
+  const handleInviteRoom = useCallback(
+    (targetRoom: RoomSummary) => {
+      setBannerError(null);
+      const currentRoomId = activeRoomIdRef.current;
+      if (!currentRoomId) {
+        soundEffects.playError();
+        setBannerError("Najpierw dołącz do dowolnego kanału.");
+        return;
+      }
+      if (currentRoomId === targetRoom.id) {
+        return;
+      }
+      const client = wsClientRef.current;
+      if (!client) {
+        soundEffects.playError();
+        setBannerError("Brak połączenia z serwerem.");
+        return;
+      }
+      const sent = client.send({
+        type: "room:invite",
+        fromRoomId: currentRoomId,
+        targetRoomId: targetRoom.id,
+      });
+      if (sent) {
+        soundEffects.playClick();
+        setTransientNotice(`Wysłano zaproszenie na kanał "${targetRoom.name}".`);
+        if (transientNoticeTimerRef.current !== null) {
+          window.clearTimeout(transientNoticeTimerRef.current);
+        }
+        transientNoticeTimerRef.current = window.setTimeout(() => {
+          transientNoticeTimerRef.current = null;
+          setTransientNotice(null);
+        }, 3500);
+      } else {
+        soundEffects.playError();
+        setBannerError("Nie udało się wysłać zaproszenia — brak połączenia WS.");
+      }
+    },
+    [],
+  );
+
+  const handleEditRoom = useCallback((room: RoomSummary) => {
+    soundEffects.playClick();
+    setRoomSettingsTargetId(room.id);
+    setRoomSettingsOpen(true);
+  }, []);
+
+  const handleAcceptChannelInvite = useCallback(
+    (invite: ChannelInvitePayload) => {
+      dismissLocalInvite(invite.inviteId);
+      setBannerError(null);
+      const target =
+        rooms.find((r) => r.id === invite.targetRoom.id) ?? invite.targetRoom;
+
+      if (joinedRoomIdsRef.current.has(target.id)) {
+        handleSelectRoom(target);
+        if (isRadioMapRoom(target)) {
+          setChannelsModeOpen(false);
+          setActiveTab("media");
+          setLiveRadioMapUserHidden(false);
+        }
+        return;
+      }
+
+      const canBypassPassword =
+        user?.role === "admin" ||
+        (target.ownerId !== null && target.ownerId === user?.id);
+
+      if (target.hasPassword && !canBypassPassword) {
+        setJoinPasswordRoom(target);
+        setJoinPasswordFocus(true);
+        setJoinPasswordError(null);
+        if (isTauri) {
+          void import("@tauri-apps/api/webviewWindow")
+            .then(({ getCurrentWebviewWindow }) => {
+              const win = getCurrentWebviewWindow();
+              void win.unminimize();
+              void win.show();
+              void win.setFocus();
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      void performJoinRoom(target.id, undefined, { focus: true })
+        .then(() => {
+          if (isRadioMapRoom(target)) {
+            setChannelsModeOpen(false);
+            setActiveTab("media");
+            setLiveRadioMapUserHidden(false);
+          }
+        })
+        .catch((err: unknown) => {
+          soundEffects.playError();
+          setBannerError(
+            err instanceof ApiClientError
+              ? err.message
+              : "Nie udało się dołączyć do kanału z zaproszenia.",
+          );
+        });
+    },
+    [dismissLocalInvite, handleSelectRoom, isTauri, performJoinRoom, rooms, user],
+  );
+
+  const handleDeclineChannelInvite = useCallback(
+    (invite: ChannelInvitePayload) => {
+      dismissLocalInvite(invite.inviteId);
+    },
+    [dismissLocalInvite],
+  );
+
+  useEffect(() => {
+    if (!isTauri) {
+      return;
+    }
+    return nativeBridge.onChannelInviteOverlayAction((event) => {
+      if (event.action === "join") {
+        handleAcceptChannelInvite(event.invite);
+      } else {
+        handleDeclineChannelInvite(event.invite);
+      }
+    });
+  }, [handleAcceptChannelInvite, handleDeclineChannelInvite, isTauri]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of inviteTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      for (const timer of inviteExitTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      inviteTimersRef.current.clear();
+      inviteExitTimersRef.current.clear();
+    };
+  }, []);
 
   // Reset "user hid live map" whenever the focused room changes
   const activeIsRadioMap = isRadioMapRoom(activeRoom);
@@ -5968,6 +6189,7 @@ function MainApp() {
                           variant="primary"
                           onClick={() => {
                             setSettingsOpen(false);
+                            setRoomSettingsTargetId(activeRoom.id);
                             setRoomSettingsOpen(true);
                           }}
                           style={{ minHeight: 24, padding: "2px 10px", fontSize: 10 }}
@@ -6014,13 +6236,16 @@ function MainApp() {
               />
             )}
 
-            {roomSettingsOpen && activeRoom && (
+            {roomSettingsOpen && (rooms.find((r) => r.id === roomSettingsTargetId) ?? activeRoom) && (
               <RoomSettingsModal
                 serverBaseUrl={serverBaseUrl}
                 token={token}
-                room={activeRoom}
+                room={(rooms.find((r) => r.id === roomSettingsTargetId) ?? activeRoom)!}
                 isAdmin={isAdmin}
-                onClose={() => setRoomSettingsOpen(false)}
+                onClose={() => {
+                  setRoomSettingsOpen(false);
+                  setRoomSettingsTargetId(null);
+                }}
                 onRoomUpdated={(updated) => {
                   updateRoomState(updated.id, (prev) => ({ ...prev, room: updated }), updated);
                   setRooms((prev) =>
@@ -6029,6 +6254,7 @@ function MainApp() {
                 }}
                 onRoomDeleted={(deletedRoomId) => {
                   setRoomSettingsOpen(false);
+                  setRoomSettingsTargetId(null);
                   removeLocalRoomMembership(deletedRoomId);
                   setRooms((prev) => prev.filter((r) => r.id !== deletedRoomId));
                 }}
@@ -6143,6 +6369,8 @@ function MainApp() {
           members={members}
           onSelectRoom={handleSelectRoom}
           onToggleJoinRoom={handleToggleJoinRoom}
+          onInviteRoom={handleInviteRoom}
+          onEditRoom={handleEditRoom}
           onDeleteRoom={(room) => void handleDeleteRoom(room)}
           onOpenCreateRoom={handleOpenCreateRoom}
           onOpenCreateRadioRoom={handleOpenCreateRadioRoom}
@@ -6295,6 +6523,14 @@ function MainApp() {
         />
       )}
 
+      {!isTauri && incomingInvites.length > 0 && (
+        <ChannelInviteOverlayStack
+          entries={incomingInvites}
+          onAccept={handleAcceptChannelInvite}
+          onDecline={handleDeclineChannelInvite}
+        />
+      )}
+
       {!isTauri &&
         !isAndroid &&
         subscribeEffects.map((effectId) => (
@@ -6321,6 +6557,7 @@ export function App() {
       "overlay-mode",
       "chat-overlay-mode",
       "toast-overlay-mode",
+      "invite-overlay-mode",
       "subscribe-overlay-mode",
     );
     if (mode === "overlay") {
@@ -6329,6 +6566,8 @@ export function App() {
       document.body.classList.add("chat-overlay-mode");
     } else if (mode === "toast-overlay") {
       document.body.classList.add("toast-overlay-mode");
+    } else if (mode === "invite-overlay") {
+      document.body.classList.add("invite-overlay-mode");
     } else if (mode === "subscribe-overlay") {
       document.documentElement.classList.add("subscribe-overlay-mode");
       document.body.classList.add("subscribe-overlay-mode");
@@ -6340,6 +6579,7 @@ export function App() {
         "overlay-mode",
         "chat-overlay-mode",
         "toast-overlay-mode",
+        "invite-overlay-mode",
         "subscribe-overlay-mode",
       );
     };
@@ -6353,6 +6593,9 @@ export function App() {
   }
   if (mode === "toast-overlay") {
     return <PresenceToastOverlayWindow />;
+  }
+  if (mode === "invite-overlay") {
+    return <ChannelInviteOverlayWindow />;
   }
   if (mode === "subscribe-overlay") {
     return <SubscribeEffectWindow />;

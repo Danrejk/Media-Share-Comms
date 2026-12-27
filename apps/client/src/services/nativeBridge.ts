@@ -4,6 +4,7 @@ import type {
   PlaybackPayload,
   RadioStation,
   VoteSkipState,
+  WsServerRoomInvite,
 } from "@media-share/shared";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
@@ -41,6 +42,11 @@ export type {
   IncomingAndroidShare,
   MobileNotificationPayload,
 };
+
+export interface ChannelInviteActionEvent {
+  invite: WsServerRoomInvite;
+  action: "join" | "decline";
+}
 
 export interface OverlayPosition {
   x: number;
@@ -284,6 +290,26 @@ export interface NativeBridge {
   ): Unsubscribe;
   onPresenceToastClear(handler: () => void): Unsubscribe;
 
+  // Dedicated transparent centered channel invite hologram overlay
+  pushChannelInviteOverlay(invite: WsServerRoomInvite): Promise<void>;
+  hideChannelInviteOverlay(): Promise<void>;
+  getChannelInviteOverlayItems(): Promise<WsServerRoomInvite[]>;
+  respondChannelInviteOverlay(
+    invite: WsServerRoomInvite,
+    action: "join" | "decline",
+  ): Promise<void>;
+  startChannelInviteOverlayDrag(): Promise<void>;
+  updateChannelInviteOverlayDrag(): Promise<void>;
+  endChannelInviteOverlayDrag(): Promise<void>;
+  onChannelInviteOverlayPush(
+    handler: (invite: WsServerRoomInvite) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  onChannelInviteOverlayClear(handler: () => void): Unsubscribe;
+  onChannelInviteOverlayAction(
+    handler: (event: ChannelInviteActionEvent) => void,
+  ): Unsubscribe;
+
   // Dedicated semi-transparent Desktop Radio HUD overlay
   syncRadioOverlay(payload: RadioOverlayStatePayload): Promise<void>;
   hideRadioOverlay(): Promise<void>;
@@ -375,6 +401,9 @@ const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
 const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
 const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
+const INVITE_OVERLAY_PUSH_EVENT = "invite_overlay:push";
+const INVITE_OVERLAY_CLEAR_EVENT = "invite_overlay:clear";
+const INVITE_OVERLAY_ACTION_EVENT = "invite_overlay:action";
 const RADIO_OVERLAY_STATE_EVENT = "radio_overlay:state";
 const RADIO_OVERLAY_ACTION_EVENT = "radio_overlay:action";
 const RADIO_MAP_STATE_EVENT = "radio_map:state";
@@ -389,6 +418,7 @@ const UPDATER_PROGRESS_EVENT = "updater:progress";
 const OVERLAY_WINDOW_LABEL = "overlay";
 const CHAT_OVERLAY_WINDOW_LABEL = "chat_overlay";
 const TOAST_OVERLAY_WINDOW_LABEL = "toast_overlay";
+const INVITE_OVERLAY_WINDOW_LABEL = "invite_overlay";
 const RADIO_OVERLAY_WINDOW_LABEL = "radio_overlay";
 const MAIN_WINDOW_LABEL = "main";
 
@@ -1255,6 +1285,90 @@ export const nativeBridge: NativeBridge = {
       return [];
     }
     return invoke<PresenceToastPayload[]>("get_toast_overlay_items");
+  },
+
+  async pushChannelInviteOverlay(invite) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_invite_overlay", { payload: invite });
+    }
+  },
+
+  async hideChannelInviteOverlay() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("hide_invite_overlay");
+    }
+  },
+
+  async getChannelInviteOverlayItems() {
+    if (!isTauriEnvironment()) {
+      return [];
+    }
+    return invoke<WsServerRoomInvite[]>("get_invite_overlay_items");
+  },
+
+  async respondChannelInviteOverlay(invite, action) {
+    if (isTauriEnvironment()) {
+      await invoke<void>("respond_invite_overlay", {
+        payload: { invite, action } satisfies ChannelInviteActionEvent,
+      });
+    }
+  },
+
+  async startChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("start_invite_overlay_drag");
+    }
+  },
+
+  async updateChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("update_invite_overlay_drag");
+    }
+  },
+
+  async endChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("end_invite_overlay_drag");
+    }
+  },
+
+  onChannelInviteOverlayPush(handler, onReady) {
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<WsServerRoomInvite>(
+        INVITE_OVERLAY_PUSH_EVENT,
+        targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    onReady?.();
+    return () => {};
+  },
+
+  onChannelInviteOverlayClear(handler) {
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<Record<string, never>>(
+        INVITE_OVERLAY_CLEAR_EVENT,
+        targetLabel,
+        () => handler(),
+      );
+    }
+    return () => {};
+  },
+
+  onChannelInviteOverlayAction(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<ChannelInviteActionEvent>(
+        INVITE_OVERLAY_ACTION_EVENT,
+        MAIN_WINDOW_LABEL,
+        handler,
+      );
+    }
+    return () => {};
   },
 
   onPresenceToast(handler, onReady) {

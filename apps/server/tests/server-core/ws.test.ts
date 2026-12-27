@@ -1601,4 +1601,100 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     const fastChunks = fastSock.messages().filter((m) => m.type === "live:chunk");
     expect(fastChunks).toHaveLength(2);
   });
+
+  it("broadcasts room:invite to peers on the current room with live target room info and enforces cooldown", async () => {
+    vi.useFakeTimers();
+    const T0 = 1_797_455_000_000;
+    vi.setSystemTime(T0);
+
+    const { hub, store, defaultRoom, createUserWithToken } = await setupWsEnv();
+    const inviter = await createUserWithToken("inviter");
+    const peerOnline = await createUserWithToken("peer_online");
+    const peerAfk = await createUserWithToken("peer_afk");
+
+    const targetRoom = await store.createRoom({
+      slug: "muzyka-room",
+      name: "Muzyka",
+      ownerId: inviter.id,
+      passwordHash: null,
+      maxClipSec: 90,
+      maxVoiceSec: 30,
+      fifoQueue: true,
+      kind: "standard",
+      radioStationJson: null,
+    });
+
+    const inviterSock = new FakeWsSocket();
+    const peerSock = new FakeWsSocket();
+    const afkSock = new FakeWsSocket();
+    for (const [sock, u] of [
+      [inviterSock, inviter],
+      [peerSock, peerOnline],
+      [afkSock, peerAfk],
+    ] as const) {
+      hub.handleConnection(sock);
+      sock.receive({ type: "auth", token: u.token });
+    }
+    await flushMicrotasks();
+
+    afkSock.receive({ type: "presence:set", status: "afk" });
+    await flushMicrotasks();
+
+    inviterSock.clearMessages();
+    peerSock.clearMessages();
+    afkSock.clearMessages();
+
+    // Same-room invite rejected
+    inviterSock.receive({
+      type: "room:invite",
+      fromRoomId: defaultRoom.id,
+      targetRoomId: defaultRoom.id,
+    });
+    await flushMicrotasks();
+    expect(inviterSock.messages()).toContainEqual(
+      expect.objectContaining({ type: "error", code: "INVITE_SAME_ROOM" }),
+    );
+    expect(peerSock.messages()).toEqual([]);
+
+    inviterSock.clearMessages();
+
+    // Valid invite broadcasts to non-AFK peers on fromRoomId (not sender, not AFK)
+    inviterSock.receive({
+      type: "room:invite",
+      fromRoomId: defaultRoom.id,
+      targetRoomId: targetRoom.id,
+    });
+    await flushMicrotasks();
+
+    expect(inviterSock.messages()).toEqual([]);
+    expect(afkSock.messages()).toEqual([]);
+    const invites = peerSock.messages().filter((m) => m.type === "room:invite");
+    expect(invites).toHaveLength(1);
+    expect(invites[0]).toMatchObject({
+      type: "room:invite",
+      fromRoomId: defaultRoom.id,
+      fromRoomName: defaultRoom.name,
+      from: { id: inviter.id, username: "inviter" },
+      targetRoom: {
+        id: targetRoom.id,
+        name: "Muzyka",
+        maxClipSec: 90,
+        maxVoiceSec: 30,
+        fifoQueue: true,
+        memberCount: 0,
+      },
+      ttlMs: 60_000,
+    });
+
+    // Immediate second invite hits cooldown
+    inviterSock.receive({
+      type: "room:invite",
+      fromRoomId: defaultRoom.id,
+      targetRoomId: targetRoom.id,
+    });
+    await flushMicrotasks();
+    expect(inviterSock.messages()).toContainEqual(
+      expect.objectContaining({ type: "error", code: "INVITE_COOLDOWN" }),
+    );
+  });
 });
