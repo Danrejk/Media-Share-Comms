@@ -587,6 +587,7 @@ export function RadioStationPicker({
 
       {/* Discovery Tabs */}
       <div
+        className="hw-radio-picker-tabs"
         style={{
           display: "grid",
           gridTemplateColumns: "repeat(4, 1fr)",
@@ -804,6 +805,7 @@ export function RadioStationPicker({
               </span>
             ) : (
               <div
+                className="hw-radio-picker-countries"
                 style={{
                   display: "grid",
                   gridTemplateColumns: "1fr 1fr",

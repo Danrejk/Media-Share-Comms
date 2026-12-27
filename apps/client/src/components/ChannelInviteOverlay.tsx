@@ -502,7 +502,9 @@ export function ChannelInviteOverlayWindow() {
     };
 
     hydrate();
-    const unsubPush = nativeBridge.onChannelInviteOverlayPush(pushInvite);
+    const unsubPush = nativeBridge.onChannelInviteOverlayPush(pushInvite, () => {
+      hydrate();
+    });
     const unsubClear = nativeBridge.onChannelInviteOverlayClear(() => {
       clearAllTimers();
       hadContentRef.current = false;

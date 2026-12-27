@@ -1352,17 +1352,14 @@ function MainApp() {
         });
         return;
       }
-      if (isAndroid) {
-        if (presenceRef.current !== "afk" && tone === "nudge") {
-          void nativeBridge.postMobileNotification({
-            id: `nudge:${id}`,
-            channel: "presence",
-            title: username,
-            body: subtitle,
-            silent: true,
-          });
-        }
-        return;
+      if (isAndroid && presenceRef.current !== "afk" && tone === "nudge") {
+        void nativeBridge.postMobileNotification({
+          id: `nudge:${id}`,
+          channel: "presence",
+          title: username,
+          body: subtitle,
+          silent: true,
+        });
       }
       setToasts((prev) => [...prev.slice(-3), toast]);
       window.setTimeout(() => {
@@ -2678,6 +2675,37 @@ function MainApp() {
           break;
         }
 
+        case "room:presence": {
+          if (
+            joinedRoomIdsRef.current.has(msg.roomId) &&
+            userRef.current &&
+            msg.userId !== userRef.current.id
+          ) {
+            const roomLabel = msg.roomName ?? resolveRoomNameById(msg.roomId);
+            if (!msg.muteSound) {
+              soundEffects.playRoomSwitch();
+            }
+            if (msg.action === "left") {
+              pushPresenceToast(
+                msg.username,
+                roomLabel
+                  ? `wyszedł(a) z kanału ${roomLabel}.`
+                  : "wyszedł(a) z kanału.",
+                "offline",
+              );
+            } else {
+              pushPresenceToast(
+                msg.username,
+                roomLabel
+                  ? `wszedł(a) na kanał ${roomLabel}.`
+                  : "wszedł(a) na kanał.",
+                "online",
+              );
+            }
+          }
+          break;
+        }
+
         case "room:ejected": {
           const roomName = resolveRoomNameById(msg.roomId) ?? "kanału";
           removeLocalRoomMembership(msg.roomId);
@@ -2926,11 +2954,17 @@ function MainApp() {
 
         case "room:invite": {
           if (presenceRef.current !== "afk") {
-            if (isTauri) {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChannelInviteOverlay(msg).catch((err) => {
                 console.error("[invite-overlay] pushChannelInviteOverlay failed:", err);
+                if (isAndroid) {
+                  void nativeBridge.postChannelInviteNotification(msg).catch(() => {});
+                }
               });
             } else {
+              if (isAndroid) {
+                void nativeBridge.postChannelInviteNotification(msg).catch(() => {});
+              }
               soundEffects.playHologramIn();
               const ttlMs = msg.ttlMs > 0 ? msg.ttlMs : ROOM_INVITE_TTL_MS;
               const now = Date.now();
@@ -3943,7 +3977,7 @@ function MainApp() {
   );
 
   useEffect(() => {
-    if (!isTauri) {
+    if (!isTauri && !isAndroid) {
       return;
     }
     return nativeBridge.onChannelInviteOverlayAction((event) => {
@@ -3953,7 +3987,7 @@ function MainApp() {
         handleDeclineChannelInvite(event.invite);
       }
     });
-  }, [handleAcceptChannelInvite, handleDeclineChannelInvite, isTauri]);
+  }, [handleAcceptChannelInvite, handleDeclineChannelInvite, isAndroid, isTauri]);
 
   useEffect(() => {
     return () => {
@@ -4865,12 +4899,24 @@ function MainApp() {
       void nativeBridge.stopAndroidRadioService();
       return;
     }
+    const radioActive = joinedRadioRooms.length > 0;
+    const primaryRadio = joinedRadioRooms[0] ?? null;
+    const primaryTrack = primaryRadio ? radioNowPlayingByRoomId[primaryRadio.id] : null;
+    const radioSummary = radioActive
+      ? joinedRadioRooms.length === 1 && primaryRadio
+        ? `${primaryRadio.name}${primaryTrack ? ` · ${primaryTrack}` : ""}`
+        : `${joinedRadioRooms.length}× FM`
+      : null;
+
     void nativeBridge.setAndroidRadioServiceState({
       active: true,
       roomName: activeRoom?.name ?? "Media Share",
       presence,
       overlayEnabled: androidOverlayEnabled && androidOverlayPermitted,
       mode: androidRadioMode,
+      radioActive,
+      radioSummary,
+      radioMuted,
     });
   }, [
     activeRoom?.name,
@@ -4879,10 +4925,36 @@ function MainApp() {
     androidRadioActive,
     androidRadioMode,
     isAndroid,
+    joinedRadioRooms,
     presence,
+    radioMuted,
+    radioNowPlayingByRoomId,
     token,
     user,
   ]);
+
+  // Expose active FM radio metadata via MediaSession API on Android WebView
+  useEffect(() => {
+    if (!isAndroid || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+    const primaryRadio = joinedRadioRooms[0] ?? null;
+    if (!primaryRadio) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const track = radioNowPlayingByRoomId[primaryRadio.id];
+    const stationName = primaryRadio.radioStation?.name ?? primaryRadio.name;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track || stationName,
+        artist: track ? stationName : "Media Share Comms · FM",
+        album: primaryRadio.name,
+      });
+    } catch {
+      // Ignore MediaMetadata errors on older WebView versions.
+    }
+  }, [isAndroid, joinedRadioRooms, radioNowPlayingByRoomId]);
 
   // Handle Zello notification buttons (HUD / DND / POWER OFF)
   useEffect(() => {
@@ -4901,6 +4973,9 @@ function MainApp() {
           break;
         case "toggle_dnd":
           applyPresence(presenceRef.current === "online" ? "afk" : "online");
+          break;
+        case "toggle_radio_mute":
+          handleToggleRadioMute();
           break;
         case "power_off":
           if (androidRadioActiveRef.current) {
@@ -4929,6 +5004,7 @@ function MainApp() {
     applyPresence,
     handleToggleAndroidOverlay,
     handleToggleAndroidRadioPower,
+    handleToggleRadioMute,
     isAndroid,
   ]);
 
@@ -6514,7 +6590,7 @@ function MainApp() {
         />
       )}
 
-      {!isTauri && !isAndroid && (
+      {!isTauri && !(isAndroid && canRenderAndroidOverlay()) && (
         <PresenceToastStack
           toasts={toasts}
           onDismiss={(id) =>

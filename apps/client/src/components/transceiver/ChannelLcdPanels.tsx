@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isRadioMapRoom } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
@@ -7,6 +7,7 @@ import type {
   RoomSummary,
   UserPublic,
 } from "@media-share/shared";
+import { androidBridge } from "../../services/androidBridge";
 import { isAndroidMobile, isDesktopTauri } from "../../services/platform";
 import { DevicePresenceIcons } from "../hardware/DevicePresenceIcons";
 import { LedPip } from "../hardware/LedPip";
@@ -308,7 +309,6 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
   activeRoom,
   radioNowPlayingByRoomId,
   mutedRadioRoomIds,
-  onSelectRoom,
   onToggleJoinRoom,
   onToggleMuteRadioRoom,
   onInviteRoom,
@@ -322,6 +322,20 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
     x: number;
     y: number;
   } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelLongPress(), [cancelLongPress]);
+
   const contextMenuRoom = useMemo(
     () => (contextMenu ? rooms.find((r) => r.id === contextMenu.roomId) ?? null : null),
     [contextMenu, rooms],
@@ -364,10 +378,51 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
         key={room.id}
         role="button"
         tabIndex={0}
-        onClick={() => onToggleJoinRoom(room)}
+        onClick={() => {
+          if (longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+          }
+          onToggleJoinRoom(room);
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "touch" && e.pointerType !== "pen") {
+            return;
+          }
+          cancelLongPress();
+          longPressTriggeredRef.current = false;
+          const clientX = e.clientX;
+          const clientY = e.clientY;
+          longPressStartRef.current = { x: clientX, y: clientY };
+          longPressTimerRef.current = window.setTimeout(() => {
+            longPressTimerRef.current = null;
+            longPressStartRef.current = null;
+            longPressTriggeredRef.current = true;
+            if (isAndroidMobile()) {
+              void androidBridge.triggerHaptic("tick");
+            } else if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(18);
+            }
+            setContextMenu({
+              roomId: room.id,
+              x: clientX,
+              y: clientY,
+            });
+          }, 420);
+        }}
+        onPointerMove={(e) => {
+          const start = longPressStartRef.current;
+          if (!start) return;
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+            cancelLongPress();
+          }
+        }}
+        onPointerUp={cancelLongPress}
+        onPointerCancel={cancelLongPress}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          cancelLongPress();
           setContextMenu({
             roomId: room.id,
             x: e.clientX,
@@ -389,6 +444,8 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           padding: "3px 6px",
           borderRadius: 3,
           cursor: "pointer",
+          userSelect: "none",
+          WebkitTouchCallout: "none",
           backgroundColor: isRadioMap
             ? isActive
               ? "rgba(107, 228, 255, 0.2)"

@@ -26,6 +26,8 @@ interface OverlayHostCallbacks {
     fun onOverlayVoteSkip(queueEntryId: String) {}
     fun onResizeOverlay(width: Int, height: Int) {}
     fun onSetMiniMode(enabled: Boolean, widthDp: Int?, heightDp: Int?) {}
+    fun onInviteAction(action: String, inviteJson: String) {}
+    fun onHideInviteOverlay() {}
 }
 
 object OverlayWebViewFactory {
@@ -142,6 +144,8 @@ object OverlayWebViewFactory {
         "toast_overlay:clear" -> "\"toast_overlay:clear\""
         "subscribe_overlay:trigger" -> "\"subscribe_overlay:trigger\""
         "subscribe_overlay:clear" -> "\"subscribe_overlay:clear\""
+        "invite_overlay:push" -> "\"invite_overlay:push\""
+        "invite_overlay:clear" -> "\"invite_overlay:clear\""
         "ui:hud_scale" -> "\"ui:hud_scale\""
         "radio:action" -> "\"radio:action\""
         "share:incoming" -> "\"share:incoming\""
@@ -263,6 +267,16 @@ object OverlayWebViewFactory {
             val w = if (widthDp.isFinite() && widthDp > 0.0) widthDp.toInt() else null
             val h = if (heightDp.isFinite() && heightDp > 0.0) heightDp.toInt() else null
             callbacks.onSetMiniMode(enabled, w, h)
+        }
+
+        @JavascriptInterface
+        fun onInviteAction(action: String, inviteJson: String) {
+            callbacks.onInviteAction(action, inviteJson)
+        }
+
+        @JavascriptInterface
+        fun onHideInviteOverlay() {
+            callbacks.onHideInviteOverlay()
         }
     }
 }

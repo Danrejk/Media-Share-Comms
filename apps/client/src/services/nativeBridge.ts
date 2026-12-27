@@ -293,6 +293,7 @@ export interface NativeBridge {
   // Dedicated transparent centered channel invite hologram overlay
   pushChannelInviteOverlay(invite: WsServerRoomInvite): Promise<void>;
   hideChannelInviteOverlay(): Promise<void>;
+  postChannelInviteNotification(invite: WsServerRoomInvite): Promise<void>;
   getChannelInviteOverlayItems(): Promise<WsServerRoomInvite[]>;
   respondChannelInviteOverlay(
     invite: WsServerRoomInvite,
@@ -1288,14 +1289,28 @@ export const nativeBridge: NativeBridge = {
   },
 
   async pushChannelInviteOverlay(invite) {
+    if (isAndroidRuntime()) {
+      await androidBridge.pushInviteOverlay(invite);
+      return;
+    }
     if (isTauriEnvironment()) {
       await invoke<void>("push_invite_overlay", { payload: invite });
     }
   },
 
   async hideChannelInviteOverlay() {
+    if (isAndroidRuntime()) {
+      await androidBridge.hideInviteOverlay();
+      return;
+    }
     if (isTauriEnvironment()) {
       await invoke<void>("hide_invite_overlay");
+    }
+  },
+
+  async postChannelInviteNotification(invite) {
+    if (isAndroidRuntime()) {
+      await androidBridge.postInviteNotification(invite);
     }
   },
 
@@ -1307,6 +1322,10 @@ export const nativeBridge: NativeBridge = {
   },
 
   async respondChannelInviteOverlay(invite, action) {
+    if (isAndroidRuntime()) {
+      androidBridge.notifyInviteOverlayAction(action, invite);
+      return;
+    }
     if (isTauriEnvironment()) {
       await invoke<void>("respond_invite_overlay", {
         payload: { invite, action } satisfies ChannelInviteActionEvent,
@@ -1333,6 +1352,15 @@ export const nativeBridge: NativeBridge = {
   },
 
   onChannelInviteOverlayPush(handler, onReady) {
+    if (isAndroidRuntime()) {
+      const unsub = subscribeAndroidEvent<WsServerRoomInvite>(
+        INVITE_OVERLAY_PUSH_EVENT,
+        handler,
+      );
+      window.__MSC_OVERLAY_HOST__?.onOverlayReady?.();
+      onReady?.();
+      return unsub;
+    }
     if (isTauriEnvironment()) {
       const targetLabel =
         getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
@@ -1348,6 +1376,12 @@ export const nativeBridge: NativeBridge = {
   },
 
   onChannelInviteOverlayClear(handler) {
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<Record<string, never>>(
+        INVITE_OVERLAY_CLEAR_EVENT,
+        () => handler(),
+      );
+    }
     if (isTauriEnvironment()) {
       const targetLabel =
         getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
@@ -1361,6 +1395,16 @@ export const nativeBridge: NativeBridge = {
   },
 
   onChannelInviteOverlayAction(handler) {
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<AndroidRadioActionEvent>(
+        "radio:action",
+        (event) => {
+          if (event && event.type === "invite_action") {
+            handler({ invite: event.invite, action: event.action });
+          }
+        },
+      );
+    }
     if (isTauriEnvironment()) {
       return subscribeTauriEvent<ChannelInviteActionEvent>(
         INVITE_OVERLAY_ACTION_EVENT,

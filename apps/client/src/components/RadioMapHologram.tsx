@@ -190,6 +190,15 @@ export function RadioMapHologram({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverRafRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    distance: number;
+    midX: number;
+    midY: number;
+    startZoom: number;
+    startLon: number;
+    startMercY: number;
+  } | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -650,17 +659,85 @@ export function RadioMapHologram({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startLon: view.centerLon,
-      startMercY: latToMercY(view.centerLat),
-      moved: false,
-    };
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      const [p0, p1] = Array.from(activePointersRef.current.values());
+      if (p0 && p1) {
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const midX = (p0.x + p1.x) / 2;
+        const midY = (p0.y + p1.y) / 2;
+        dragRef.current = null;
+        pinchRef.current = {
+          distance: Math.max(dist, 1),
+          midX,
+          midY,
+          startZoom: view.zoom,
+          startLon: view.centerLon,
+          startMercY: latToMercY(view.centerLat),
+        };
+      }
+      return;
+    }
+
+    if (activePointersRef.current.size === 1) {
+      dragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startLon: view.centerLon,
+        startMercY: latToMercY(view.centerLat),
+        moved: false,
+      };
+    }
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pinchRef.current && activePointersRef.current.size >= 2) {
+      const [p0, p1] = Array.from(activePointersRef.current.values());
+      if (!p0 || !p1) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const dist = Math.max(Math.hypot(p1.x - p0.x, p1.y - p0.y), 1);
+      const midX = (p0.x + p1.x) / 2;
+      const midY = (p0.y + p1.y) / 2;
+      const pinch = pinchRef.current;
+
+      const scaleFactor = dist / pinch.distance;
+      const nextZoom = clampZoom(pinch.startZoom * scaleFactor);
+
+      const startView: ViewState = {
+        centerLon: pinch.startLon,
+        centerLat: clampLat(mercYToLat(pinch.startMercY)),
+        zoom: pinch.startZoom,
+      };
+      const anchorGeo = unprojectPoint(
+        pinch.midX - rect.left,
+        pinch.midY - rect.top,
+        startView,
+        canvasSize.w,
+        canvasSize.h,
+      );
+      const nextScale = getMercatorScale(
+        { centerLon: 0, centerLat: 0, zoom: nextZoom },
+        canvasSize.w,
+      );
+      const dxMid = midX - rect.left - canvasSize.w / 2;
+      const dyMid = midY - rect.top - canvasSize.h / 2;
+      const nextLon = wrapLon(anchorGeo.lon - (dxMid / nextScale) * (180 / Math.PI));
+      const nextMercY = latToMercY(anchorGeo.lat) + dyMid / nextScale;
+
+      setView({
+        centerLon: nextLon,
+        centerLat: clampLat(mercYToLat(nextMercY)),
+        zoom: nextZoom,
+      });
+      return;
+    }
+
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -716,6 +793,14 @@ export function RadioMapHologram({
   );
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (pinchRef.current) {
+      if (activePointersRef.current.size < 2) {
+        pinchRef.current = null;
+      }
+      dragRef.current = null;
+      return;
+    }
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag || drag.moved) return;
@@ -965,6 +1050,7 @@ export function RadioMapHologram({
               width: canvasSize.w,
               height: canvasSize.h,
               cursor: hoveredClusterId ? "pointer" : "grab",
+              touchAction: "none",
             }}
             onWheel={handleWheel}
             onPointerDown={handlePointerDown}

@@ -4,9 +4,9 @@
  * (@media (max-width: 600px)) while leaving desktop layout unchanged.
  * ========================================================================== */
 
-html.msc-android:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
-html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
-html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode) #root {
+html.msc-android:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode),
+html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode),
+html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode) #root {
   width: 100vw;
   width: 100dvw;
   height: 100vh;
@@ -126,9 +126,9 @@ html.msc-android .hw-dual-lcd-grid {
 
 /* Mobile browser parity (touch-only narrow viewports; never matches desktop Tauri) */
 @media (max-width: 600px) and (pointer: coarse) and (hover: none) {
-  html:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
-  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
-  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode) #root {
+  html:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode),
+  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode),
+  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode):not(.invite-overlay-mode) #root {
     width: 100vw;
     width: 100dvw;
     height: 100vh;
@@ -537,7 +537,9 @@ html.msc-android body.overlay-mode,
 html.msc-android body.chat-overlay-mode,
 html.msc-android body.toast-overlay-mode,
 html.msc-android body.subscribe-overlay-mode,
-html.msc-android body.subscribe-overlay-mode #root {
+html.msc-android body.subscribe-overlay-mode #root,
+html.msc-android body.invite-overlay-mode,
+html.msc-android body.invite-overlay-mode #root {
   background: transparent !important;
 }
 
@@ -561,3 +563,67 @@ html.msc-android .hud-chat-stack {
 html.msc-android .hw-toast-stack {
   max-width: 94vw;
 }
+
+/* Mobile radio channels & picker responsiveness */
+html.msc-android .hw-radio-corral {
+  padding: 5px;
+  gap: 4px;
+}
+
+html.msc-android .hw-radio-lcd-strip {
+  min-height: 32px;
+  padding: 3px 6px;
+  gap: 6px;
+}
+
+html.msc-android .hw-radio-pill-btn {
+  min-height: 28px;
+  padding: 0 9px;
+}
+
+html.msc-android .hw-radio-lcd-icon-btn {
+  min-width: 28px;
+  min-height: 28px;
+}
+
+@media (max-width: 520px) {
+  .hw-radio-picker-tabs {
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+
+  .hw-radio-picker-countries {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* Fullscreen hologram radio map safe-area insets on mobile */
+html.msc-android .holo-radio-map-shell--fullscreen {
+  padding-top: max(10px, env(safe-area-inset-top));
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+  padding-left: max(8px, env(safe-area-inset-left));
+  padding-right: max(8px, env(safe-area-inset-right));
+}
+
+/* Channel invite overlay sizing on Android */
+html.msc-android .hud-invite-root:not(.standalone) {
+  width: 100%;
+  max-width: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+html.msc-android .hud-invite-shell {
+  width: 100%;
+  max-width: 400px;
+}
+
+html.msc-android .hud-invite-btn {
+  min-height: 36px;
+  font-size: 11px;
+}
+
+/* Touch-friendly context menu items on Android */
+html.msc-android .hw-channel-ctx-item {
+  min-height: 40px;
+}
+

@@ -247,6 +247,17 @@ export const wsServerRoomLeftSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerRoomPresenceSchema = z.object({
+  type: z.literal("room:presence"),
+  roomId: uuidSchema,
+  roomName: z.string().min(1).max(64).optional(),
+  userId: uuidSchema,
+  username: usernameSchema,
+  action: z.enum(["joined", "left"]),
+  muteSound: z.boolean().optional(),
+  serverTimeMs: epochMsSchema,
+});
+
 export const wsServerRoomEjectedSchema = z.object({
   type: z.literal("room:ejected"),
   roomId: uuidSchema,
@@ -431,6 +442,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerPresenceUpdateSchema,
   wsServerRoomStateSchema,
   wsServerRoomLeftSchema,
+  wsServerRoomPresenceSchema,
   wsServerRoomEjectedSchema,
   wsServerRoomDeletedSchema,
   wsServerQueueStateSchema,

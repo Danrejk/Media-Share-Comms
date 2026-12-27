@@ -3633,5 +3633,39 @@ body.invite-overlay-mode #root {
   color: #ffb4ad;
 }
 
+/* Android standalone invite overlay (?window=invite-overlay):
+ * Avoid 100vw/100vh + overflow:hidden clipping inside native WindowManager overlay. */
+html.msc-android:has(body.invite-overlay-mode),
+html.msc-android.invite-overlay-mode,
+html.msc-android body.invite-overlay-mode,
+html.msc-android body.invite-overlay-mode #root {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+html.msc-android .hud-invite-root.standalone {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6px;
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+html.msc-android .hud-invite-root.standalone .hud-invite-stack {
+  width: 100%;
+  max-width: 100%;
+}
+
+html.msc-android .hud-invite-root.standalone .hud-invite-btn {
+  min-height: 36px;
+  font-size: 11px;
+}
+
 
 

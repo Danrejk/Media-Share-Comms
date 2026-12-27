@@ -259,6 +259,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly userLastInviteAtMs = new Map<string, number>();
   private readonly userSubscribeSendTimes = new Map<string, number[]>();
   private readonly presenceFlapGuard: PresenceFlapGuard;
+  private readonly channelPresenceFlapGuard: PresenceFlapGuard;
   private readonly roomConnections = new Map<string, Set<ClientConnection>>();
   private readonly roomPlayback = new Map<
     string,
@@ -288,6 +289,7 @@ export class WsHub implements WsHubCoordinator {
     this.logger = options.logger;
     this.now = options.now ?? (() => Date.now());
     this.presenceFlapGuard = new PresenceFlapGuard({ now: this.now });
+    this.channelPresenceFlapGuard = new PresenceFlapGuard({ now: this.now });
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
     this.offlineGraceMs = Math.max(0, options.offlineGraceMs ?? 0);
     this.mediaStorageDir = options.mediaStorageDir;
@@ -1647,6 +1649,9 @@ export class WsHub implements WsHubCoordinator {
       return;
     }
 
+    const alreadyInRoom = [...(this.userConnections.get(user.id) ?? [])].some(
+      (other) => other.roomIds.has(room.id),
+    );
     this.attachToRoom(conn, room.id);
 
     const roomState = await this.buildRoomStateMessage(room.id);
@@ -1654,6 +1659,20 @@ export class WsHub implements WsHubCoordinator {
       this.send(conn, roomState);
       this.broadcastToRoom(room.id, roomState, conn);
       this.replayActiveLiveStreams(conn, room.id);
+    }
+
+    if (!alreadyInRoom) {
+      const audioDecision = this.channelPresenceFlapGuard.evaluate(
+        `${room.id}:${user.id}`,
+      );
+      this.broadcastRoomPresence({
+        roomId: room.id,
+        roomName: room.name,
+        userId: user.id,
+        username: user.username,
+        action: "joined",
+        muteSound: audioDecision.muteSound,
+      });
     }
 
     this.broadcastPresenceUpdate(
@@ -1689,6 +1708,16 @@ export class WsHub implements WsHubCoordinator {
         (other) => other.roomIds.has(roomId),
       );
       if (!stillInRoom) {
+        const audioDecision = this.channelPresenceFlapGuard.evaluate(
+          `${roomId}:${user.id}`,
+        );
+        this.broadcastRoomPresence({
+          roomId,
+          userId: user.id,
+          username: user.username,
+          action: "left",
+          muteSound: audioDecision.muteSound,
+        });
         void this.reconcileVoteSkipForRoom(roomId, user.id).catch(() => {
           // Ignore secondary cleanup errors
         });
@@ -2904,6 +2933,16 @@ export class WsHub implements WsHubCoordinator {
           );
           if (!stillInPrevRoom) {
             leftAnyRoomCompletely = true;
+            const audioDecision = this.channelPresenceFlapGuard.evaluate(
+              `${previousRoomId}:${user.id}`,
+            );
+            this.broadcastRoomPresence({
+              roomId: previousRoomId,
+              userId: user.id,
+              username: user.username,
+              action: "left",
+              muteSound: audioDecision.muteSound,
+            });
             void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
               () => {
                 // Ignore secondary cleanup errors
@@ -2980,6 +3019,37 @@ export class WsHub implements WsHubCoordinator {
       },
       user.id,
     );
+  }
+
+  private broadcastRoomPresence(payload: {
+    roomId: string;
+    roomName?: string;
+    userId: string;
+    username: string;
+    action: "joined" | "left";
+    muteSound?: boolean;
+  }): void {
+    const conns = this.roomConnections.get(payload.roomId);
+    if (!conns || conns.size === 0) {
+      return;
+    }
+    const message: ServerWsMessage = {
+      type: "room:presence",
+      roomId: payload.roomId,
+      ...(payload.roomName ? { roomName: payload.roomName } : {}),
+      userId: payload.userId,
+      username: payload.username,
+      action: payload.action,
+      ...(payload.muteSound ? { muteSound: true } : {}),
+      serverTimeMs: this.now(),
+    };
+    const encoded = JSON.stringify(message);
+    for (const conn of conns) {
+      if (conn.user?.id === payload.userId) {
+        continue;
+      }
+      this.sendRaw(conn, encoded);
+    }
   }
 
   private broadcastPresenceUpdate(

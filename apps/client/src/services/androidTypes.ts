@@ -2,6 +2,7 @@ import type {
   ActivePresenceStatus,
   ChatMessage,
   PlaybackPayload,
+  WsServerRoomInvite,
 } from "@media-share/shared";
 
 export type HapticStyle = "tick" | "click" | "heavy" | "error";
@@ -14,6 +15,9 @@ export interface AndroidRadioServiceState {
   presence: ActivePresenceStatus;
   overlayEnabled: boolean;
   mode: AndroidRadioMode;
+  radioActive?: boolean;
+  radioSummary?: string | null;
+  radioMuted?: boolean;
 }
 
 export interface MobileNotificationPayload {
@@ -34,13 +38,15 @@ export type IncomingAndroidShare =
 export type AndroidRadioActionEvent =
   | { type: "toggle_overlay" }
   | { type: "toggle_dnd" }
+  | { type: "toggle_radio_mute" }
   | { type: "power_off" }
   | { type: "focus_main" }
   | { type: "network_available" }
   | { type: "overlay_vote_skip"; queueEntryId: string }
   | { type: "overlay_dismissed"; queueEntryId?: string }
   | { type: "overlay_permission_changed"; granted: boolean }
-  | { type: "screen_state_changed"; interactive: boolean };
+  | { type: "screen_state_changed"; interactive: boolean }
+  | { type: "invite_action"; action: "join" | "decline"; invite: WsServerRoomInvite };
 
 export interface AndroidPlayUpdateStatus {
   channel: "play_store";
@@ -82,6 +88,9 @@ export interface RadioBridgeNativePlugin {
   hideToastOverlay(): Promise<void>;
   pushSubscribeOverlay(options: { payload: unknown }): Promise<void>;
   hideSubscribeOverlay(): Promise<void>;
+  pushInviteOverlay?(options: { payload: WsServerRoomInvite }): Promise<void>;
+  hideInviteOverlay?(): Promise<void>;
+  postInviteNotification?(options: { payload: WsServerRoomInvite }): Promise<void>;
   setOverlayScale?(options: { scale: number }): Promise<void>;
   playNotificationEffect?(options: { assetPath: string; volume: number }): Promise<void>;
   playNotificationTrack?(options: {
@@ -125,6 +134,8 @@ declare global {
       notifyOverlayVoteSkip?: (queueEntryId: string) => void;
       resizeOverlay?: (width: number, height: number) => void;
       setOverlayMiniMode?: (enabled: boolean, widthDp: number, heightDp: number) => void;
+      onInviteAction?: (action: string, inviteJson: string) => void;
+      onHideInviteOverlay?: () => void;
     };
     __MSC_BG_RADIO__?: {
       checkOverlayPermission: () => boolean;
@@ -141,6 +152,9 @@ declare global {
       hideToastOverlay: () => void;
       pushSubscribeOverlay: (json: string) => void;
       hideSubscribeOverlay: () => void;
+      pushInviteOverlay?: (json: string) => void;
+      hideInviteOverlay?: () => void;
+      postInviteNotification?: (json: string) => void;
       playNotificationEffect: (assetPath: string, volume: number) => void;
       playNotificationTrack: (trackId: string, url: string, volume: number, muted: boolean, startMs: number, clipId: string) => void;
       updateNotificationTrack: (json: string) => void;

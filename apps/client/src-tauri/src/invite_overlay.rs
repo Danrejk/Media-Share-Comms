@@ -51,6 +51,7 @@ pub struct InviteOverlayState {
 /// Computes centered screen coordinates for the invite hologram overlay window
 /// inside the given monitor work area, with an optional cascade offset when
 /// multiple invitation windows are open simultaneously.
+#[cfg(test)]
 pub fn compute_center_invite_position(
     monitor: MonitorBounds,
     width: u32,

@@ -68,8 +68,8 @@ async function setupAndroidHudScale(mode: string | null) {
       mode === "subscribe-overlay"
     ) {
       document.documentElement.style.zoom = String(scale);
-    } else if (mode === "overlay") {
-      // Native WindowManager resizes the media window itself; keep chrome sharp.
+    } else if (mode === "overlay" || mode === "invite-overlay") {
+      // Native WindowManager sizes the media & invite windows itself; keep chrome sharp.
       document.documentElement.style.zoom = "";
     }
   };
@@ -130,6 +130,7 @@ async function bootstrap() {
   }
 
   if (winMode === "invite-overlay") {
+    document.documentElement.classList.add("invite-overlay-mode");
     document.body.classList.add("invite-overlay-mode");
     const { ChannelInviteOverlayWindow } = await import(
       "./components/ChannelInviteOverlay"

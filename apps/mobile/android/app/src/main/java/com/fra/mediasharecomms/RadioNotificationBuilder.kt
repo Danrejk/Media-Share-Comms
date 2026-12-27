@@ -20,7 +20,12 @@ object RadioNotificationBuilder {
 
     const val ACTION_TOGGLE_OVERLAY = "com.fra.mediasharecomms.ACTION_TOGGLE_OVERLAY"
     const val ACTION_TOGGLE_DND = "com.fra.mediasharecomms.ACTION_TOGGLE_DND"
+    const val ACTION_TOGGLE_RADIO_MUTE = "com.fra.mediasharecomms.ACTION_TOGGLE_RADIO_MUTE"
     const val ACTION_POWER_OFF = "com.fra.mediasharecomms.ACTION_POWER_OFF"
+    const val ACTION_INVITE_ACCEPT = "com.fra.mediasharecomms.ACTION_INVITE_ACCEPT"
+    const val ACTION_INVITE_DECLINE = "com.fra.mediasharecomms.ACTION_INVITE_DECLINE"
+    const val EXTRA_INVITE_PAYLOAD = "com.fra.mediasharecomms.EXTRA_INVITE_PAYLOAD"
+    const val EXTRA_INVITE_NOTIFICATION_ID = "com.fra.mediasharecomms.EXTRA_INVITE_NOTIFICATION_ID"
 
     @Volatile
     private var channelsEnsured = false
@@ -89,11 +94,18 @@ object RadioNotificationBuilder {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val statusText = when (state.mode) {
+        val baseStatusText = when (state.mode) {
             RadioMode.HUD -> "HUD AKTYWNY · nakładki nad apkami"
             RadioMode.BACKGROUND -> "TŁO (ZELLO) · powiadomienia + audio PTT"
             RadioMode.DND -> "DND · cisza na kanale"
             RadioMode.OFF -> "Radio wyłączone"
+        }
+        val statusText = if (state.radioActive) {
+            val radioLabel = state.radioSummary?.takeIf { it.isNotBlank() } ?: "Radio FM"
+            val muteSuffix = if (state.radioMuted) " (wyciszone)" else ""
+            "FM: $radioLabel$muteSuffix · $baseStatusText"
+        } else {
+            baseStatusText
         }
 
         val hudLabel = if (state.overlayEnabled && state.mode != RadioMode.DND) {
@@ -103,7 +115,7 @@ object RadioNotificationBuilder {
         }
         val dndLabel = if (state.presence == "afk") "DND OFF" else "DND"
 
-        return NotificationCompat.Builder(context, CHANNEL_FOREGROUND)
+        val builder = NotificationCompat.Builder(context, CHANNEL_FOREGROUND)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Media Share Comms · #${state.roomName}")
             .setContentText(statusText)
@@ -114,7 +126,13 @@ object RadioNotificationBuilder {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(contentPi)
             .addAction(0, hudLabel, actionPendingIntent(context, 1, ACTION_TOGGLE_OVERLAY))
-            .addAction(0, dndLabel, actionPendingIntent(context, 2, ACTION_TOGGLE_DND))
+        if (state.radioActive) {
+            val muteLabel = if (state.radioMuted) "Odcisz FM" else "Wycisz FM"
+            builder.addAction(0, muteLabel, actionPendingIntent(context, 4, ACTION_TOGGLE_RADIO_MUTE))
+        } else {
+            builder.addAction(0, dndLabel, actionPendingIntent(context, 2, ACTION_TOGGLE_DND))
+        }
+        return builder
             .addAction(0, "Wyłącz", actionPendingIntent(context, 3, ACTION_POWER_OFF))
             .build()
     }
@@ -205,6 +223,97 @@ object RadioNotificationBuilder {
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(id.hashCode(), builder.build())
+    }
+
+    fun postInviteNotification(
+        context: Context,
+        inviteJson: String,
+    ) {
+        val obj = runCatching { org.json.JSONObject(inviteJson) }.getOrNull() ?: return
+        ensureChannels(context)
+        val inviteId = obj.optString("inviteId", System.currentTimeMillis().toString())
+        val ttlMs = obj.optLong("ttlMs", 60_000L).coerceIn(10_000L, 120_000L)
+        val fromObj = obj.optJSONObject("from")
+        val targetRoom = obj.optJSONObject("targetRoom")
+        val fromName = fromObj?.optString("username")?.ifBlank { "Ktoś" } ?: "Ktoś"
+        val roomName = targetRoom?.optString("name")?.ifBlank { "kanał" } ?: "kanał"
+        val isRadio = targetRoom?.optString("kind") == "radio"
+        val stationName = targetRoom?.optJSONObject("radioStation")?.optString("name")?.ifBlank { null }
+        val nowPlaying = obj.optString("radioNowPlaying").ifBlank { null }
+        val notificationId = ("invite:$inviteId").hashCode()
+
+        val title = "Zaproszenie od $fromName"
+        val body = buildString {
+            append("Dołącz na #$roomName")
+            if (isRadio && stationName != null) {
+                append(" · FM: $stationName")
+            }
+            if (isRadio && nowPlaying != null) {
+                append(" ($nowPlaying)")
+            }
+        }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val acceptPi = inviteActionPendingIntent(
+            context = context,
+            requestCode = notificationId + 1,
+            action = ACTION_INVITE_ACCEPT,
+            inviteJson = inviteJson,
+            notificationId = notificationId,
+        )
+        val declinePi = inviteActionPendingIntent(
+            context = context,
+            requestCode = notificationId + 2,
+            action = ACTION_INVITE_DECLINE,
+            inviteJson = inviteJson,
+            notificationId = notificationId,
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setTimeoutAfter(ttlMs)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setContentIntent(contentPi)
+            .addAction(0, "Dołącz", acceptPi)
+            .addAction(0, "Odrzuć", declinePi)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(notificationId, notification)
+    }
+
+    private fun inviteActionPendingIntent(
+        context: Context,
+        requestCode: Int,
+        action: String,
+        inviteJson: String,
+        notificationId: Int,
+    ): PendingIntent {
+        val intent = Intent(context, RadioNotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_INVITE_PAYLOAD, inviteJson)
+            putExtra(EXTRA_INVITE_NOTIFICATION_ID, notificationId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun actionPendingIntent(

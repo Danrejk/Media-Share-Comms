@@ -20,6 +20,9 @@ data class RadioServiceState(
     val presence: String = "online",
     val overlayEnabled: Boolean = true,
     val mode: RadioMode = RadioMode.OFF,
+    val radioActive: Boolean = false,
+    val radioSummary: String? = null,
+    val radioMuted: Boolean = false,
 ) {
     companion object {
         fun resolveMode(

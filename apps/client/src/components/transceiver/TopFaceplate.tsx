@@ -22,7 +22,6 @@ export const TopFaceplate = memo(function TopFaceplate({
   channelsModeOpen,
   onToggleChannelsMode,
   onSelectRoom,
-  onOpenCreateRoom,
 }: TopFaceplateProps) {
   const joinedRooms = useMemo(() => {
     const joinedSet = new Set(joinedRoomIds);
