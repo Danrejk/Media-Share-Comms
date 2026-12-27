@@ -1,6 +1,6 @@
 /* ============================================================================
  * Amber Phosphor HUD v2 (Radio-Matched FUI HUD) — Standalone Overlays
- * Scoped strictly to OverlayWindow (?window=overlay) and ChatOverlayWindow
+ * Scoped strictly to MediaOverlayWindow (?window=overlay) and ChatOverlayWindow
  * (?window=chat-overlay). Zero collision with .hw-* main-window classes.
  * ========================================================================== */
 
@@ -52,6 +52,9 @@ body.chat-overlay-mode #root {
   position: relative;
   width: 100vw;
   height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   box-sizing: border-box;
   border-radius: 0;
   will-change: clip-path, opacity;
@@ -61,7 +64,8 @@ body.chat-overlay-mode #root {
 .hud-media-shell {
   position: relative;
   width: 100%;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   box-sizing: border-box;
   padding: 1px;
   border-radius: 0;
@@ -1453,6 +1457,34 @@ html.msc-android .hud-unlock-btn {
   }
 }
 
+/* Media Overlay Hologram Collapse Exit (mirrors snap-on) */
+@keyframes hud-visor-collapse {
+  0% {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+    filter: brightness(1);
+  }
+  35% {
+    clip-path: inset(10% 0 10% 0);
+    opacity: 0.92;
+    filter: brightness(1.35) saturate(1.2);
+  }
+  100% {
+    clip-path: inset(48% 0 48% 0);
+    opacity: 0;
+    filter: brightness(1.6);
+  }
+}
+
+.hud-media-frame.is-exiting {
+  pointer-events: none;
+  animation: hud-visor-collapse 220ms cubic-bezier(0.4, 0, 1, 1) 0ms both;
+}
+
+.hud-media-frame.is-exiting .hud-media-shell {
+  animation: hud-visor-edge-flash 220ms cubic-bezier(0.4, 0, 1, 1) 0ms both;
+}
+
 @keyframes hud-visor-edge-flash {
   0% {
     background-color: var(--hud-amber-bright);
@@ -1769,6 +1801,8 @@ html.msc-android .hud-unlock-btn {
   font-size: 12px;
   line-height: 1.3;
   color: var(--hud-text-main);
+  max-width: 100%;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -1847,6 +1881,12 @@ html.msc-android .hud-unlock-btn {
 
   .hud-crt-sync-layer {
     display: none;
+  }
+
+  .hud-media-frame.is-exiting {
+    animation: none !important;
+    opacity: 0;
+    transition: opacity 100ms linear;
   }
 }
 
@@ -2033,3 +2073,216 @@ html.msc-android .hud-unlock-btn {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+ * Vote Skip compact counter + tactical HUD popup under video stage
+ * ========================================================================== */
+
+.hud-voteskip-count {
+  font-family: var(--hud-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--hud-amber-bright);
+  padding: 1px 4px;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.14);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hud-voteskip-popup {
+  position: relative;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid rgba(245, 166, 35, 0.78);
+  border-left: 3px solid var(--hud-amber);
+  background: rgba(11, 14, 17, 0.94);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(245, 166, 35, 0.16);
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--hud-amber-bright);
+  white-space: nowrap;
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.hud-voteskip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-voteskip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.hud-voteskip-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 2px;
+  border: 1px solid rgba(245, 166, 35, 0.5);
+  background: rgba(245, 166, 35, 0.12);
+  color: var(--hud-amber-bright);
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.hud-voteskip-btn--yes {
+  background: rgba(245, 166, 35, 0.24);
+  border-color: var(--hud-amber);
+  color: #fff4df;
+}
+
+.hud-voteskip-btn--yes:hover {
+  background: rgba(245, 166, 35, 0.36);
+}
+
+.hud-voteskip-btn--no {
+  border-color: rgba(139, 147, 156, 0.45);
+  background: rgba(28, 32, 36, 0.85);
+  color: #c8d0d8;
+}
+
+.hud-voteskip-btn--no:hover {
+  border-color: rgba(200, 208, 216, 0.7);
+  color: #f0f4f8;
+}
+
+.hud-chat-exit-wrap.is-file-packet {
+  width: 340px;
+  max-width: 100%;
+}
+
+.hud-chat-exit-wrap.is-file-packet .hud-chat-card-enter,
+.hud-chat-exit-wrap.is-file-packet .hud-packet-shell,
+.hud-packet-inner.hud-packet-inner--file {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.hud-packet-inner--file .hud-packet-body-wrap,
+.hud-packet-inner--file .hud-vox-body {
+  min-width: 0;
+}
+
+/* ============================================================================
+ * Mini muted mode (double-click LMB on video stage — unsaved size)
+ * Cyborg cyan-blue border & restrained glow; compact overflow-safe dragbar.
+ * ========================================================================== */
+
+.hud-media-frame.is-mini {
+  --hud-border-strong: rgba(56, 189, 248, 0.92);
+  --hud-border: rgba(56, 189, 248, 0.55);
+  --hud-amber-bright: #8ceaff;
+}
+
+.hud-media-frame.is-mini .hud-media-shell {
+  background: var(--hud-border-strong);
+  background-color: var(--hud-border-strong);
+  animation: none;
+  box-shadow:
+    0 0 12px rgba(0, 216, 255, 0.35),
+    inset 0 0 8px rgba(0, 216, 255, 0.16);
+}
+
+.hud-media-frame.is-mini .hud-media-inner {
+  box-shadow: inset 0 0 10px rgba(0, 216, 255, 0.16);
+}
+
+.hud-media-frame.is-mini .hud-media-dragbar {
+  height: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  padding: 0 6px;
+  gap: 4px;
+  border-bottom-color: rgba(56, 189, 248, 0.55);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(0, 216, 255, 0.065) 0px,
+    rgba(0, 216, 255, 0.065) 1px,
+    transparent 1px,
+    transparent 6px
+  );
+}
+
+.hud-media-frame.is-mini .hud-media-dragbar-left {
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.hud-media-frame.is-mini .hud-dragbar-divider,
+.hud-media-frame.is-mini .hud-media-title,
+.hud-media-frame.is-mini .hud-reticle,
+.hud-media-frame.is-mini .hud-voteskip-popup {
+  display: none;
+}
+
+.hud-media-frame.is-mini .hud-sender-tag {
+  font-size: 9px;
+  padding: 1px 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(0, 216, 255, 0.18);
+  color: #8ceaff;
+  border: 1px solid rgba(56, 189, 248, 0.58);
+  box-shadow: none;
+}
+
+.hud-media-frame.is-mini .hud-timer {
+  font-size: 9px;
+  padding: 1px 2px;
+  color: #7ee7ff;
+  text-shadow: 0 0 6px rgba(0, 216, 255, 0.45);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hud-media-frame.is-mini .hud-preview-close-btn {
+  width: 17px;
+  height: 17px;
+  font-size: 11px;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(0, 216, 255, 0.12);
+  color: #8ceaff;
+}
+
+.hud-media-frame.is-mini .hud-voteskip-count {
+  font-size: 8.5px;
+  padding: 1px 3px;
+  color: #8ceaff;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(0, 216, 255, 0.14);
+}
+

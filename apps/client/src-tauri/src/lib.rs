@@ -175,10 +175,25 @@ pub fn run() {
         .on_window_event(|window, event| match window.label() {
             overlay::MAIN_WINDOW_LABEL => {
                 // Closing the main window hides it to the system tray; only Tray -> "Wyjdź" exits.
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    memory::set_main_window_hidden(window.app_handle(), true);
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        memory::set_main_window_hidden(window.app_handle(), true);
+                    }
+                    WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), true);
+                        } else if window.is_visible().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), false);
+                        }
+                    }
+                    WindowEvent::Focused(focused) => {
+                        if *focused && !window.is_minimized().unwrap_or(false) {
+                            memory::set_main_window_hidden(window.app_handle(), false);
+                        }
+                    }
+                    _ => {}
                 }
             }
             label if overlay::is_overlay_window_label(label) => match event {
@@ -190,23 +205,41 @@ pub fn run() {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     overlay::handle_overlay_window_moved_or_resized(window);
                 }
+                WindowEvent::Destroyed => {
+                    overlay::handle_overlay_window_destroyed(window.app_handle(), label);
+                }
                 _ => {}
             },
-            label if chat_overlay::is_chat_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            label if chat_overlay::is_chat_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
-            label if toast_overlay::is_toast_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+                WindowEvent::Destroyed => {
+                    chat_overlay::handle_chat_overlay_window_destroyed(window.app_handle(), label);
+                }
+                _ => {}
+            },
+            label if toast_overlay::is_toast_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
-            label if subscribe_overlay::is_subscribe_overlay_window_label(label) => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+                WindowEvent::Destroyed => {
+                    toast_overlay::handle_toast_overlay_window_destroyed(window.app_handle(), label);
+                }
+                _ => {}
+            },
+            label if subscribe_overlay::is_subscribe_overlay_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                 }
-            }
+                WindowEvent::Destroyed => {
+                    subscribe_overlay::handle_subscribe_overlay_window_destroyed(
+                        window.app_handle(),
+                        label,
+                    );
+                }
+                _ => {}
+            },
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -214,15 +247,19 @@ pub fn run() {
             commands::quit_app,
             commands::get_ui_scale,
             commands::set_ui_scale,
+            commands::set_main_window_antenna_height,
             commands::show_overlay,
             commands::hide_overlay,
             commands::get_overlay_position,
             commands::save_overlay_position,
             commands::resize_overlay_for_aspect,
+            commands::set_overlay_mini_mode,
+            commands::set_overlay_extra_height,
             commands::move_overlay_window_by,
             commands::is_layer_shell_active,
             commands::send_overlay_command,
             commands::get_overlay_window_state,
+            commands::notify_overlay_vote_skip,
             commands::push_chat_overlay_message,
             commands::hide_chat_overlay,
             commands::set_chat_overlay_hit_rects,

@@ -8,15 +8,24 @@ import {
 } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
-import { RETRO_SOUND_ASSETS } from "../services/retroSounds";
+import { SOUND_EFFECT_ASSETS, soundEffects } from "../services/soundEffects";
 import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
   loadAudioTone,
   loadAuthToken,
   loadServerUrl,
+  loadSfxVolume,
 } from "../services/storage";
 import {
+  AUDIO_OUTRO_FADE_SEC,
+  computeAudioOutroGainMultiplier,
+  hashAudioOutroSeed,
+  scheduleWebAudioOutroDegradation,
+  shouldApplyAudioOutro,
+} from "../utils/audioOutro";
+import {
+  extractSpeechEnvelopeFromAudioBuffer,
   extractSpeechEnvelopeFromUrl,
   sampleSpeechEnvelopeAtTime,
   type SpeechEnvelopeData,
@@ -413,6 +422,25 @@ function TypewriterPacketText({
   );
 }
 
+export function resolveVoiceOverlayAudioAttrs(params: {
+  isFileSource: boolean;
+  shouldPlay: boolean;
+  useRawAudioFallback: boolean;
+  resolvedUrl: string;
+}): { src: string | undefined; preload: "none" | "metadata" | "auto" } {
+  return {
+    src:
+      params.isFileSource || params.useRawAudioFallback
+        ? params.resolvedUrl
+        : undefined,
+    preload: params.isFileSource
+      ? params.shouldPlay
+        ? "auto"
+        : "metadata"
+      : "none",
+  };
+}
+
 interface TacticalVoicePacketBodyProps {
   message: ChatMessage;
   shouldPlay: boolean;
@@ -440,15 +468,20 @@ function TacticalVoicePacketBody({
   const [playState, setPlayState] = useState<"queued" | "playing" | "ended">(
     shouldPlay ? "playing" : "queued",
   );
+  const [useRawAudioFallback, setUseRawAudioFallback] = useState(false);
   const [pulsePhase, setPulsePhase] = useState(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const endedReportedRef = useRef(false);
+  const outroSeedRef = useRef(hashAudioOutroSeed(message.id));
+  const outroGainRef = useRef(1);
   const radioModeRef = useRef<{
     active: boolean;
     ctx: AudioContext | null;
     source: AudioBufferSourceNode | null;
+    outroFilter: BiquadFilterNode | null;
+    outroGain: GainNode | null;
     chain: RadioFilterChain | null;
     safetyTimer: number | null;
     startedAtCtxSec: number;
@@ -457,6 +490,8 @@ function TacticalVoicePacketBody({
     active: false,
     ctx: null,
     source: null,
+    outroFilter: null,
+    outroGain: null,
     chain: null,
     safetyTimer: null,
     startedAtCtxSec: 0,
@@ -469,28 +504,13 @@ function TacticalVoicePacketBody({
 
   const resolvedUrl = resolveVoiceMediaUrl(audio.mediaUrl);
 
-  // Decode real PCM audio into a 30ms speech envelope for accurate 1:1 lip-sync
-  useEffect(() => {
-    if (isFileSource || !onSpeechFrameRef.current) {
-      return;
-    }
-    let cancelled = false;
-    speechEnvelopeRef.current = null;
-    void extractSpeechEnvelopeFromUrl(resolvedUrl, 30).then((env) => {
-      if (!cancelled && env) {
-        speechEnvelopeRef.current = env;
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [resolvedUrl, isFileSource]);
-
   const reportEnded = useCallback(() => {
     if (endedReportedRef.current) {
       return;
     }
     endedReportedRef.current = true;
+    soundEffects.setSfxVolume(loadSfxVolume());
+    soundEffects.playMessageOut();
     setPlayState("ended");
     onPlaybackEnded(message.id);
   }, [message.id, onPlaybackEnded]);
@@ -514,7 +534,7 @@ function TacticalVoicePacketBody({
         return;
       }
       el.muted = settings.muted;
-      el.volume = effectiveVol;
+      el.volume = effectiveVol * outroGainRef.current;
     };
     syncVolume();
     window.addEventListener("storage", syncVolume);
@@ -537,18 +557,32 @@ function TacticalVoicePacketBody({
     let cancelled = false;
 
     const startRawElementFallback = () => {
-      if (cancelled || endedReportedRef.current || !audioRef.current) {
+      const elRef = audioRef.current;
+      if (cancelled || endedReportedRef.current || !elRef) {
         return;
+      }
+      if (!isFileSource) {
+        setUseRawAudioFallback(true);
+        if (elRef.getAttribute("src") !== resolvedUrl) {
+          elRef.src = resolvedUrl;
+        }
+        if (!speechEnvelopeRef.current && onSpeechFrameRef.current) {
+          void extractSpeechEnvelopeFromUrl(resolvedUrl, 30).then((env) => {
+            if (!cancelled && env) {
+              speechEnvelopeRef.current = env;
+            }
+          });
+        }
       }
       const settings = loadAudioSettings();
       const baseVol = Math.max(0, Math.min(1, settings.volume));
-      audioRef.current.muted = settings.muted;
-      audioRef.current.volume =
+      elRef.muted = settings.muted;
+      elRef.volume =
         isFileSource && duckedRef.current
           ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
           : baseVol;
       setPlayState("playing");
-      void audioRef.current.play().catch(() => {
+      void elRef.play().catch(() => {
         // Retry once audio is ready if initial play raced with loading
       });
     };
@@ -571,7 +605,28 @@ function TacticalVoicePacketBody({
         } catch {
           // Ignore disconnect errors.
         }
+        try {
+          r.source.buffer = null;
+        } catch {
+          // Ignore buffer cleanup errors.
+        }
         r.source = null;
+      }
+      if (r.outroFilter) {
+        try {
+          r.outroFilter.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        r.outroFilter = null;
+      }
+      if (r.outroGain) {
+        try {
+          r.outroGain.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        r.outroGain = null;
       }
       r.chain?.dispose();
       r.chain = null;
@@ -593,8 +648,18 @@ function TacticalVoicePacketBody({
           return;
         }
         const arrayBuf = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-        if (cancelled || endedReportedRef.current || ctx.state !== "running") {
+        const decoded = await ctx.decodeAudioData(arrayBuf);
+        if (cancelled || endedReportedRef.current) {
+          return;
+        }
+        if (onSpeechFrameRef.current) {
+          speechEnvelopeRef.current = extractSpeechEnvelopeFromAudioBuffer(
+            decoded,
+            30,
+            resolvedUrl,
+          );
+        }
+        if (ctx.state !== "running") {
           startRawElementFallback();
           return;
         }
@@ -607,7 +672,6 @@ function TacticalVoicePacketBody({
         );
         const source = ctx.createBufferSource();
         source.buffer = decoded;
-        source.connect(chain.input);
 
         const resolvedDur =
           Number.isFinite(decoded.duration) && decoded.duration > 0
@@ -617,6 +681,30 @@ function TacticalVoicePacketBody({
         setDurationSec(resolvedDur);
         lastReportedSecRef.current = 0;
         setCurrentSec(0);
+
+        let outroFilter: BiquadFilterNode | null = null;
+        let outroGain: GainNode | null = null;
+        if (shouldApplyAudioOutro(resolvedDur)) {
+          outroFilter = ctx.createBiquadFilter();
+          outroFilter.type = "lowpass";
+          outroFilter.frequency.setValueAtTime(18_000, ctx.currentTime);
+          outroFilter.Q.setValueAtTime(0.9, ctx.currentTime);
+          outroGain = ctx.createGain();
+          outroGain.gain.setValueAtTime(1, ctx.currentTime);
+          source.connect(outroFilter);
+          outroFilter.connect(outroGain);
+          outroGain.connect(chain.input);
+          scheduleWebAudioOutroDegradation({
+            ctx,
+            gainNode: outroGain,
+            filterNode: outroFilter,
+            startAtCtxSec: ctx.currentTime,
+            durationSec: resolvedDur,
+            seed: outroSeedRef.current,
+          });
+        } else {
+          source.connect(chain.input);
+        }
 
         const safetyMs = Math.max(
           500,
@@ -634,6 +722,8 @@ function TacticalVoicePacketBody({
           active: true,
           ctx,
           source,
+          outroFilter,
+          outroGain,
           chain,
           safetyTimer,
           startedAtCtxSec: ctx.currentTime,
@@ -691,9 +781,11 @@ function TacticalVoicePacketBody({
         ? audio.waveform
         : waveformBars.current;
     animatorRef.current.reset(performance.now());
+    let lastPulseAt = 0;
 
     const tick = (now: number) => {
-      if (!reduced) {
+      if (!reduced && now - lastPulseAt >= 50) {
+        lastPulseAt = now;
         setPulsePhase(now / 260);
       }
       const el = audioRef.current;
@@ -715,6 +807,20 @@ function TacticalVoicePacketBody({
           lastReportedSecRef.current = clampedSec;
           setCurrentSec(clampedSec);
         }
+      } else if (el && shouldApplyAudioOutro(totalDur)) {
+        const remainingSec = totalDur - liveTime;
+        const mult =
+          remainingSec <= AUDIO_OUTRO_FADE_SEC
+            ? computeAudioOutroGainMultiplier(remainingSec, outroSeedRef.current)
+            : 1;
+        outroGainRef.current = mult;
+        const settings = loadAudioSettings();
+        const baseVol = Math.max(0, Math.min(1, settings.volume));
+        const effectiveVol =
+          isFileSource && duckedRef.current
+            ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
+            : baseVol;
+        el.volume = effectiveVol * mult;
       }
       const liveProgress =
         totalDur > 0 ? Math.max(0, Math.min(1, liveTime / totalDur)) : 0;
@@ -751,11 +857,25 @@ function TacticalVoicePacketBody({
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.onloadedmetadata = null;
+        el.ontimeupdate = null;
+        el.onended = null;
+        el.onerror = null;
+        el.removeAttribute("src");
+        el.load();
       }
     };
   }, []);
+
+  const audioAttrs = resolveVoiceOverlayAudioAttrs({
+    isFileSource,
+    shouldPlay,
+    useRawAudioFallback,
+    resolvedUrl,
+  });
 
   const progressRatio =
     playState === "ended"
@@ -780,8 +900,8 @@ function TacticalVoicePacketBody({
     <div className="hud-vox-body">
       <audio
         ref={audioRef}
-        src={resolvedUrl}
-        preload="auto"
+        src={audioAttrs.src}
+        preload={audioAttrs.preload}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
@@ -963,7 +1083,7 @@ function TacticalSignalPacketCard({
       return;
     }
     const soundId = variant === 2 ? "call2" : variant === 3 ? "call3" : "call1";
-    const soundUrl = RETRO_SOUND_ASSETS[soundId];
+    const soundUrl = SOUND_EFFECT_ASSETS[soundId];
     let cancelled = false;
     void extractSpeechEnvelopeFromUrl(soundUrl, 30)
       .then((env) => {
@@ -983,6 +1103,13 @@ function TacticalSignalPacketCard({
 
     const fallbackDurationSec = variant === 2 ? 2.368 : variant === 3 ? 2.1 : 3.826;
     let rafId: number | null = null;
+    let prevFrame: SpeechAvatarFrame = IDLE_SPEECH_FRAME;
+    const isSameSpeechFrame = (a: SpeechAvatarFrame, b: SpeechAvatarFrame) =>
+      a.isOpen === b.isOpen &&
+      Math.round(a.energy * 100) === Math.round(b.energy * 100) &&
+      Math.round(a.translateY * 100) === Math.round(b.translateY * 100) &&
+      Math.round(a.scale * 1000) === Math.round(b.scale * 1000) &&
+      Math.round(a.rotateDeg * 100) === Math.round(b.rotateDeg * 100);
     const startedAt = performance.now();
     callAnimatorRef.current.reset(startedAt);
 
@@ -1022,12 +1149,18 @@ function TacticalSignalPacketCard({
         active,
         true,
       );
-      setCallFrame(nextFrame);
+      if (!isSameSpeechFrame(prevFrame, nextFrame)) {
+        prevFrame = nextFrame;
+        setCallFrame(nextFrame);
+      }
       if (elapsedSec <= durationSec + 0.4) {
         rafId = window.requestAnimationFrame(tick);
       } else {
         rafId = null;
-        setCallFrame(IDLE_SPEECH_FRAME);
+        if (!isSameSpeechFrame(prevFrame, IDLE_SPEECH_FRAME)) {
+          prevFrame = IDLE_SPEECH_FRAME;
+          setCallFrame(IDLE_SPEECH_FRAME);
+        }
       }
     };
     rafId = window.requestAnimationFrame(tick);
@@ -1228,10 +1361,20 @@ function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
 
   useEffect(() => {
     let rafId: number | null = null;
+    let prevFrame: SpeechAvatarFrame = IDLE_SPEECH_FRAME;
     animatorRef.current.reset(performance.now());
     const tick = (now: number) => {
       const frame = animatorRef.current.step(micLevelRef.current, now, true, true);
-      setSpeechFrame(frame);
+      if (
+        prevFrame.isOpen !== frame.isOpen ||
+        Math.round(prevFrame.energy * 100) !== Math.round(frame.energy * 100) ||
+        Math.round(prevFrame.translateY * 100) !== Math.round(frame.translateY * 100) ||
+        Math.round(prevFrame.scale * 1000) !== Math.round(frame.scale * 1000) ||
+        Math.round(prevFrame.rotateDeg * 100) !== Math.round(frame.rotateDeg * 100)
+      ) {
+        prevFrame = frame;
+        setSpeechFrame(frame);
+      }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
@@ -1623,6 +1766,7 @@ export function WalkieTalkieOverlayStack({
             : isAudioActive
               ? " is-audio-playing"
               : "";
+          const filePacketClass = isVoice && isFile ? " is-file-packet" : "";
           const ttlStyle = {
             "--hud-ttl-ms": `${getChatOverlayMessageTtlMs(msg)}ms`,
           } as CSSProperties;
@@ -1631,7 +1775,7 @@ export function WalkieTalkieOverlayStack({
             <div
               key={msg.id}
               data-chat-dismiss-card={isDismissible ? "true" : undefined}
-              className={`hud-chat-exit-wrap${signalToneClass}${audioStateClass}${
+              className={`hud-chat-exit-wrap${signalToneClass}${audioStateClass}${filePacketClass}${
                 isDismissing
                   ? " is-dismissing"
                   : isDismissible
@@ -1668,7 +1812,7 @@ export function WalkieTalkieOverlayStack({
                   ) : !isVoice ? (
                     <TacticalTextPacketCard message={msg} timeStr={timeStr} />
                   ) : (
-                    <div className="hud-packet-inner">
+                    <div className="hud-packet-inner hud-packet-inner--file">
                       <div className="hud-packet-header-wrap">
                         <header className="hud-packet-header">
                           <span className="hud-rx-tag hud-rx-tag--vox">

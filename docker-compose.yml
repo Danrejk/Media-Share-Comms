@@ -42,7 +42,7 @@ services:
       MEDIA_STORAGE_DIR: /app/storage
       MEDIA_MAX_STORAGE_BYTES: ${MEDIA_MAX_STORAGE_BYTES:-2147483648}
       MEDIA_RETENTION_HOURS: ${MEDIA_RETENTION_HOURS:-24}
-      CORS_ORIGIN: ${CORS_ORIGIN:-tauri://localhost,http://tauri.localhost,http://localhost:1420}
+      CORS_ORIGIN: ${CORS_ORIGIN:-tauri://localhost,http://tauri.localhost,http://localhost:1420,https://localhost}
       CLIENT_LATEST_VERSION: ${CLIENT_LATEST_VERSION:-0.1.0}
       YTDLP_COOKIES_FILE: ${YTDLP_COOKIES_FILE:-}
       TMPDIR: /tmp

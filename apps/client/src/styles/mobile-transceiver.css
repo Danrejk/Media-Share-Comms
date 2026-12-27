@@ -1,12 +1,12 @@
 /* ============================================================================
- * Android Mobile Transceiver Layout (strictly scoped to html.msc-android)
- * Converts the floating desktop walkie-talkie into a full-screen, thumb-first
- * skeuomorphic smartphone transceiver while keeping desktop 100% unchanged.
+ * Mobile Transceiver Layout (interior-only + compact top knobs crown)
+ * Applies to Capacitor Android (html.msc-android) AND mobile browsers
+ * (@media (max-width: 600px)) while leaving desktop layout unchanged.
  * ========================================================================== */
 
-html.msc-android,
-html.msc-android body,
-html.msc-android #root {
+html.msc-android:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
+html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
+html.msc-android body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode) #root {
   width: 100vw;
   width: 100dvw;
   height: 100vh;
@@ -19,76 +19,44 @@ html.msc-android #root {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Full-screen shell anchored under Android status bar & above gesture bar */
+/* Edge-to-edge interior shell respecting system safe areas */
 html.msc-android .hw-wt-shell {
   --hw-wt-left-rail: 0px;
   --hw-wt-right-rail: 0px;
   width: 100%;
   height: 100%;
+  margin: 0;
   padding:
-    max(4px, env(safe-area-inset-top))
-    max(2px, env(safe-area-inset-right))
-    max(6px, env(safe-area-inset-bottom))
-    max(2px, env(safe-area-inset-left));
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   box-sizing: border-box;
-  background: linear-gradient(180deg, #101316 0%, #15181b 14%, #101316 100%);
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: #14181c;
 }
 
-/* Replace the 208px desktop sky/antenna gap with a sleek 54px hardware crown */
+/* Compact top crown keeping MASTER & SFX knobs visible with zero antenna gap */
 html.msc-android .hw-wt-top-zone {
-  height: 54px;
-  min-height: 54px;
-  margin-left: 0;
-  margin-right: 0;
-  padding: 0 10px;
+  height: 52px !important;
+  min-height: 52px !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding: 0 8px;
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-shrink: 0;
+  background: #14181c;
+  border-bottom: 1px solid #080a0c;
+  overflow: visible;
 }
 
-/* Compact stub antenna (keeps LED status + skeuomorphic silhouette, zero wasted height) */
-html.msc-android .hw-wt-antenna {
-  left: 16px;
-  bottom: -2px;
-  transform: scale(0.76);
-  transform-origin: bottom center;
-  cursor: default;
-}
-
-html.msc-android .hw-wt-antenna-mast {
-  max-height: 18px !important;
-  height: 18px !important;
-}
-
-html.msc-android .hw-wt-antenna-socket {
-  left: 16px;
-  transform: scale(0.8);
-  transform-origin: bottom center;
-}
-
-html.msc-android .hw-wt-knobs-group {
-  right: 8px;
-  bottom: -2px;
-  transform: scale(0.88);
-  transform-origin: bottom right;
-  gap: 12px;
-}
-
-html.msc-android .hw-wt-rotary-knob {
-  touch-action: none;
-}
-
-/* Full-width gunmetal body without protruding desktop rails */
-html.msc-android .hw-wt-body-wrap {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  width: 100%;
-  padding: 0 2px;
-  box-sizing: border-box;
-}
-
+/* Hide outer walkie-talkie housing, antenna, rails, bumpers, resize grips */
+html.msc-android .hw-wt-antenna,
+html.msc-android .hw-wt-antenna-socket,
 html.msc-android .hw-wt-left-rail,
 html.msc-android .hw-wt-right-rail,
 html.msc-android .hw-wt-resize-grip,
@@ -98,15 +66,179 @@ html.msc-android .hw-wt-chassis > .hw-wt-dnd-silkscreen {
   pointer-events: none !important;
 }
 
+html.msc-android .hw-wt-knobs-group {
+  position: static;
+  right: auto;
+  bottom: auto;
+  margin-left: auto;
+  padding-bottom: 2px;
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  transform: scale(0.92);
+  transform-origin: bottom right;
+}
+
+html.msc-android .hw-wt-rotary-knob {
+  touch-action: none;
+}
+
+/* Full-bleed interior body (no outer casing border, radius, padding, or shadow) */
+html.msc-android .hw-wt-body-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
 html.msc-android .hw-wt-chassis {
   flex: 1;
   width: 100%;
   min-width: 0;
   min-height: 0;
-  border-radius: 10px;
-  padding: 6px 8px 8px;
+  margin: 0 !important;
+  padding: 0;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
   box-sizing: border-box;
-  gap: 6px;
+  gap: 4px;
+}
+
+html.msc-android .hw-wt-chassis::before {
+  border-radius: 0;
+}
+
+/* Keep dual LCD bays strictly 50% / 50% */
+html.msc-android .hw-dual-lcd-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) !important;
+  gap: 4px;
+}
+
+/* Mobile browser parity (touch-only narrow viewports; never matches desktop Tauri) */
+@media (max-width: 600px) and (pointer: coarse) and (hover: none) {
+  html:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
+  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode),
+  html body:not(.overlay-mode):not(.chat-overlay-mode):not(.toast-overlay-mode):not(.subscribe-overlay-mode) #root {
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #121518;
+    overscroll-behavior: none;
+  }
+
+  html .hw-wt-shell {
+    --hw-wt-left-rail: 0px;
+    --hw-wt-right-rail: 0px;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding:
+      env(safe-area-inset-top)
+      env(safe-area-inset-right)
+      env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+    box-sizing: border-box;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: #14181c;
+  }
+
+  html .hw-wt-top-zone {
+    height: 52px !important;
+    min-height: 52px !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding: 0 8px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    background: #14181c;
+    border-bottom: 1px solid #080a0c;
+    overflow: visible;
+  }
+
+  html .hw-wt-antenna,
+  html .hw-wt-antenna-socket,
+  html .hw-wt-left-rail,
+  html .hw-wt-right-rail,
+  html .hw-wt-resize-grip,
+  html .hw-wt-bumper,
+  html .hw-wt-chassis > .hw-wt-dnd-silkscreen {
+    display: none !important;
+    pointer-events: none !important;
+  }
+
+  html .hw-wt-knobs-group {
+    position: static;
+    right: auto;
+    bottom: auto;
+    margin-left: auto;
+    padding-bottom: 2px;
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    transform: scale(0.92);
+    transform-origin: bottom right;
+  }
+
+  html .hw-wt-rotary-knob {
+    touch-action: none;
+  }
+
+  html .hw-wt-body-wrap {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  html .hw-wt-chassis {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0 !important;
+    padding: 0;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    box-sizing: border-box;
+    gap: 4px;
+  }
+
+  html .hw-wt-chassis::before {
+    border-radius: 0;
+  }
+
+  html .hw-dual-lcd-grid {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) !important;
+    gap: 4px;
+  }
 }
 
 html.msc-android header[data-tauri-drag-region] {
@@ -168,25 +300,168 @@ html.msc-android .hw-wt-mobile-side-wrap .hw-side-keys {
   gap: 4px;
 }
 
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker {
+  display: contents;
+}
+
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-key {
+  position: relative;
   flex: 1;
   width: auto;
   min-width: 0;
   height: 38px;
   padding: 0 4px;
   flex-direction: row;
+  justify-content: center;
   gap: 4px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid #07090b;
-  background: linear-gradient(180deg, #323840 0%, #1d2126 100%);
+  background: linear-gradient(180deg, #4b5460 0%, #2b313a 55%, #181c22 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 1px 2px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.72),
+    0 2px 4px rgba(0, 0, 0, 0.55);
+  transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key--amber,
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-half--bot {
+  background: linear-gradient(180deg, #4f4634 0%, #342c1f 55%, #1d1811 100%);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key--amber::before,
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-half--bot::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: #f5a623;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-sub {
+  border-radius: 8px;
+  border: 1px solid #300a08;
+  background: linear-gradient(180deg, #f0645a 0%, #d43f35 45%, #8a1d16 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 210, 205, 0.42),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.55),
+    0 2px 5px rgba(0, 0, 0, 0.6);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key:active:not(:disabled),
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key[data-pressed="true"]:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key:disabled {
+  opacity: 0.45;
+  filter: saturate(0.5);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-cap,
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-sub-cap {
+  display: none;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-mobile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  color: #cfd6dd;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-mobile-label--amber {
+  color: #ffd27d;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-mobile-label--red {
+  color: #fff0ee;
 }
 
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-key-label {
   font-size: 8.5px;
   letter-spacing: 0.04em;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap {
+  display: flex;
+  flex-shrink: 0;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  margin-left: 0;
+  width: 38px;
+  height: 38px;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1px solid #06080a;
+  background: linear-gradient(
+    180deg,
+    #4d5c6b 0%,
+    #2c3844 28%,
+    #202933 72%,
+    #121820 100%
+  );
+  color: #86d5ff;
+  box-shadow:
+    inset 0 1px 0 rgba(180, 226, 255, 0.28),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.78),
+    0 2px 5px rgba(0, 0, 0, 0.6);
+  transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #86d5ff 0%, #48b4f5 55%, #2a85bf 100%);
+  box-shadow: 0 0 5px rgba(72, 180, 245, 0.35);
+  pointer-events: none;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat:active:not(:disabled),
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat[data-pressed="true"]:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat:disabled {
+  opacity: 0.42;
+  filter: saturate(0.45);
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat-collar,
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat-cap {
+  display: none;
+}
+
+html.msc-android .hw-wt-chassis-silk,
+html.msc-android .hw-wt-repeat-silkscreen {
+  display: none;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat-mobile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 html.msc-android .hw-wt-mobile-dnd {
@@ -212,16 +487,6 @@ html.msc-android .hw-wt-mobile-dnd.is-active {
   border-color: #d43f35;
   color: #ff9c95;
   background: linear-gradient(180deg, #4b1d1a 0%, #2b110f 100%);
-}
-
-html.msc-android .hw-wt-hud-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 0 8px;
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
 }
 
 html.msc-android .hw-key {

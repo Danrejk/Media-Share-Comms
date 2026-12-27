@@ -144,9 +144,13 @@ function systemPrefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && Boolean(document.hidden);
+}
+
 /**
  * Emits occasional, randomized hologram glitch bursts (mostly split-slice tears)
- * and sleeps with zero overhead between bursts.
+ * and sleeps with zero overhead between bursts or while the document is hidden.
  */
 export function useHoloGlitch(
   enabled: boolean,
@@ -160,36 +164,48 @@ export function useHoloGlitch(
     options?.doubleBurstChance ?? DEFAULT_DOUBLE_BURST_CHANCE;
 
   useEffect(() => {
+    const clearFrame = () => setFrame((prev) => (prev === null ? prev : null));
     if (!enabled || systemPrefersReducedMotion()) {
-      setFrame(null);
+      clearFrame();
       return;
     }
 
     let cancelled = false;
     let timerId: number | null = null;
 
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
     const scheduleNextBurst = () => {
-      if (cancelled) {
+      if (cancelled || isDocumentHidden()) {
         return;
       }
+      clearTimer();
       const waitMs = pickNextGlitchDelayMs({
         minDelayMs,
         maxDelayMs,
         doubleBurstChance,
       });
       timerId = window.setTimeout(() => {
-        if (cancelled) {
+        timerId = null;
+        if (cancelled || isDocumentHidden()) {
+          clearFrame();
           return;
         }
         const burst = createHoloGlitchBurst({ maxShiftPx });
         let idx = 0;
         const playStep = () => {
-          if (cancelled) {
+          if (cancelled || isDocumentHidden()) {
+            clearFrame();
             return;
           }
           const current = burst[idx];
           if (!current) {
-            setFrame(null);
+            clearFrame();
             scheduleNextBurst();
             return;
           }
@@ -201,14 +217,34 @@ export function useHoloGlitch(
       }, waitMs);
     };
 
+    const handleVisibilityChange = () => {
+      if (cancelled) {
+        return;
+      }
+      if (isDocumentHidden()) {
+        clearTimer();
+        clearFrame();
+      } else if (timerId === null) {
+        scheduleNextBurst();
+      }
+    };
+
+    const canListenVisibility =
+      typeof document !== "undefined" &&
+      typeof document.addEventListener === "function";
+    if (canListenVisibility) {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
     scheduleNextBurst();
 
     return () => {
       cancelled = true;
-      if (timerId !== null) {
-        window.clearTimeout(timerId);
+      clearTimer();
+      if (canListenVisibility) {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
-      setFrame(null);
+      clearFrame();
     };
   }, [enabled, maxShiftPx, minDelayMs, maxDelayMs, doubleBurstChance]);
 

@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import type { RoomMember, RoomSummary } from "@media-share/shared";
 import { LedPip } from "../hardware/LedPip";
 import { TactileKey } from "../hardware/TactileKey";
@@ -13,7 +14,7 @@ export interface TopFaceplateProps {
   onOpenCreateRoom: () => void;
 }
 
-export function TopFaceplate({
+export const TopFaceplate = memo(function TopFaceplate({
   rooms,
   joinedRoomIds,
   activeRoom,
@@ -23,7 +24,10 @@ export function TopFaceplate({
   onSelectRoom,
   onOpenCreateRoom,
 }: TopFaceplateProps) {
-  const joinedRooms = rooms.filter((room) => joinedRoomIds.includes(room.id));
+  const joinedRooms = useMemo(() => {
+    const joinedSet = new Set(joinedRoomIds);
+    return rooms.filter((room) => joinedSet.has(room.id));
+  }, [rooms, joinedRoomIds]);
   const canCycle = joinedRooms.length > 1;
   const activeIndex = activeRoom
     ? joinedRooms.findIndex((room) => room.id === activeRoom.id)
@@ -174,4 +178,4 @@ export function TopFaceplate({
       </TactileKey>
     </div>
   );
-}
+});

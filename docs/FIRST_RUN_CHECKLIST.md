@@ -98,7 +98,6 @@ Przejdź poniższe punkty na docelowym komputerze z dwoma kontami (albo samemu z
 - [ ] **Cięcie i status `media:status`:** po wysłaniu linku widać etapy (`downloading` -> `transcoding` -> `sanitizing` -> `enqueued`) i w trakcie odtwarzania klipu działa synchronizacja czasu.
 - [ ] **Kultura kolejki:** własny oczekujący klip w kolejce ma przycisk **Anuluj** (`DELETE`), a podczas odtwarzania aktywny jest przycisk **Vote-skip (`X/Y`)**.
 - [ ] **Nudge (Szturchnij) i osobny suwak SFX:** kliknięcie **Szturchnij** lekko trzęsie oknem odbiorców online i gra dźwięk powiadomienia na poziomie suwaka **SFX** (niezależnym od głośności klipów); drugie kliknięcie przed upływem 30s jest zablokowane cooldownem; odbiorca w trybie **AFK** nie dostaje ani dźwięku, ani potrząśnięcia.
-- [ ] **Motywy Vista Glass / Dark Aero:** przełączenie motywu w dolnym pasku natychmiast zmienia wygląd głównego okna, okna `overlay` oraz nakładki `chat_overlay`, i zapamiętuje wybór po restarcie.
 - [ ] **Panel Admin / Diagnostyka i Admin Push:** zweryfikuj widoczność pingu (`RTT`), `Δt` (`clockOffsetMs`), wersji klienta, paska zużycia dysku (`X MB / 2 GB`), ręcznego przycisku czyszczenia, listy banów z przyciskiem **Odbanuj** oraz sekcji **Aktualizacje klienta (Push do znajomych)**.
 
 ### 5. Szybkie wysyłanie z eksploratora plików (Menu PPM / CLI)

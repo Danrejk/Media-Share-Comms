@@ -24,18 +24,36 @@ export function isAndroidOverlayWebview(): boolean {
   }
   try {
     const params = new URLSearchParams(window.location.search);
-    return params.get("platform") === "android";
+    const win = params.get("window");
+    return params.get("platform") === "android" && win !== "bg-radio";
   } catch {
     return false;
   }
 }
 
 export function isAndroidMobile(): boolean {
+  if (typeof window !== "undefined" && "__MSC_BG_RADIO__" in window) {
+    return true;
+  }
   const cap = getCapacitorGlobal();
   if (cap?.isNativePlatform?.() && cap.getPlatform?.() === "android") {
     return true;
   }
   return false;
+}
+
+export function isAndroidHeadlessRadio(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  if ("__MSC_BG_RADIO__" in window) {
+    return true;
+  }
+  try {
+    return new URLSearchParams(window.location.search).get("window") === "bg-radio";
+  } catch {
+    return false;
+  }
 }
 
 export function isAndroidRuntime(): boolean {

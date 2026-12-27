@@ -338,8 +338,8 @@ fn place_subscribe_overlay(
     };
     let scale = display_scale * ui_scale;
 
-    let width = ((f64::from(SUBSCRIBE_OVERLAY_WIDTH_LOGICAL) * scale).round() as u32).max(1);
-    let height = ((f64::from(SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL) * scale).round() as u32).max(1);
+    let width = ((f64::from(SUBSCRIBE_OVERLAY_WIDTH_LOGICAL) * scale).ceil() as u32).max(1);
+    let height = ((f64::from(SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL) * scale).ceil() as u32).max(1);
     let margin = (f64::from(SUBSCRIBE_OVERLAY_MARGIN_LOGICAL) * scale).round() as i32;
     let main_rect = main_window_rect(app, monitor);
     let (x, y) = compute_random_subscribe_position(
@@ -394,13 +394,14 @@ fn create_subscribe_overlay_window(app: &AppHandle, label: &str) -> Result<Webvi
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = builder.additional_browser_args(crate::memory::WINDOWS_WEBVIEW2_BROWSER_ARGS);
 
     let window = builder
         .build()
         .map_err(|err| format!("Failed to create subscribe overlay window '{label}': {err}"))?;
 
     configure_webview_autoplay(&window);
+    crate::memory::apply_auxiliary_webview_low_memory(&window);
     configure_overlay_no_focus_steal(&window);
     let _ = window.set_always_on_top(true);
     let _ = window.set_skip_taskbar(true);
@@ -484,8 +485,6 @@ pub fn push_subscribe_overlay(
         .collect();
 
     let effect_window = create_subscribe_overlay_window(app, &label)?;
-    let ui_scale = crate::ui_scale::current_scale(app);
-    let _ = effect_window.set_zoom(ui_scale);
     let rect = place_subscribe_overlay(&effect_window, app, seq, &occupied);
     state.active.lock().unwrap_or_else(|e| e.into_inner()).insert(
         label.clone(),
@@ -495,8 +494,6 @@ pub fn push_subscribe_overlay(
         },
     );
 
-    let _ = effect_window.set_always_on_top(true);
-    let _ = effect_window.set_skip_taskbar(true);
     if let Err(err) = show_click_through_overlay_without_focus(&effect_window) {
         state.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
         schedule_window_destroy(app.clone(), label);
@@ -509,6 +506,24 @@ pub fn push_subscribe_overlay(
     }
 
     Ok(())
+}
+
+fn remove_active_subscribe_window(state: &SubscribeOverlayState, label: &str) -> bool {
+    let _guard = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+    active.remove(label).is_some()
+}
+
+/// Removes a destroyed subscribe effect window from `active` immediately so it
+/// never keeps occupying a slot against `MAX_CONCURRENT_SUBSCRIBE_WINDOWS`.
+pub fn handle_subscribe_overlay_window_destroyed(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<SubscribeOverlayState>() else {
+        return;
+    };
+    let _ = remove_active_subscribe_window(&state, label);
 }
 
 /// Hides and destroys the active subscribe effect window and clears pending
@@ -699,5 +714,38 @@ mod tests {
         // Still clamped to a valid monitor corner.
         assert!(x == SUBSCRIBE_OVERLAY_MARGIN_LOGICAL || x + SUBSCRIBE_OVERLAY_WIDTH_LOGICAL as i32 <= 1920);
         assert!(y == SUBSCRIBE_OVERLAY_MARGIN_LOGICAL || y + SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL as i32 <= 1080);
+    }
+
+    #[test]
+    fn destroyed_subscribe_cleanup_removes_only_matching_label() {
+        let state = SubscribeOverlayState::default();
+        let rect = Rect {
+            x: 10,
+            y: 20,
+            width: SUBSCRIBE_OVERLAY_WIDTH_LOGICAL,
+            height: SUBSCRIBE_OVERLAY_HEIGHT_LOGICAL,
+        };
+        {
+            let mut active = state.active.lock().unwrap();
+            active.insert(
+                "subscribe_overlay_1".to_string(),
+                ActiveSubscribeWindow {
+                    trigger: serde_json::json!({ "id": 1 }),
+                    rect,
+                },
+            );
+            active.insert(
+                "subscribe_overlay_2".to_string(),
+                ActiveSubscribeWindow {
+                    trigger: serde_json::json!({ "id": 2 }),
+                    rect,
+                },
+            );
+        }
+
+        assert!(remove_active_subscribe_window(&state, "subscribe_overlay_1"));
+        assert!(!remove_active_subscribe_window(&state, "subscribe_overlay_1"));
+        assert_eq!(state.active.lock().unwrap().len(), 1);
+        assert!(state.active.lock().unwrap().contains_key("subscribe_overlay_2"));
     }
 }

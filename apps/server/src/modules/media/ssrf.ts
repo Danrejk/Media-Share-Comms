@@ -1,10 +1,11 @@
 import { lookup as dnsLookupPromises } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
-  allowedMediaUrlSchema,
   detectMediaProvider,
   type MediaProvider,
 } from "@media-share/shared";
+
+const MAX_MEDIA_URL_LENGTH = 2048;
 
 export interface DnsLookupAddress {
   address: string;
@@ -351,8 +352,7 @@ export async function assertSafeMediaUrl(
     );
   }
 
-  const schemaResult = allowedMediaUrlSchema.safeParse(trimmed);
-  if (!schemaResult.success) {
+  if (trimmed.length === 0 || trimmed.length > MAX_MEDIA_URL_LENGTH) {
     throw new SsrfError(
       "SSRF_BLOCKED",
       "URL host is not in the supported media provider allowlist",
@@ -488,6 +488,7 @@ export interface ResolveSafeRedirectsOptions {
   fetchFn?: RedirectFetchFn;
   maxHops?: number;
   hopTimeoutMs?: number;
+  initialSafe?: SafeMediaUrl;
 }
 
 /**
@@ -509,7 +510,8 @@ export async function resolveSafeMediaRedirects(
   const maxHops = options.maxHops ?? MAX_REDIRECT_HOPS;
   const hopTimeoutMs = options.hopTimeoutMs ?? REDIRECT_HOP_TIMEOUT_MS;
 
-  let current = await assertSafeMediaUrl(rawUrl, dnsLookup);
+  let current =
+    options.initialSafe ?? (await assertSafeMediaUrl(rawUrl, dnsLookup));
   const visited = new Set<string>([current.href]);
 
   for (let hop = 0; hop <= maxHops; hop++) {

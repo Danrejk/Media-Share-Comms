@@ -33,6 +33,7 @@ export interface RealtimeWsCallbacks {
 }
 
 const SYNC_PING_INTERVAL_MS = 15_000;
+export const SYNC_WATCHDOG_TIMEOUT_MS = 20_000;
 
 export class RealtimeWsClient {
   private readonly serverBaseUrl: string;
@@ -44,6 +45,9 @@ export class RealtimeWsClient {
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private syncIntervalTimer: number | null = null;
+  private pongWatchdogTimer: number | null = null;
+  private lastServerMessageAtMs = 0;
+  private serverMessageSeq = 0;
   private burstSyncTimers: number[] = [];
   private onlineListener: (() => void) | null = null;
 
@@ -81,6 +85,27 @@ export class RealtimeWsClient {
     }
     this.clearTimers();
     this.openSocket(true);
+  }
+
+  pingNow(): void {
+    this.checkLiveness();
+  }
+
+  checkLiveness(): void {
+    if (this.closedManually) {
+      return;
+    }
+    if (
+      !this.ws ||
+      (this.ws.readyState !== WebSocket.OPEN &&
+        this.ws.readyState !== WebSocket.CONNECTING)
+    ) {
+      this.retryNow();
+      return;
+    }
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.sendSyncPing();
+    }
   }
 
   disconnect(): void {
@@ -183,6 +208,9 @@ export class RealtimeWsClient {
       }
 
       const msg = parsed.data;
+      this.lastServerMessageAtMs = Date.now();
+      this.serverMessageSeq += 1;
+      this.clearPongWatchdog();
       if (msg.type === "auth:ok") {
         this.reconnectAttempt = 0;
         this.callbacks.onReconnectStateChange?.(null);
@@ -246,10 +274,57 @@ export class RealtimeWsClient {
   }
 
   private sendSyncPing(): void {
-    this.send({
+    const sent = this.send({
       type: "sync:ping",
       clientTimeMs: Date.now(),
     });
+    if (sent) {
+      this.armPongWatchdog();
+    }
+  }
+
+  private armPongWatchdog(): void {
+    if (this.pongWatchdogTimer !== null) {
+      return;
+    }
+    const pingMessageSeq = this.serverMessageSeq;
+    this.pongWatchdogTimer = globalThis.setTimeout(() => {
+      this.pongWatchdogTimer = null;
+      if (this.closedManually) {
+        return;
+      }
+      if (this.serverMessageSeq > pingMessageSeq) {
+        return;
+      }
+      this.forceReconnectZombieSocket();
+    }, SYNC_WATCHDOG_TIMEOUT_MS) as unknown as number;
+  }
+
+  private clearPongWatchdog(): void {
+    if (this.pongWatchdogTimer !== null) {
+      globalThis.clearTimeout(this.pongWatchdogTimer);
+      this.pongWatchdogTimer = null;
+    }
+  }
+
+  private forceReconnectZombieSocket(): void {
+    const stale = this.ws;
+    this.ws = null;
+    this.clearSyncTimers();
+    if (stale) {
+      stale.onopen = null;
+      stale.onmessage = null;
+      stale.onerror = null;
+      stale.onclose = null;
+      try {
+        stale.close(4000, "pong_timeout");
+      } catch {
+        // Ignore close errors on zombie socket.
+      }
+    }
+    if (!this.closedManually) {
+      this.openSocket(true);
+    }
   }
 
   private scheduleReconnect(): void {
@@ -293,6 +368,7 @@ export class RealtimeWsClient {
   }
 
   private clearSyncTimers(): void {
+    this.clearPongWatchdog();
     if (this.syncIntervalTimer !== null) {
       window.clearInterval(this.syncIntervalTimer);
       this.syncIntervalTimer = null;

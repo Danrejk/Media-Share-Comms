@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { MouseEvent, PointerEvent } from "react";
 import { nativeBridge } from "../services/nativeBridge";
 import { isAndroidMobile } from "../services/platform";
-import { retroSounds } from "../services/retroSounds";
+import { soundEffects } from "../services/soundEffects";
 
 export const LONG_PRESS_LIVE_TOGGLE_MS = 450;
 export const LIVE_TOGGLE_DEBOUNCE_MS = 700;
@@ -52,7 +52,7 @@ export function useLongPressLiveToggle(
         if (isAndroidMobile()) {
           void nativeBridge.triggerHaptic("heavy");
         }
-        retroSounds.playClick();
+        soundEffects.playClick();
         onToggle();
       }, LONG_PRESS_LIVE_TOGGLE_MS);
     },
@@ -70,7 +70,7 @@ export function useLongPressLiveToggle(
         return;
       }
       lastToggleAtRef.current = now;
-      retroSounds.playClick();
+      soundEffects.playClick();
       onToggle();
     },
     [disabled, onToggle],

@@ -197,6 +197,7 @@ export function TalkingAvatar({
         <img
           src={effectiveClosed}
           alt={alt}
+          decoding="async"
           draggable={false}
           onError={() => {
             if (effectiveClosed !== getDefaultAvatarUrl("closed")) {
@@ -218,6 +219,7 @@ export function TalkingAvatar({
           src={effectiveOpen}
           alt=""
           aria-hidden="true"
+          decoding="async"
           draggable={false}
           onError={() => {
             if (effectiveOpen !== getDefaultAvatarUrl("open")) {
@@ -240,6 +242,7 @@ export function TalkingAvatar({
             src={activeFrameUrl}
             alt=""
             aria-hidden="true"
+            decoding="async"
             draggable={false}
             className="hud-vox-holo-ghost"
           />
@@ -249,6 +252,7 @@ export function TalkingAvatar({
             src={activeFrameUrl}
             alt=""
             aria-hidden="true"
+            decoding="async"
             draggable={false}
             className="hud-vox-holo-slice"
             style={{

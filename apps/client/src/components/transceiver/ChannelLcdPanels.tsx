@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type {
   ActivePresenceStatus,
   ClientDeviceKind,
@@ -22,7 +22,7 @@ export interface ChannelMembersLcdPanelProps {
   onLogout: () => void;
 }
 
-export function ChannelMembersLcdPanel({
+export const ChannelMembersLcdPanel = memo(function ChannelMembersLcdPanel({
   currentUser,
   presence,
   activeRoom,
@@ -261,7 +261,7 @@ export function ChannelMembersLcdPanel({
       </div>
     </div>
   );
-}
+});
 
 export interface ChannelListLcdPanelProps {
   currentUser: UserPublic;
@@ -274,7 +274,7 @@ export interface ChannelListLcdPanelProps {
   onOpenCreateRoom: () => void;
 }
 
-export function ChannelListLcdPanel({
+export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
   currentUser,
   rooms,
   joinedRoomIds,
@@ -287,7 +287,7 @@ export function ChannelListLcdPanel({
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(
     null,
   );
-  const joinedSet = new Set(joinedRoomIds);
+  const joinedSet = useMemo(() => new Set(joinedRoomIds), [joinedRoomIds]);
 
   return (
     <div
@@ -606,4 +606,4 @@ export function ChannelListLcdPanel({
       </div>
     </div>
   );
-}
+});

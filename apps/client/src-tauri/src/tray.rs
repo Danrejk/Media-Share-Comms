@@ -14,6 +14,7 @@ pub const TRAY_ID: &str = "media-share-comms-tray";
 pub const TRAY_ACTION_EVENT: &str = "tray:action";
 
 pub const MENU_ID_TOGGLE_WINDOW: &str = "tray_toggle_window";
+pub const MENU_ID_REPLAY_LAST: &str = "tray_replay_last";
 pub const MENU_ID_TOGGLE_MUTE: &str = "tray_toggle_mute";
 pub const MENU_ID_TOGGLE_AFK: &str = "tray_toggle_afk";
 pub const MENU_ID_CHECK_UPDATES: &str = "tray_check_updates";
@@ -33,6 +34,7 @@ pub enum PresenceStatus {
 pub enum TrayActionEvent {
     ToggleMute,
     SetPresence { status: PresenceStatus },
+    ReplayLast,
     CheckUpdates,
     FocusMain,
     RequestQuit,
@@ -161,6 +163,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let replay_last_item = MenuItem::with_id(
+        app,
+        MENU_ID_REPLAY_LAST,
+        "Powtórz ostatni klip (Repeat)",
+        true,
+        None::<&str>,
+    )?;
     let mute_item = CheckMenuItem::with_id(
         app,
         MENU_ID_TOGGLE_MUTE,
@@ -191,6 +200,7 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &toggle_window_item,
+            &replay_last_item,
             &mute_item,
             &afk_item,
             &check_updates_item,
@@ -219,6 +229,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_ID_TOGGLE_WINDOW => {
                 toggle_main_window(app);
+            }
+            MENU_ID_REPLAY_LAST => {
+                let _ = app.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    TRAY_ACTION_EVENT,
+                    &TrayActionEvent::ReplayLast,
+                );
             }
             MENU_ID_TOGGLE_MUTE => {
                 let Some(state) = app.try_state::<TrayState>() else {
@@ -316,6 +333,23 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn should_update_presence(prev: PresenceStatus, next: PresenceStatus) -> bool {
+    prev != next
+}
+
+fn should_update_volume(
+    prev_volume: f64,
+    prev_muted: bool,
+    next_volume: f64,
+    next_muted: bool,
+) -> (bool, bool) {
+    let muted_changed = prev_muted != next_muted;
+    let percent_changed =
+        normalize_volume_percent(prev_volume) != normalize_volume_percent(next_volume);
+    let tooltip_changed = muted_changed || (!next_muted && percent_changed);
+    (muted_changed, tooltip_changed)
+}
+
 /// Syncs presence status from the main UI into the system tray without emitting `tray:action`.
 pub fn set_presence_in_tray(app: &AppHandle, status: PresenceStatus) -> Result<(), String> {
     let Some(state) = app.try_state::<TrayState>() else {
@@ -323,6 +357,9 @@ pub fn set_presence_in_tray(app: &AppHandle, status: PresenceStatus) -> Result<(
     };
     let updated = {
         let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if !should_update_presence(guard.presence, status) {
+            return Ok(());
+        }
         guard.presence = status;
         *guard
     };
@@ -343,21 +380,30 @@ pub fn set_volume_in_tray(app: &AppHandle, volume: f64, muted: bool) -> Result<(
     let Some(state) = app.try_state::<TrayState>() else {
         return Ok(());
     };
-    let updated = {
+    let (muted_changed, tooltip_changed, updated) = {
         let mut guard = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let (muted_changed, tooltip_changed) =
+            should_update_volume(guard.volume, guard.muted, volume, muted);
         guard.volume = volume;
         guard.muted = muted;
-        *guard
+        (muted_changed, tooltip_changed, *guard)
     };
-    let mute_item = {
-        let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|h| h.mute_item.clone())
-    };
-    if let Some(item) = mute_item {
-        item.set_checked(updated.muted)
-            .map_err(|err| format!("Failed to update tray mute item: {err}"))?;
+    if !muted_changed && !tooltip_changed {
+        return Ok(());
     }
-    refresh_tray_tooltip(app, updated);
+    if muted_changed {
+        let mute_item = {
+            let guard = state.handles.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|h| h.mute_item.clone())
+        };
+        if let Some(item) = mute_item {
+            item.set_checked(updated.muted)
+                .map_err(|err| format!("Failed to update tray mute item: {err}"))?;
+        }
+    }
+    if tooltip_changed {
+        refresh_tray_tooltip(app, updated);
+    }
     Ok(())
 }
 
@@ -383,6 +429,10 @@ mod tests {
                     status: PresenceStatus::Online,
                 },
                 serde_json::json!({ "type": "set_presence", "status": "online" }),
+            ),
+            (
+                TrayActionEvent::ReplayLast,
+                serde_json::json!({ "type": "replay_last" }),
             ),
             (
                 TrayActionEvent::CheckUpdates,
@@ -428,5 +478,27 @@ mod tests {
         assert_eq!(normalize_volume_percent(150.0), 100);
         assert_eq!(normalize_volume_percent(-10.0), 0);
         assert_eq!(normalize_volume_percent(f64::NAN), 0);
+    }
+
+    #[test]
+    fn deduplicates_tray_presence_and_volume_updates() {
+        assert!(!should_update_presence(
+            PresenceStatus::Online,
+            PresenceStatus::Online
+        ));
+        assert!(should_update_presence(
+            PresenceStatus::Online,
+            PresenceStatus::Afk
+        ));
+
+        // Unchanged rounded percentage and mute state -> skip both IPCs.
+        assert_eq!(should_update_volume(0.851, false, 0.854, false), (false, false));
+        // Rounded percentage changed while unmuted -> refresh tooltip only.
+        assert_eq!(should_update_volume(0.85, false, 0.86, false), (false, true));
+        // Volume changed while muted -> tooltip stays "Wyciszony", skip both IPCs.
+        assert_eq!(should_update_volume(0.85, true, 0.20, true), (false, false));
+        // Mute toggled -> update check item and tooltip.
+        assert_eq!(should_update_volume(0.20, true, 0.20, false), (true, true));
+        assert_eq!(should_update_volume(0.50, false, 0.50, true), (true, true));
     }
 }

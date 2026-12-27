@@ -137,12 +137,14 @@ fn create_toast_overlay_window(app: &AppHandle, label: &str) -> Result<WebviewWi
     .disable_drag_drop_handler();
 
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = builder.additional_browser_args(crate::memory::WINDOWS_WEBVIEW2_BROWSER_ARGS);
 
     let window = builder
         .build()
         .map_err(|err| format!("Failed to create toast overlay window '{label}': {err}"))?;
 
+    crate::overlay::configure_webview_autoplay(&window);
+    crate::memory::apply_auxiliary_webview_low_memory(&window);
     configure_overlay_no_focus_steal(&window);
     let _ = window.set_always_on_top(true);
     let _ = window.set_skip_taskbar(true);
@@ -193,10 +195,6 @@ pub fn get_toast_overlay_items(
         .map(|g| g.clone())
         .unwrap_or_default();
     if !items.is_empty() {
-        let ui_scale = crate::ui_scale::current_scale(app);
-        place_toast_overlay_top_right(window, ui_scale);
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_skip_taskbar(true);
         let _ = show_click_through_overlay_without_focus(window);
     }
     items
@@ -236,34 +234,64 @@ pub fn push_toast_overlay(app: &AppHandle, payload: serde_json::Value) -> Result
         .unwrap_or_else(|e| e.into_inner())
         .clone();
 
-    let (label, toast_window) = if let Some(lbl) = existing_label {
+    let (label, toast_window, was_newly_created) = if let Some(lbl) = existing_label {
         if let Some(win) = app.get_webview_window(&lbl) {
-            (lbl, win)
+            (lbl, win, false)
         } else {
             let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let new_label = format!("{TOAST_OVERLAY_LABEL_PREFIX}{seq}");
             let win = create_toast_overlay_window(app, &new_label)?;
             *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(new_label.clone());
-            (new_label, win)
+            (new_label, win, true)
         }
     } else {
         let seq = state.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let new_label = format!("{TOAST_OVERLAY_LABEL_PREFIX}{seq}");
         let win = create_toast_overlay_window(app, &new_label)?;
         *state.active_label.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_label.clone());
-        (new_label, win)
+        (new_label, win, true)
     };
 
-    let ui_scale = crate::ui_scale::current_scale(app);
-    place_toast_overlay_top_right(&toast_window, ui_scale);
-    let _ = toast_window.set_always_on_top(true);
-    let _ = toast_window.set_skip_taskbar(true);
+    if !was_newly_created {
+        let ui_scale = crate::ui_scale::current_scale(app);
+        place_toast_overlay_top_right(&toast_window, ui_scale);
+        let _ = toast_window.set_always_on_top(true);
+        let _ = toast_window.set_skip_taskbar(true);
+    }
     show_click_through_overlay_without_focus(&toast_window)?;
 
     let _ = app.emit_to(&label, TOAST_OVERLAY_PUSH_EVENT, &payload);
 
     Ok(())
+}
+
+fn clear_toast_overlay_if_active(state: &ToastOverlayState, label: &str) -> bool {
+    let _guard = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut active = state
+        .active_label
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if active.as_deref() != Some(label) {
+        return false;
+    }
+    if let Ok(mut pending) = state.pending_toasts.lock() {
+        pending.clear();
+    }
+    active.take();
+    true
+}
+
+/// Cleans up toast overlay tracking when the OS/compositor destroys the window,
+/// guarding against late `Destroyed` events from superseded windows.
+pub fn handle_toast_overlay_window_destroyed(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<ToastOverlayState>() else {
+        return;
+    };
+    let _ = clear_toast_overlay_if_active(&state, label);
 }
 
 /// Clears active presence toast items, hides the toast overlay immediately,
@@ -359,5 +387,27 @@ mod tests {
             compute_top_right_toast_position(tiny_monitor, 336, 360, 12),
             (100, 50)
         );
+    }
+
+    #[test]
+    fn destroyed_toast_cleanup_ignores_stale_labels() {
+        let state = ToastOverlayState::default();
+        *state.active_label.lock().unwrap() = Some("toast_overlay_2".to_string());
+        state
+            .pending_toasts
+            .lock()
+            .unwrap()
+            .push(serde_json::json!({ "id": "t1" }));
+
+        assert!(!clear_toast_overlay_if_active(&state, "toast_overlay_1"));
+        assert_eq!(
+            state.active_label.lock().unwrap().as_deref(),
+            Some("toast_overlay_2")
+        );
+        assert_eq!(state.pending_toasts.lock().unwrap().len(), 1);
+
+        assert!(clear_toast_overlay_if_active(&state, "toast_overlay_2"));
+        assert!(state.active_label.lock().unwrap().is_none());
+        assert!(state.pending_toasts.lock().unwrap().is_empty());
     }
 }

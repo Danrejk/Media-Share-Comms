@@ -4,6 +4,20 @@ import {
   MAX_VOICE_FILE_SIZE_BYTES,
   MAX_VOICE_FILE_SIZE_MB,
 } from "@media-share/shared";
+import type {
+  MediaProcessingStage,
+  MediaProcessingStatus,
+} from "@media-share/shared";
+
+export interface ActiveMediaJob {
+  jobId: string;
+  roomId: string;
+  status: MediaProcessingStatus;
+  stage?: MediaProcessingStage;
+  title?: string;
+  errorMessage?: string;
+  updatedAtMs: number;
+}
 
 export type UploadBatchKind = "media" | "voice";
 export type UploadBatchStatus =

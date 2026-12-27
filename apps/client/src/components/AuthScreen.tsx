@@ -11,7 +11,7 @@ import {
   apiClient,
   isServerUnavailableError,
 } from "../services/apiClient";
-import { retroSounds } from "../services/retroSounds";
+import { soundEffects } from "../services/soundEffects";
 import { ServerWaiter } from "../services/serverWaiter";
 import type { ServerWaiterState } from "../services/serverWaiter";
 import {
@@ -203,7 +203,7 @@ export function AuthScreen({
             password: attempt.payload.password,
           });
           stopManualWaiter();
-          retroSounds.playSuccess();
+          soundEffects.playSuccess();
           onAuthenticated(attempt.serverUrl, result);
         } catch (err) {
           if (isServerUnavailableError(err)) {
@@ -211,7 +211,7 @@ export function AuthScreen({
             return;
           }
           stopManualWaiter();
-          retroSounds.playErrorBonk();
+          soundEffects.playError();
           if (err instanceof ApiClientError) {
             setError(err.message);
           } else {
@@ -267,7 +267,7 @@ export function AuthScreen({
     try {
       normalizedUrl = normalizeServerBaseUrl(serverUrl);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setError(err instanceof Error ? err.message : "Nieprawidłowy adres serwera.");
       return;
     }
@@ -278,7 +278,7 @@ export function AuthScreen({
         password,
       });
       if (!check.success) {
-        retroSounds.playErrorBonk();
+        soundEffects.playError();
         setError(check.error.issues[0]?.message ?? "Sprawdź login i hasło.");
         return;
       }
@@ -290,7 +290,7 @@ export function AuthScreen({
           username: check.data.username,
           password: check.data.password,
         });
-        retroSounds.playSuccess();
+        soundEffects.playSuccess();
         onAuthenticated(normalizedUrl, result);
       } catch (err) {
         if (isServerUnavailableError(err)) {
@@ -301,7 +301,7 @@ export function AuthScreen({
           });
           return;
         }
-        retroSounds.playErrorBonk();
+        soundEffects.playError();
         if (err instanceof ApiClientError) {
           setError(err.message);
         } else {
@@ -319,7 +319,7 @@ export function AuthScreen({
       serverPassword,
     });
     if (!check.success) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setError(check.error.issues[0]?.message ?? "Sprawdź pola rejestracji.");
       return;
     }
@@ -331,7 +331,7 @@ export function AuthScreen({
         username: check.data.username,
         password: check.data.password,
       });
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onAuthenticated(normalizedUrl, result);
     } catch (err) {
       if (isServerUnavailableError(err)) {
@@ -342,7 +342,7 @@ export function AuthScreen({
         });
         return;
       }
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       if (err instanceof ApiClientError) {
         setError(err.message);
       } else {
@@ -472,7 +472,7 @@ export function AuthScreen({
                   disabled={activeWait.checking}
                   style={{ flex: 1, minHeight: 34 }}
                   onClick={() => {
-                    retroSounds.playClick();
+                    soundEffects.playClick();
                     if (activeWait.kind === "startup") {
                       onRetryStartupNow();
                     } else {
@@ -487,7 +487,7 @@ export function AuthScreen({
                   variant="default"
                   style={{ flex: 1, minHeight: 34 }}
                   onClick={() => {
-                    retroSounds.playClick();
+                    soundEffects.playClick();
                     if (activeWait.kind === "startup") {
                       onCancelStartupWait();
                     } else {
@@ -511,7 +511,7 @@ export function AuthScreen({
                   active={tab === "login"}
                   led={tab === "login" ? "amber" : "off"}
                   onClick={() => {
-                    retroSounds.playClick();
+                    soundEffects.playClick();
                     setTab("login");
                     setError(null);
                   }}
@@ -525,7 +525,7 @@ export function AuthScreen({
                   active={tab === "register"}
                   led={tab === "register" ? "amber" : "off"}
                   onClick={() => {
-                    retroSounds.playClick();
+                    soundEffects.playClick();
                     setTab("register");
                     setError(null);
                   }}
@@ -558,7 +558,7 @@ export function AuthScreen({
                     className="hw-input"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="np. FreddiFan"
+                    placeholder="np. Operator01"
                     autoComplete="username"
                     minLength={3}
                     maxLength={24}

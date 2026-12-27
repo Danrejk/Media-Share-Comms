@@ -417,61 +417,89 @@ export function registerAuthRoutes(
     }
   });
 
-  app.get("/api/avatars/:userId/:phase", async (request, reply) => {
-    const auth = await authBridge.authenticateRequest(request);
-    if (!auth) {
-      return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
-    }
-
-    if (!ctx) {
-      return sendApiError(
-        reply,
-        503,
-        "STORAGE_UNAVAILABLE",
-        "Avatar storage is not configured",
-      );
-    }
-
-    const params = request.params as { userId?: string; phase?: string };
-    const userIdParsed = uuidSchema.safeParse(params.userId);
-    const phaseParsed = avatarPhaseSchema.safeParse(params.phase);
-    if (!userIdParsed.success || !phaseParsed.success) {
-      return sendApiError(reply, 400, "VALIDATION_ERROR", "Invalid avatar path");
-    }
-
-    const filePath = await authService.getAvatarFilePath(
-      userIdParsed.data,
-      phaseParsed.data,
-    );
-    if (!filePath) {
-      return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar not set");
-    }
-
-    let absolutePath: string;
-    try {
-      absolutePath = resolveAvatarAbsolutePath(
-        ctx.env.MEDIA_STORAGE_DIR,
-        filePath,
-      );
-      await stat(absolutePath);
-    } catch (err: unknown) {
-      if (err instanceof StoragePathError) {
-        return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar not found");
+  app.route({
+    method: ["GET", "HEAD"],
+    url: "/api/avatars/:userId/:phase",
+    handler: async (request, reply) => {
+      const auth = await authBridge.authenticateRequest(request);
+      if (!auth) {
+        return sendApiError(reply, 401, "UNAUTHORIZED", "Authentication required");
       }
-      return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar file missing");
-    }
 
-    const query = request.query as { v?: string };
-    const cacheControl = query.v
-      ? "private, max-age=31536000, immutable"
-      : "private, max-age=60";
+      if (!ctx) {
+        return sendApiError(
+          reply,
+          503,
+          "STORAGE_UNAVAILABLE",
+          "Avatar storage is not configured",
+        );
+      }
 
-    reply
-      .header("Content-Type", mimeTypeFromAvatarPath(filePath))
-      .header("Cache-Control", cacheControl)
-      .header("X-Content-Type-Options", "nosniff");
+      const params = request.params as { userId?: string; phase?: string };
+      const userIdParsed = uuidSchema.safeParse(params.userId);
+      const phaseParsed = avatarPhaseSchema.safeParse(params.phase);
+      if (!userIdParsed.success || !phaseParsed.success) {
+        return sendApiError(reply, 400, "VALIDATION_ERROR", "Invalid avatar path");
+      }
 
-    return reply.send(createReadStream(absolutePath));
+      const filePath = await authService.getAvatarFilePath(
+        userIdParsed.data,
+        phaseParsed.data,
+      );
+      if (!filePath) {
+        return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar not set");
+      }
+
+      let absolutePath: string;
+      let fileStat: Awaited<ReturnType<typeof stat>>;
+      try {
+        absolutePath = resolveAvatarAbsolutePath(
+          ctx.env.MEDIA_STORAGE_DIR,
+          filePath,
+        );
+        fileStat = await stat(absolutePath);
+      } catch (err: unknown) {
+        if (err instanceof StoragePathError) {
+          return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar not found");
+        }
+        return sendApiError(reply, 404, "AVATAR_NOT_FOUND", "Avatar file missing");
+      }
+
+      const query = request.query as { v?: string };
+      const cacheControl = query.v
+        ? "private, max-age=31536000, immutable"
+        : "private, max-age=60";
+      const etag = `"${path.basename(filePath)}-${fileStat.size}"`;
+
+      reply
+        .header("ETag", etag)
+        .header("Cache-Control", cacheControl)
+        .header("X-Content-Type-Options", "nosniff");
+
+      if (request.headers["if-none-match"] === etag) {
+        return reply.code(304).send();
+      }
+
+      reply
+        .header("Content-Type", mimeTypeFromAvatarPath(filePath))
+        .header("Content-Length", String(fileStat.size));
+
+      if (request.method === "HEAD") {
+        return reply.code(200).send();
+      }
+
+      const stream = createReadStream(absolutePath, {
+        highWaterMark: 32 * 1024,
+        autoClose: true,
+      });
+      request.raw.once("close", () => {
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      });
+
+      return reply.code(200).send(stream);
+    },
   });
 }
 

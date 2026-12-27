@@ -2,7 +2,7 @@ export const MAX_FILE_SIZE_MB = 50;
 export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
 export const MIN_VIDEO_DURATION_SEC = 1;
-export const MAX_VIDEO_DURATION_SEC = 60;
+export const MAX_VIDEO_DURATION_SEC = 300;
 export const MIN_ROOM_CLIP_LIMIT_SEC = 5;
 
 export const MIN_VOICE_DURATION_SEC = 1;
@@ -28,6 +28,8 @@ export const DEFAULT_IMAGE_DISPLAY_SEC = 5;
 export const MEDIA_RETENTION_HOURS = 24;
 export const MEDIA_MAX_STORAGE_GB = 2;
 export const MEDIA_MAX_STORAGE_BYTES = MEDIA_MAX_STORAGE_GB * 1024 * 1024 * 1024;
+export const ROOM_MEDIA_RETENTION_LIMIT = 50;
+export const ROOM_CHAT_RETENTION_LIMIT = 150;
 
 export const DEFAULT_ROOM_NAME = "Główny";
 export const DEFAULT_ROOM_SLUG = "glowny";

@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe("independent Android HUD overlay scale", () => {
-  it("defaults to 0.5 (50%) and clamps values into [0.3, 1.1]", () => {
+  it("defaults to 0.5 (50%) and clamps values into [0.25, 1.1]", () => {
     installAndroidMock();
     expect(loadAndroidHudScale()).toBe(DEFAULT_ANDROID_HUD_SCALE);
     expect(DEFAULT_ANDROID_HUD_SCALE).toBe(0.5);

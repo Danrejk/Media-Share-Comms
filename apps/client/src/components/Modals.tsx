@@ -16,7 +16,7 @@ import type {
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { nativeBridge } from "../services/nativeBridge";
 import type { UpdaterProgressEvent } from "../services/nativeBridge";
-import { retroSounds } from "../services/retroSounds";
+import { soundEffects } from "../services/soundEffects";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
 
@@ -60,7 +60,7 @@ export function CreateRoomModal({
 
     const parsed = createRoomRequestSchema.safeParse(payload);
     if (!parsed.success) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setError(parsed.error.issues[0]?.message ?? "Sprawdź dane kanału.");
       return;
     }
@@ -68,10 +68,10 @@ export function CreateRoomModal({
     setSubmitting(true);
     try {
       const response = await apiClient.createRoom(serverBaseUrl, token, parsed.data);
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onCreated(response.room, isPrivate ? password : undefined);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setError(
         err instanceof ApiClientError
           ? err.message
@@ -359,7 +359,7 @@ export function RoomSettingsModal({
 
     const parsed = updateRoomSettingsRequestSchema.safeParse(payload);
     if (!parsed.success) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setRoomError(
         parsed.error.issues[0]?.message ?? "Wprowadź przynajmniej jedną zmianę.",
       );
@@ -374,13 +374,13 @@ export function RoomSettingsModal({
         room.id,
         parsed.data,
       );
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onRoomUpdated(response.room);
       setRoomMessage("Zapisano ustawienia kanału.");
       setPasswordMode("keep");
       setRoomPassword("");
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setRoomError(
         err instanceof ApiClientError
           ? err.message
@@ -397,10 +397,10 @@ export function RoomSettingsModal({
     setRoomDeleting(true);
     try {
       await apiClient.deleteRoom(serverBaseUrl, token, room.id);
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       onRoomDeleted?.(room.id);
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setRoomError(
         err instanceof ApiClientError
           ? err.message
@@ -421,7 +421,7 @@ export function RoomSettingsModal({
       newServerPassword,
     });
     if (!parsed.success) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setServerPwError(
         parsed.error.issues[0]?.message ?? "Hasło musi mieć min. 4 znaki.",
       );
@@ -431,11 +431,11 @@ export function RoomSettingsModal({
     setServerPwSaving(true);
     try {
       await apiClient.changeServerPassword(serverBaseUrl, token, parsed.data);
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
       setNewServerPassword("");
       setServerPwMessage("Hasło dołączenia do serwera zostało zaktualizowane.");
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       setServerPwError(
         err instanceof ApiClientError
           ? err.message
@@ -709,12 +709,12 @@ export function UpdateAvailableModal({
     setInstalling(true);
     setProgress(null);
     setError(null);
-    retroSounds.playClick();
+    soundEffects.playClick();
     try {
       await nativeBridge.installAvailableUpdate();
-      retroSounds.playSuccess();
+      soundEffects.playSuccess();
     } catch (err) {
-      retroSounds.playErrorBonk();
+      soundEffects.playError();
       const rawMessage =
         err instanceof Error
           ? err.message

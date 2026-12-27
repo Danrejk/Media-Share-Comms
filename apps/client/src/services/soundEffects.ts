@@ -14,14 +14,16 @@ import call3Url from "../assets/sounds/fnaf-3-phone-call.mp3";
 import subscribeUrl from "../assets/sounds/subscribe.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
 import { loadDefaultAudioOutputId } from "./storage";
+import { isAndroidRuntime } from "./platform";
+import { androidBridge } from "./androidBridge";
 
 // TODO: gdy dodasz plik ptt.mp3 do apps/client/src/assets/sounds/, odkomentuj poniższą linię i usuń fallback:
 // import pttUrl from "../assets/sounds/ptt.mp3";
 const pttUrl = radioUrl;
 
-export type RetroSoundId =
-  | "buddyOnline"
-  | "buddyOffline"
+export type SoundEffectId =
+  | "userOnline"
+  | "userOffline"
   | "messageIn"
   | "messageOut"
   | "hologramIn"
@@ -35,11 +37,11 @@ export type RetroSoundId =
   | "subscribe"
   | "volumeClick"
   | "click"
-  | "errorBonk";
+  | "error";
 
-export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
-  buddyOnline: joinUrl,
-  buddyOffline: leaveUrl,
+export const SOUND_EFFECT_ASSETS: Readonly<Record<SoundEffectId, string>> = {
+  userOnline: joinUrl,
+  userOffline: leaveUrl,
   messageIn: messageInUrl,
   messageOut: messageOutUrl,
   hologramIn: hologramInUrl,
@@ -53,8 +55,28 @@ export const RETRO_SOUND_ASSETS: Readonly<Record<RetroSoundId, string>> = {
   subscribe: subscribeUrl,
   volumeClick: volumeClickUrl,
   click: buttonUrl,
-  errorBonk: errorUrl,
+  error: errorUrl,
 };
+
+const PRELOAD_SOUND_IDS: readonly SoundEffectId[] = [
+  "click",
+  "volumeClick",
+  "messageIn",
+  "messageOut",
+  "hologramIn",
+  "hologramOut",
+  "userOnline",
+  "userOffline",
+  "roomSwitch",
+  "ptt",
+  "ack",
+];
+
+const EPHEMERAL_SOUND_IDS: ReadonlySet<SoundEffectId> = new Set([
+  "call1",
+  "call2",
+  "call3",
+]);
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) {
@@ -68,18 +90,23 @@ function clamp01(value: number): number {
  * Uses Web Audio `AudioBufferSourceNode` + `GainNode` for crisp overlapping
  * playback, with automatic `HTMLAudioElement` fallback.
  */
-export class RetroSoundEngine {
+export class SoundEffectsEngine {
   private ctx: AudioContext | null = null;
   private sfxVolume = 0.75;
-  private readonly bufferCache = new Map<RetroSoundId, AudioBuffer>();
+  private readonly bufferCache = new Map<SoundEffectId, AudioBuffer>();
   private readonly inFlightLoads = new Map<
-    RetroSoundId,
+    SoundEffectId,
     Promise<AudioBuffer | null>
   >();
   private preloadStarted = false;
 
   setSfxVolume(volume: number): void {
     this.sfxVolume = Number.isFinite(volume) ? clamp01(volume) : 0.75;
+    if (this.sfxVolume <= 0.001) {
+      for (const id of EPHEMERAL_SOUND_IDS) {
+        this.bufferCache.delete(id);
+      }
+    }
   }
 
   getSfxVolume(): number {
@@ -130,8 +157,7 @@ export class RetroSoundEngine {
       return;
     }
     this.preloadStarted = true;
-    const ids = Object.keys(RETRO_SOUND_ASSETS) as RetroSoundId[];
-    for (const id of ids) {
+    for (const id of PRELOAD_SOUND_IDS) {
       if (!this.bufferCache.has(id)) {
         void this.loadBuffer(ctx, id);
       }
@@ -140,7 +166,7 @@ export class RetroSoundEngine {
 
   private loadBuffer(
     ctx: AudioContext,
-    id: RetroSoundId,
+    id: SoundEffectId,
   ): Promise<AudioBuffer | null> {
     const cached = this.bufferCache.get(id);
     if (cached) {
@@ -156,7 +182,7 @@ export class RetroSoundEngine {
       return Promise.resolve(null);
     }
 
-    const assetUrl = RETRO_SOUND_ASSETS[id];
+    const assetUrl = SOUND_EFFECT_ASSETS[id];
     const loadPromise = (async (): Promise<AudioBuffer | null> => {
       try {
         const response = await fetch(assetUrl);
@@ -183,21 +209,52 @@ export class RetroSoundEngine {
     buffer: AudioBuffer,
     gainScale: number,
     volumeOverride?: number,
+    evictId?: SoundEffectId,
   ): Promise<void> {
     if (volumeOverride === undefined && this.sfxVolume <= 0.001) {
+      if (evictId) {
+        this.bufferCache.delete(evictId);
+      }
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
       let settled = false;
+      let source: AudioBufferSourceNode | null = null;
+      let gain: GainNode | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          if (source) {
+            try {
+              source.onended = null;
+              source.disconnect();
+            } catch {
+              // Ignore disconnect errors in restricted/mocked audio environments.
+            }
+            try {
+              source.buffer = null;
+            } catch {
+              // Ignore buffer clear errors in restricted/mocked audio environments.
+            }
+            source = null;
+          }
+          if (gain) {
+            try {
+              gain.disconnect();
+            } catch {
+              // Ignore disconnect errors in restricted/mocked audio environments.
+            }
+            gain = null;
+          }
+          if (evictId) {
+            this.bufferCache.delete(evictId);
+          }
           resolve();
         }
       };
       try {
-        const source = ctx.createBufferSource();
-        const gain = ctx.createGain();
+        source = ctx.createBufferSource();
+        gain = ctx.createGain();
         source.buffer = buffer;
         gain.gain.value =
           volumeOverride !== undefined
@@ -223,7 +280,7 @@ export class RetroSoundEngine {
   }
 
   private playHtmlAudio(
-    id: RetroSoundId,
+    id: SoundEffectId,
     gainScale: number,
     volumeOverride?: number,
   ): Promise<void> {
@@ -235,14 +292,27 @@ export class RetroSoundEngine {
     }
     return new Promise<void>((resolve) => {
       let settled = false;
+      let audio: HTMLAudioElement | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          if (audio) {
+            try {
+              audio.onended = null;
+              audio.onerror = null;
+              audio.pause();
+              audio.removeAttribute("src");
+              audio.load();
+            } catch {
+              // Ignore cleanup errors in mocked audio environments.
+            }
+            audio = null;
+          }
           resolve();
         }
       };
       try {
-        const audio = new Audio(RETRO_SOUND_ASSETS[id]);
+        audio = new Audio(SOUND_EFFECT_ASSETS[id]);
         const sinkId = loadDefaultAudioOutputId();
         const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
         if (sinkId && typeof audioWithSink.setSinkId === "function") {
@@ -270,9 +340,14 @@ export class RetroSoundEngine {
     });
   }
 
-  private playSound(id: RetroSoundId, gainScale = 1): Promise<void> {
+  private playSound(id: SoundEffectId, gainScale = 1): Promise<void> {
     if (this.sfxVolume <= 0.001 || typeof window === "undefined") {
       return Promise.resolve();
+    }
+
+    if (isAndroidRuntime() && androidBridge.hasNotificationEffect()) {
+      const vol = clamp01(this.sfxVolume * gainScale);
+      return androidBridge.playNotificationEffect(SOUND_EFFECT_ASSETS[id], vol);
     }
 
     const ctx = this.getContext();
@@ -282,25 +357,26 @@ export class RetroSoundEngine {
 
     this.startBackgroundPreload(ctx);
 
+    const evictId = EPHEMERAL_SOUND_IDS.has(id) ? id : undefined;
     const cached = this.bufferCache.get(id);
     if (cached) {
-      return this.playBuffer(ctx, cached, gainScale);
+      return this.playBuffer(ctx, cached, gainScale, undefined, evictId);
     }
 
     return this.loadBuffer(ctx, id).then((decoded) => {
       if (decoded) {
-        return this.playBuffer(ctx, decoded, gainScale);
+        return this.playBuffer(ctx, decoded, gainScale, undefined, evictId);
       }
       return this.playHtmlAudio(id, gainScale);
     });
   }
 
-  playBuddyOnline(): Promise<void> {
-    return this.playSound("buddyOnline", 1);
+  playUserOnline(): Promise<void> {
+    return this.playSound("userOnline", 1);
   }
 
-  playBuddyOffline(): Promise<void> {
-    return this.playSound("buddyOffline", 1);
+  playUserOffline(): Promise<void> {
+    return this.playSound("userOffline", 1);
   }
 
   playMessageIn(): void {
@@ -332,7 +408,7 @@ export class RetroSoundEngine {
   }
 
   playCall(variant: 1 | 2 | 3 = 1): Promise<void> {
-    const id: RetroSoundId =
+    const id: SoundEffectId =
       variant === 2 ? "call2" : variant === 3 ? "call3" : "call1";
     return this.playSound(id, 1);
   }
@@ -347,14 +423,6 @@ export class RetroSoundEngine {
 
   playVoiceEnd(): Promise<void> {
     return this.playSound("messageOut", 1);
-  }
-
-  playNewClipPop(): void {
-    this.playMessageOut();
-  }
-
-  playNudge(): void {
-    this.playPtt();
   }
 
   playClick(): void {
@@ -373,6 +441,14 @@ export class RetroSoundEngine {
       this.sfxVolume <= 0.001
         ? 0.28
         : clamp01(Math.max(0.28, this.sfxVolume * 0.7));
+
+    if (isAndroidRuntime() && androidBridge.hasNotificationEffect()) {
+      void androidBridge.playNotificationEffect(
+        SOUND_EFFECT_ASSETS.volumeClick,
+        effectiveGain,
+      );
+      return;
+    }
 
     const ctx = this.getContext(true);
     if (!ctx) {
@@ -399,13 +475,9 @@ export class RetroSoundEngine {
     this.playClick();
   }
 
-  playErrorBonk(): void {
-    this.playSound("errorBonk", 1);
-  }
-
-  playWalkieTalkieBlip(): void {
-    this.playMessageIn();
+  playError(): void {
+    this.playSound("error", 1);
   }
 }
 
-export const retroSounds = new RetroSoundEngine();
+export const soundEffects = new SoundEffectsEngine();

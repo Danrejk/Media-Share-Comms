@@ -229,6 +229,11 @@ export function createRadioFilterChain(
       } catch {
         // Ignore disconnect errors.
       }
+      try {
+        noiseSource.buffer = null;
+      } catch {
+        // Ignore buffer cleanup errors.
+      }
       noiseSource = null;
       noiseFilter = null;
       noiseGain = null;

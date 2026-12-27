@@ -1,11 +1,5 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  applyDocumentTheme,
-  clampAndroidHudScale,
-  loadAndroidHudScale,
-  loadTheme,
-} from "./services/storage";
 import { isAndroidMobile, isAndroidOverlayWebview, isAndroidRuntime } from "./services/platform";
 import "./styles/linux-performance.css";
 
@@ -62,6 +56,9 @@ async function setupAndroidHudScale(mode: string | null) {
   if (!isAndroidRuntime()) {
     return;
   }
+  const { clampAndroidHudScale, loadAndroidHudScale } = await import(
+    "./services/storage"
+  );
   const applyScale = (rawScale: number) => {
     const scale = clampAndroidHudScale(rawScale);
     document.documentElement.style.setProperty("--android-hud-scale", String(scale));
@@ -91,15 +88,14 @@ async function setupAndroidHudScale(mode: string | null) {
 }
 
 async function bootstrap() {
-  applyDocumentTheme(loadTheme());
   void setupAndroidHudScale(winMode);
 
   if (winMode === "overlay") {
     document.body.classList.add("overlay-mode");
-    const { OverlayWindow } = await import("./components/OverlayWindow");
+    const { MediaOverlayWindow } = await import("./components/MediaOverlayWindow");
     createRoot(rootEl!).render(
       <StrictMode>
-        <OverlayWindow />
+        <MediaOverlayWindow />
       </StrictMode>,
     );
     return;
@@ -134,7 +130,13 @@ async function bootstrap() {
   }
 
   if (winMode === "subscribe-overlay") {
+    document.documentElement.classList.add("subscribe-overlay-mode");
     document.body.classList.add("subscribe-overlay-mode");
+    await Promise.all([
+      import("./styles/base.css"),
+      import("./styles/hardware-tokens.css"),
+      import("./styles/hardware-surfaces.css"),
+    ]);
     const { SubscribeEffectWindow } = await import(
       "./components/SubscribeEffectOverlay"
     );
@@ -146,10 +148,21 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "bg-radio") {
+    document.documentElement.classList.add("msc-window-hidden");
+    const { App } = await import("./App");
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    return;
+  }
+
   void setupMainWindowVisibilityClass();
 
   const [, , , , , { App }] = await Promise.all([
-    import("./styles/aero.css"),
+    import("./styles/base.css"),
     import("./styles/mobile-transceiver.css"),
     import("./styles/hardware-toggles.css"),
     import("./styles/uplink-deck.css"),
@@ -163,4 +176,13 @@ async function bootstrap() {
   );
 }
 
-void bootstrap();
+void bootstrap().catch((err) => {
+  console.error("[bootstrap] Failed to mount Media Share Comms:", err);
+  if (rootEl) {
+    rootEl.innerHTML = `<div style="margin:16px;padding:16px;border-radius:8px;background:#181c20;border:1px solid #e55248;color:#f3d6c8;font-family:monospace;font-size:12px;line-height:1.5">
+      <div style="font-weight:700;color:#ff8f87;margin-bottom:8px">Błąd uruchamiania aplikacji</div>
+      <div style="opacity:0.85;margin-bottom:12px;word-break:break-word">${String(err instanceof Error ? err.message : err)}</div>
+      <button type="button" onclick="location.reload()" style="padding:6px 12px;background:#f5a623;color:#111;border:none;border-radius:4px;font-weight:700;cursor:pointer">Odśwież</button>
+    </div>`;
+  }
+});

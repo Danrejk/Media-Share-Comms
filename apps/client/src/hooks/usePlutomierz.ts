@@ -39,6 +39,25 @@ export function usePlutomierz(): PlutomierzState {
   useEffect(() => {
     disposedRef.current = false;
 
+    const isDocumentHidden = () =>
+      typeof document !== "undefined" && Boolean(document.hidden);
+
+    const closeSocket = () => {
+      const prev = socketRef.current;
+      socketRef.current = null;
+      if (prev) {
+        try {
+          prev.onopen = null;
+          prev.onmessage = null;
+          prev.onerror = null;
+          prev.onclose = null;
+          prev.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    };
+
     const clearTimer = () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
@@ -47,7 +66,7 @@ export function usePlutomierz(): PlutomierzState {
     };
 
     const scheduleReconnect = () => {
-      if (disposedRef.current) {
+      if (disposedRef.current || isDocumentHidden()) {
         return;
       }
       clearTimer();
@@ -68,18 +87,9 @@ export function usePlutomierz(): PlutomierzState {
         return;
       }
       clearTimer();
-      if (socketRef.current) {
-        const prev = socketRef.current;
-        socketRef.current = null;
-        try {
-          prev.onopen = null;
-          prev.onmessage = null;
-          prev.onerror = null;
-          prev.onclose = null;
-          prev.close();
-        } catch {
-          // Ignore close errors.
-        }
+      closeSocket();
+      if (isDocumentHidden()) {
+        return;
       }
       setStatus("connecting");
 
@@ -111,15 +121,16 @@ export function usePlutomierz(): PlutomierzState {
         if (message.kind === "pluta") {
           const nextUpdated = Date.now();
           const prevValue = cachedRef.current.value;
+          const valueChanged = message.value !== prevValue;
           cachedRef.current = {
             value: message.value,
             activeUsers: cachedRef.current.activeUsers,
             lastUpdatedMs: nextUpdated,
           };
-          if (message.value !== prevValue) {
+          if (valueChanged) {
             setValue(message.value);
+            setLastUpdatedMs(nextUpdated);
           }
-          setLastUpdatedMs(nextUpdated);
           setStatus((prev) => (prev === "online" ? prev : "online"));
           if (nextUpdated - lastCacheSaveMsRef.current >= CACHE_SAVE_INTERVAL_MS) {
             lastCacheSaveMsRef.current = nextUpdated;
@@ -152,25 +163,34 @@ export function usePlutomierz(): PlutomierzState {
       };
     };
 
+    const onVisibilityChange = () => {
+      if (disposedRef.current) {
+        return;
+      }
+      if (isDocumentHidden()) {
+        clearTimer();
+        closeSocket();
+      } else if (!socketRef.current) {
+        attemptRef.current = 0;
+        connect();
+      }
+    };
+
     connectRef.current = connect;
-    connect();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (!isDocumentHidden()) {
+      connect();
+    }
 
     return () => {
       disposedRef.current = true;
-      clearTimer();
-      const socket = socketRef.current;
-      socketRef.current = null;
-      if (socket) {
-        try {
-          socket.onopen = null;
-          socket.onmessage = null;
-          socket.onerror = null;
-          socket.onclose = null;
-          socket.close();
-        } catch {
-          // Ignore close errors during teardown.
-        }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
       }
+      clearTimer();
+      closeSocket();
     };
   }, []);
 

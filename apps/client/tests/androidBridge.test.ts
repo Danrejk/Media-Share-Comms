@@ -255,6 +255,57 @@ describe("android event dispatcher and plugin routing", () => {
     await nativeBridge.showOverlay(payload);
     expect(showOverlay).toHaveBeenCalledWith({ payload });
   });
+
+  it("routes notifyOverlayVoteSkip and setOverlayMiniMode to host or plugin", async () => {
+    const notifyOverlayVoteSkip = vi.fn().mockResolvedValue(undefined);
+    const setOverlayMiniMode = vi.fn().mockResolvedValue(undefined);
+
+    installWindowMock({
+      capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => "android",
+        Plugins: {
+          RadioBridge: {
+            checkOverlayPermission: vi.fn(),
+            requestOverlayPermission: vi.fn(),
+            requestRuntimePermissions: vi.fn(),
+            openBatterySettings: vi.fn(),
+            startRadioService: vi.fn(),
+            updateRadioService: vi.fn(),
+            stopRadioService: vi.fn(),
+            postNotification: vi.fn(),
+            triggerHaptic: vi.fn(),
+            consumePendingShare: vi.fn(),
+            showOverlay: vi.fn(),
+            hideOverlay: vi.fn(),
+            moveOverlayBy: vi.fn(),
+            resizeOverlay: vi.fn(),
+            sendOverlayCommand: vi.fn(),
+            notifyOverlayPresented: vi.fn(),
+            notifyClipMuteToggle: vi.fn(),
+            notifyOverlayVoteSkip,
+            setOverlayMiniMode,
+            pushChatOverlay: vi.fn(),
+            hideChatOverlay: vi.fn(),
+            pushChatLiveVoice: vi.fn(),
+            pushToastOverlay: vi.fn(),
+            hideToastOverlay: vi.fn(),
+            pushSubscribeOverlay: vi.fn(),
+            hideSubscribeOverlay: vi.fn(),
+          },
+        },
+      },
+    });
+
+    await androidBridge.notifyOverlayVoteSkip("entry-42");
+    expect(notifyOverlayVoteSkip).toHaveBeenCalledWith({ queueEntryId: "entry-42" });
+
+    await androidBridge.setOverlayMiniMode(true, 200, 126);
+    expect(setOverlayMiniMode).toHaveBeenCalledWith({ enabled: true, width: 200, height: 126 });
+
+    await androidBridge.setOverlayMiniMode(false);
+    expect(setOverlayMiniMode).toHaveBeenCalledWith({ enabled: false });
+  });
 });
 
 describe("android share helper and storage flags", () => {

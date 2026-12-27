@@ -19,9 +19,9 @@ pub const MIN_UI_SCALE: f64 = 0.6;
 pub const MAX_UI_SCALE: f64 = 1.2;
 
 pub const MAIN_WINDOW_WIDTH_LOGICAL: f64 = 500.0;
-pub const MAIN_WINDOW_HEIGHT_LOGICAL: f64 = 1000.0;
+pub const MAIN_WINDOW_HEIGHT_LOGICAL: f64 = 1010.0;
 pub const MAIN_WINDOW_MIN_WIDTH_LOGICAL: f64 = 460.0;
-pub const MAIN_WINDOW_MIN_HEIGHT_LOGICAL: f64 = 820.0;
+pub const MAIN_WINDOW_MIN_HEIGHT_LOGICAL: f64 = 640.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UiScaleFile {
@@ -148,6 +148,10 @@ pub fn apply_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
     Ok(())
 }
 
+fn should_apply_ui_scale(old_scale: f64, next_scale: f64) -> bool {
+    (next_scale - old_scale).abs() > 1e-6
+}
+
 /// Persists and applies a new UI scale, scaling the media overlay geometry
 /// proportionally when transitioning from the previous scale.
 pub fn set_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
@@ -159,6 +163,9 @@ pub fn set_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
     };
     let old_scale = state.get();
     let next_scale = clamp_ui_scale(scale);
+    if !should_apply_ui_scale(old_scale, next_scale) {
+        return Ok(());
+    }
     state.set(next_scale);
 
     if let Err(err) = apply_ui_scale(app, next_scale) {
@@ -171,9 +178,7 @@ pub fn set_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
         return Err(format!("Failed to persist UI scale: {err}"));
     }
 
-    if (next_scale - old_scale).abs() > 1e-6 {
-        overlay::apply_ui_scale_transition(app, old_scale, next_scale);
-    }
+    overlay::apply_ui_scale_transition(app, old_scale, next_scale);
 
     Ok(())
 }

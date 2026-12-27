@@ -42,7 +42,6 @@ html.msc-linux .hw-led-lens--pulse,
 html.msc-linux .hw-plutometer-led--connecting,
 html.msc-linux .hw-unread-tab .hw-led-lens--amber,
 html.msc-linux .hw-progress-fill--indeterminate,
-html.msc-linux .updater-progress-fill.indeterminate,
 html.msc-linux .hud-media-element.is-syncing,
 html.msc-linux .hud-optic-live-dot,
 html.msc-linux .hud-blink-cursor,
@@ -92,13 +91,21 @@ html.msc-linux .hw-plutometer-led--offline {
   box-shadow: none !important;
 }
 
-/* Keep the glass panels readable without their blur pass. */
-html.msc-linux .aero-panel {
-  background: var(--aero-glass-strong);
-}
-
 /* Typing-heavy inputs: avoid subpixel-heavy effects. */
 html.msc-linux input,
 html.msc-linux textarea {
   text-rendering: optimizeSpeed;
 }
+
+/* ==========================================================================
+   Android WebView low-spec relief
+   Avoid blend-mode readbacks and permanently promoted compositor layers
+   while keeping interactive states and feedback animations intact.
+   ========================================================================== */
+html.msc-android *,
+html.msc-android *::before,
+html.msc-android *::after {
+  mix-blend-mode: normal !important;
+  will-change: auto !important;
+}
+

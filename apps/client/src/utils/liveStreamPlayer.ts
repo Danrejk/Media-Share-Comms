@@ -6,7 +6,8 @@ export interface LiveMsePlayerOptions {
 const CATCH_UP_INTERVAL_MS = 500;
 const MAX_LIVE_LATENCY_SEC = 1.0;
 const TARGET_LIVE_LAG_SEC = 0.15;
-const MAX_BUFFERED_SEC = 20;
+const MAX_BUFFERED_SEC = 8;
+const MAX_PENDING_CHUNKS = 64;
 
 const VIDEO_MIME_FALLBACKS = [
   "video/webm;codecs=vp8,opus",
@@ -22,7 +23,7 @@ const AUDIO_MIME_FALLBACKS = [
 export async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
+  const chunkSize = 0x2000;
   let binary = "";
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
@@ -66,6 +67,7 @@ export class LiveMsePlayer {
   private element: HTMLMediaElement | null = null;
   private mediaSource: MediaSource | null = null;
   private sourceBuffer: SourceBuffer | null = null;
+  private sourceOpenListener: (() => void) | null = null;
   private objectUrl: string | null = null;
   private pendingChunks: Uint8Array[] = [];
   private catchUpTimer: number | null = null;
@@ -108,7 +110,8 @@ export class LiveMsePlayer {
     this.objectUrl = url;
     el.src = url;
 
-    ms.addEventListener("sourceopen", () => {
+    const onSourceOpen = () => {
+      this.sourceOpenListener = null;
       if (this.destroyed || this.mediaSource !== ms) {
         return;
       }
@@ -121,7 +124,9 @@ export class LiveMsePlayer {
         console.warn("[live-mse] Failed to initialize SourceBuffer:", err);
         this.options.onError?.("Nie udało się zainicjować bufora transmisji na żywo.");
       }
-    });
+    };
+    this.sourceOpenListener = onSourceOpen;
+    ms.addEventListener("sourceopen", onSourceOpen, { once: true });
 
     this.catchUpTimer = window.setInterval(() => {
       this.maintainLowLatency();
@@ -144,6 +149,13 @@ export class LiveMsePlayer {
       return;
     }
     this.pendingChunks.push(bytes);
+    if (this.pendingChunks.length > MAX_PENDING_CHUNKS) {
+      if (!this.playAttempted) {
+        this.pendingChunks.splice(1, this.pendingChunks.length - MAX_PENDING_CHUNKS);
+      } else {
+        this.pendingChunks.splice(0, this.pendingChunks.length - MAX_PENDING_CHUNKS);
+      }
+    }
     this.flushQueue();
   }
 
@@ -178,10 +190,27 @@ export class LiveMsePlayer {
 
     if (this.sourceBuffer) {
       this.sourceBuffer.removeEventListener("updateend", this.handleUpdateEnd);
+      if (this.mediaSource && this.mediaSource.readyState === "open") {
+        try {
+          this.mediaSource.removeSourceBuffer(this.sourceBuffer);
+        } catch {
+          // Ignore removeSourceBuffer errors during teardown.
+        }
+      }
       this.sourceBuffer = null;
     }
 
-    this.mediaSource = null;
+    if (this.mediaSource) {
+      if (this.sourceOpenListener) {
+        try {
+          this.mediaSource.removeEventListener("sourceopen", this.sourceOpenListener);
+        } catch {
+          // Ignore removeEventListener errors during teardown.
+        }
+        this.sourceOpenListener = null;
+      }
+      this.mediaSource = null;
+    }
 
     if (this.element) {
       try {
@@ -274,7 +303,7 @@ export class LiveMsePlayer {
       const start = sb.buffered.start(0);
       const end = sb.buffered.end(sb.buffered.length - 1);
       if (aggressive || end - start > MAX_BUFFERED_SEC) {
-        const removeEnd = Math.max(start, el.currentTime - (aggressive ? 1 : 5));
+        const removeEnd = Math.max(start, el.currentTime - (aggressive ? 0.5 : 2));
         if (removeEnd > start + 0.5) {
           sb.remove(start, removeEnd);
         }
@@ -324,4 +353,26 @@ export class LiveMsePlayer {
       // Ignore endOfStream errors when already closed.
     }
   }
+}
+
+export function handleOverlayCloseOrVoteSkip(params: {
+  queueEntryId: string;
+  isOwnLiveVideo: boolean;
+  isActiveLiveVideo: boolean;
+  stopOwnLiveVideo: (streamId: string) => boolean;
+  fallbackLiveStop: (streamId: string) => void;
+  voteSkip: (queueEntryId: string) => void;
+}): "stopped_own_live" | "ignored_remote_live" | "vote_skip" {
+  if (params.isOwnLiveVideo) {
+    const stopped = params.stopOwnLiveVideo(params.queueEntryId);
+    if (!stopped) {
+      params.fallbackLiveStop(params.queueEntryId);
+    }
+    return "stopped_own_live";
+  }
+  if (params.isActiveLiveVideo) {
+    return "ignored_remote_live";
+  }
+  params.voteSkip(params.queueEntryId);
+  return "vote_skip";
 }

@@ -1,6 +1,6 @@
 import { DEFAULT_ROOM_SLUG } from "@media-share/shared";
 import type { AvatarPhase, UserRole } from "@media-share/shared";
-import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { and, eq, gt, lte, ne, sql } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
   roomMembers,
@@ -74,6 +74,7 @@ export interface AuthRepository {
     expiresAt: Date,
   ): Promise<{ id: string }>;
   deleteSession(sessionId: string): Promise<void>;
+  deleteExpiredSessions?(now: Date): Promise<number>;
   registerUserWithFirstAdminRule(
     params: RegisterTransactionParams,
   ): Promise<RegisterTransactionResult | { conflict: true }>;
@@ -296,6 +297,18 @@ export function createDrizzleAuthRepository(db: AppDatabase): AuthRepository {
 
     async deleteSession(sessionId: string): Promise<void> {
       await db.delete(sessions).where(eq(sessions.id, sessionId));
+    },
+
+    async deleteExpiredSessions(now: Date): Promise<number> {
+      const result = await db
+        .delete(sessions)
+        .where(lte(sessions.expiresAt, now));
+      return typeof result === "object" &&
+        result !== null &&
+        "rowCount" in result &&
+        typeof (result as { rowCount?: unknown }).rowCount === "number"
+        ? (result as { rowCount: number }).rowCount
+        : 0;
     },
 
     async registerUserWithFirstAdminRule(

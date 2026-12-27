@@ -50,7 +50,7 @@ class RadioServiceStateTest {
     @Test
     fun clampsHudScaleSafely() {
         assertEquals(0.5f, OverlayBounds.clampHudScale(Float.NaN))
-        assertEquals(0.3f, OverlayBounds.clampHudScale(0.05f))
+        assertEquals(0.25f, OverlayBounds.clampHudScale(0.05f))
         assertEquals(1.1f, OverlayBounds.clampHudScale(2.5f))
     }
 
@@ -142,6 +142,126 @@ class RadioServiceStateTest {
             for (j in i + 1 until landscapes.size) {
                 assertEquals(0L, r.overlapArea(landscapes[j]))
             }
+        }
+    }
+
+    @Test
+    fun computesMiniModeOverlayDimensionsWithinBounds() {
+        val (defaultW, defaultH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = null,
+            heightDp = null,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(400, defaultW)
+        assertEquals(252, defaultH)
+
+        val (clampedW, clampedH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = 900,
+            heightDp = 1500,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(1048, clampedW)
+        assertEquals(2296, clampedH)
+
+        val (minW, minH) = MediaOverlayPool.computeMiniDimensionsPx(
+            widthDp = 10,
+            heightDp = 10,
+            density = 2f,
+            screenW = 1080,
+            screenH = 2400,
+            marginX = 16,
+            marginTop = 56,
+            marginBottom = 48,
+        )
+        assertEquals(200, minW)
+        assertEquals(128, minH)
+    }
+
+    @Test
+    fun deduplicatesNetworkCapabilityEventsAndKeepsServiceConstants() {
+        assertEquals("msc:radio-cpu-lock", RadioForegroundService.WAKE_LOCK_TAG)
+        assertEquals(20_000L, RadioForegroundService.WEBVIEW_HEARTBEAT_INTERVAL_MS)
+        assertEquals("""{"type":"network_available"}""", RadioForegroundService.EVENT_NETWORK_AVAILABLE_JSON)
+
+        assertEquals(
+            false,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 1L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 1L,
+                currentTransportMask = 2,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = true,
+                currentHandle = 2L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+        assertEquals(
+            true,
+            RadioForegroundService.shouldEmitNetworkAvailable(
+                previousHandle = 1L,
+                previousTransportMask = 1,
+                previousValidated = false,
+                currentHandle = 1L,
+                currentTransportMask = 1,
+                currentValidated = true,
+            ),
+        )
+    }
+
+    @Test
+    fun miniModeIsStrictlySmallerAcrossAspectRatiosAtHalfHudScale() {
+        val screenW = 1080
+        val screenH = 2400
+        val density = 2.75f
+        val cases = listOf(16 to 9, 1 to 1, 9 to 16)
+        for ((aw, ah) in cases) {
+            val (fitW, fitH) = OverlayBounds.computeFittedSize(aw, ah, screenW, screenH, 0.5f)
+            val fullH = fitH + (32 * density).toInt()
+            val aspect = aw.toDouble() / ah.toDouble()
+            val (miniW, miniH) = MediaOverlayPool.computeMiniDimensionsPxFromCurrent(
+                preMiniWidthPx = fitW,
+                preMiniHeightPx = fullH,
+                aspectRatio = aspect,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                marginX = (8 * density).toInt(),
+                marginTop = (28 * density).toInt(),
+                marginBottom = (24 * density).toInt(),
+            )
+            assertEquals("mini width must be smaller for $aw:$ah", true, miniW < fitW)
+            assertEquals("mini height must be smaller for $aw:$ah", true, miniH < fullH)
         }
     }
 }

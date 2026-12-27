@@ -220,7 +220,7 @@ export function clampVideoDurationMs(
 }
 
 /**
- * Computes default preview trim range respecting `?t=` start timestamps and 60s max clip length.
+ * Computes default preview trim range respecting `?t=` start timestamps and MAX_VIDEO_DURATION_SEC (300s) max clip length.
  */
 export function computePreviewDefaultRange(
   durationSec: number | null,

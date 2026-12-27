@@ -1,4 +1,7 @@
-import { DEFAULT_ROOM_SLUG } from "@media-share/shared";
+import {
+  DEFAULT_ROOM_SLUG,
+  ROOM_CHAT_RETENTION_LIMIT,
+} from "@media-share/shared";
 import type {
   ChatAudioAttachment,
   ChatMessage,
@@ -7,7 +10,7 @@ import type {
   MediaSource,
   QueueEntryStatus,
 } from "@media-share/shared";
-import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
   chatMessages,
@@ -124,6 +127,11 @@ export interface WsRepository {
     roomId: string,
     limit: number,
   ): Promise<ChatMessage[]>;
+  pruneExcessMediaForRoom?(
+    roomId: string,
+    limit: number,
+    deletedAt: Date,
+  ): Promise<Array<{ id: string; filePath: string }>>;
 }
 
 export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
@@ -566,12 +574,28 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
           createdAt: params.createdAt,
         })
         .onConflictDoNothing({ target: chatMessages.id });
+
+      await db.execute(sql`
+        DELETE FROM ${chatMessages}
+        WHERE ${chatMessages.roomId} = ${params.roomId}
+          AND ${chatMessages.id} NOT IN (
+            SELECT ${chatMessages.id}
+            FROM ${chatMessages}
+            WHERE ${chatMessages.roomId} = ${params.roomId}
+            ORDER BY ${chatMessages.createdAt} DESC, ${chatMessages.id} DESC
+            LIMIT ${ROOM_CHAT_RETENTION_LIMIT}
+          )
+      `);
     },
 
     async listRecentChatMessages(
       roomId: string,
       limit: number,
     ): Promise<ChatMessage[]> {
+      const effectiveLimit = Math.max(
+        1,
+        Math.min(ROOM_CHAT_RETENTION_LIMIT, Math.trunc(limit)),
+      );
       const rows = await db
         .select({
           id: chatMessages.id,
@@ -589,7 +613,7 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
         .leftJoin(users, eq(chatMessages.senderUserId, users.id))
         .where(eq(chatMessages.roomId, roomId))
         .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
-        .limit(limit);
+        .limit(effectiveLimit);
 
       rows.reverse();
 
@@ -613,6 +637,61 @@ export function createDrizzleWsRepository(db: AppDatabase): WsRepository {
         ...(row.audio ? { audio: row.audio } : {}),
         createdAt: row.createdAt.toISOString(),
       }));
+    },
+
+    async pruneExcessMediaForRoom(
+      roomId: string,
+      limit: number,
+      deletedAt: Date,
+    ): Promise<Array<{ id: string; filePath: string }>> {
+      const [activeRows, protectedQueueRows] = await Promise.all([
+        db
+          .select({
+            id: mediaItems.id,
+            filePath: mediaItems.filePath,
+          })
+          .from(mediaItems)
+          .where(
+            and(eq(mediaItems.roomId, roomId), isNull(mediaItems.deletedAt)),
+          )
+          .orderBy(desc(mediaItems.createdAt), desc(mediaItems.id)),
+        db
+          .select({ mediaItemId: queueEntries.mediaItemId })
+          .from(queueEntries)
+          .where(
+            and(
+              eq(queueEntries.roomId, roomId),
+              inArray(queueEntries.status, ["playing", "queued"]),
+            ),
+          ),
+      ]);
+
+      if (activeRows.length <= limit) {
+        return [];
+      }
+
+      const protectedIds = new Set(
+        protectedQueueRows.map((row) => row.mediaItemId),
+      );
+      const toDelete = activeRows
+        .slice(limit)
+        .filter((row) => !protectedIds.has(row.id));
+
+      if (toDelete.length === 0) {
+        return [];
+      }
+
+      await db
+        .update(mediaItems)
+        .set({ deletedAt })
+        .where(
+          inArray(
+            mediaItems.id,
+            toDelete.map((row) => row.id),
+          ),
+        );
+
+      return toDelete;
     },
   };
 }

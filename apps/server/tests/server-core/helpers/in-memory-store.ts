@@ -7,6 +7,7 @@ import {
   serverWsMessageSchema,
 } from "@media-share/shared";
 import type {
+  AvatarPhase,
   MediaKind,
   MediaSource,
   QueueEntryStatus,
@@ -28,7 +29,6 @@ import type {
   RoomMemberWithUserRecord,
   RoomRecord,
   RoomsRepository,
-  TargetUserRecord,
   UpdateRoomSettingsRecordParams,
 } from "../../../src/modules/rooms/repository.js";
 import type { WsSocketLike } from "../../../src/modules/ws/hub.js";
@@ -230,6 +230,87 @@ export class InMemoryStore
     return null;
   }
 
+  async findUserById(
+    userId: string,
+  ): Promise<Omit<AuthUserRecord, "passwordHash"> | null> {
+    const user = this.users.get(userId);
+    if (!user) {
+      return null;
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      avatarClosedPath: user.avatarClosedPath ?? null,
+      avatarOpenPath: user.avatarOpenPath ?? null,
+      avatarUpdatedAt: user.avatarUpdatedAt ?? null,
+      createdAt: user.createdAt,
+    };
+  }
+
+  async updateUsername(
+    userId: string,
+    username: string,
+    _updatedAt: Date,
+  ): Promise<Omit<AuthUserRecord, "passwordHash"> | { conflict: true } | null> {
+    const user = this.users.get(userId);
+    if (!user) {
+      return null;
+    }
+    for (const existing of this.users.values()) {
+      if (existing.id !== userId && existing.username === username) {
+        return { conflict: true };
+      }
+    }
+    user.username = username;
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      avatarClosedPath: user.avatarClosedPath ?? null,
+      avatarOpenPath: user.avatarOpenPath ?? null,
+      avatarUpdatedAt: user.avatarUpdatedAt ?? null,
+      createdAt: user.createdAt,
+    };
+  }
+
+  async updateUserAvatarPath(
+    userId: string,
+    phase: AvatarPhase,
+    filePath: string | null,
+    updatedAt: Date,
+  ): Promise<{
+    user: Omit<AuthUserRecord, "passwordHash">;
+    previousPath: string | null;
+  } | null> {
+    const user = this.users.get(userId);
+    if (!user) {
+      return null;
+    }
+    const previousPath =
+      phase === "closed"
+        ? (user.avatarClosedPath ?? null)
+        : (user.avatarOpenPath ?? null);
+    if (phase === "closed") {
+      user.avatarClosedPath = filePath;
+    } else {
+      user.avatarOpenPath = filePath;
+    }
+    user.avatarUpdatedAt = updatedAt;
+    return {
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        avatarClosedPath: user.avatarClosedPath ?? null,
+        avatarOpenPath: user.avatarOpenPath ?? null,
+        avatarUpdatedAt: user.avatarUpdatedAt ?? null,
+        createdAt: user.createdAt,
+      },
+      previousPath,
+    };
+  }
+
   async findSessionWithUser(
     tokenHash: string,
     now: Date,
@@ -247,6 +328,9 @@ export class InMemoryStore
             id: user.id,
             username: user.username,
             role: user.role,
+            avatarClosedPath: user.avatarClosedPath ?? null,
+            avatarOpenPath: user.avatarOpenPath ?? null,
+            avatarUpdatedAt: user.avatarUpdatedAt ?? null,
             createdAt: user.createdAt,
           },
         };
@@ -469,18 +553,6 @@ export class InMemoryStore
       });
     }
     return result.sort((a, b) => a.joinedAt.getTime() - b.joinedAt.getTime());
-  }
-
-  async findUserById(userId: string): Promise<TargetUserRecord | null> {
-    const user = this.users.get(userId);
-    if (!user) {
-      return null;
-    }
-    return {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-    };
   }
 
   async banUserFromRoom(params: {

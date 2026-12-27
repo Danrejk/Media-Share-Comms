@@ -1,13 +1,21 @@
-export const DEFAULT_FLAP_WINDOW_MS = 120_000;
-export const DEFAULT_FLAP_MAX_TRANSITIONS = 3;
-export const DEFAULT_FLAP_QUIET_PERIOD_MS = 10 * 60_000;
+export const DEFAULT_FLAP_WINDOW_MS = 5 * 60_000;
+export const DEFAULT_FLAP_MAX_FULL_AUDIO_TRANSITIONS = 2;
+export const DEFAULT_FLAP_MAX_SFX_ONLY_TRANSITIONS = 4;
+export const DEFAULT_FLAP_QUIET_PERIOD_MS = 20 * 60_000;
+
+export interface PresenceAudioDecision {
+  muteSound: boolean;
+  muteTts: boolean;
+}
 
 export interface PresenceFlapGuardOptions {
-  /** Rolling window for counting online/offline transitions (default 120s). */
+  /** Rolling window for counting online/offline transitions (default 5m). */
   windowMs?: number;
-  /** Maximum allowed transitions in window with sound; exceeding this mutes sound (default 3 -> 4th mutes). */
-  maxTransitionsInWindow?: number;
-  /** Sliding quiet period during which sound remains muted (default 10m). */
+  /** Transitions in window allowed with full audio (SFX + TTS). Default 2 (1st enter/leave cycle). */
+  maxFullAudioTransitions?: number;
+  /** Transitions in window allowed with SFX only (no TTS). Exceeding triggers full mute. Default 4 (2nd enter/leave cycle). */
+  maxSfxOnlyTransitions?: number;
+  /** Sliding quiet period during which all presence sound remains muted (default 20m). */
   quietPeriodMs?: number;
   now?: () => number;
 }
@@ -19,30 +27,38 @@ interface UserFlapState {
 }
 
 /**
- * Tracks per-user online/offline presence transitions and mutes presence audio
- * (SFX + TTS) when a user flaps repeatedly (e.g. dev recompiles or spam),
- * while allowing visual presence toasts and member status updates to continue.
+ * Tracks per-user online/offline presence transitions with 3-tier anti-spam:
+ * - Transitions 1..2 in rolling window (1st enter/leave cycle): full audio (SFX + TTS).
+ * - Transitions 3..4 in rolling window (2nd enter/leave cycle): SFX only (`muteTts: true`).
+ * - Transition 5+ in rolling window (3rd+ cycle) or inside quiet period: full silence
+ *   (`muteSound: true, muteTts: true`) with a sliding quiet period (default 20m).
+ *
+ * Visual presence toasts and member status updates continue uninterrupted.
  */
 export class PresenceFlapGuard {
   private readonly windowMs: number;
-  private readonly maxTransitionsInWindow: number;
+  private readonly maxFullAudioTransitions: number;
+  private readonly maxSfxOnlyTransitions: number;
   private readonly quietPeriodMs: number;
   private readonly now: () => number;
   private readonly states = new Map<string, UserFlapState>();
 
   constructor(options?: PresenceFlapGuardOptions) {
     this.windowMs = options?.windowMs ?? DEFAULT_FLAP_WINDOW_MS;
-    this.maxTransitionsInWindow =
-      options?.maxTransitionsInWindow ?? DEFAULT_FLAP_MAX_TRANSITIONS;
+    this.maxFullAudioTransitions =
+      options?.maxFullAudioTransitions ??
+      DEFAULT_FLAP_MAX_FULL_AUDIO_TRANSITIONS;
+    this.maxSfxOnlyTransitions =
+      options?.maxSfxOnlyTransitions ?? DEFAULT_FLAP_MAX_SFX_ONLY_TRANSITIONS;
     this.quietPeriodMs = options?.quietPeriodMs ?? DEFAULT_FLAP_QUIET_PERIOD_MS;
     this.now = options?.now ?? (() => Date.now());
   }
 
   /**
-   * Records a user's online/offline transition and returns `true` if presence
-   * audio (SFX + TTS) should be muted for this event.
+   * Records a user's online/offline transition and returns the audio suppression
+   * decision (`muteSound` suppresses all audio; `muteTts` suppresses only TTS).
    */
-  shouldMuteSound(userId: string): boolean {
+  evaluate(userId: string): PresenceAudioDecision {
     const nowMs = this.now();
     this.pruneStale(nowMs);
 
@@ -57,7 +73,7 @@ export class PresenceFlapGuard {
       if (nowMs < state.mutedUntilMs) {
         // Still flapping during mute: extend sliding quiet period.
         state.mutedUntilMs = nowMs + this.quietPeriodMs;
-        return true;
+        return { muteSound: true, muteTts: true };
       }
       // Quiet period elapsed without transitions: unmute and reset history.
       state.mutedUntilMs = null;
@@ -68,12 +84,24 @@ export class PresenceFlapGuard {
     state.timestamps = state.timestamps.filter((ts) => ts > cutoffMs);
     state.timestamps.push(nowMs);
 
-    if (state.timestamps.length > this.maxTransitionsInWindow) {
+    const count = state.timestamps.length;
+    if (count > this.maxSfxOnlyTransitions) {
       state.mutedUntilMs = nowMs + this.quietPeriodMs;
-      return true;
+      return { muteSound: true, muteTts: true };
+    }
+    if (count > this.maxFullAudioTransitions) {
+      return { muteSound: false, muteTts: true };
     }
 
-    return false;
+    return { muteSound: false, muteTts: false };
+  }
+
+  /**
+   * Backwards-compatible helper returning `true` when all presence audio
+   * (SFX + TTS) should be muted for this transition.
+   */
+  shouldMuteSound(userId: string): boolean {
+    return this.evaluate(userId).muteSound;
   }
 
   clear(): void {

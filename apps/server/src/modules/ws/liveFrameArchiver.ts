@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -40,9 +40,15 @@ export interface ExtractedLiveMedia {
   audioSampleRate: number | null;
 }
 
-export function extractLiveFrameMedia(
+interface ExtractedLiveStreams {
+  frames: Array<{ jpeg: Buffer; timestampMs: number }>;
+  audioChunks: Buffer[];
+  audioSampleRate: number | null;
+}
+
+function extractLiveFrameStreams(
   packets: readonly RecordedLivePacket[],
-): ExtractedLiveMedia {
+): ExtractedLiveStreams {
   const frames: Array<{ jpeg: Buffer; timestampMs: number }> = [];
   const audioChunks: Buffer[] = [];
   let audioSampleRate: number | null = null;
@@ -86,8 +92,22 @@ export function extractLiveFrameMedia(
 
   return {
     frames,
-    audioPcm: audioChunks.length > 0 ? Buffer.concat(audioChunks) : null,
+    audioChunks,
     audioSampleRate,
+  };
+}
+
+export function extractLiveFrameMedia(
+  packets: readonly RecordedLivePacket[],
+): ExtractedLiveMedia {
+  const extracted = extractLiveFrameStreams(packets);
+  return {
+    frames: extracted.frames,
+    audioPcm:
+      extracted.audioChunks.length > 0
+        ? Buffer.concat(extracted.audioChunks)
+        : null,
+    audioSampleRate: extracted.audioSampleRate,
   };
 }
 
@@ -153,11 +173,12 @@ export function archiveLiveFramesToWebm(
 async function runArchiveLiveFramesToWebm(
   options: ArchiveLiveFramesOptions,
 ): Promise<ArchiveLiveFramesResult | null> {
-  const extracted = extractLiveFrameMedia(options.packets);
+  const extracted = extractLiveFrameStreams(options.packets);
   if (extracted.frames.length === 0) {
     return null;
   }
 
+  const frameCount = extracted.frames.length;
   const tempDir = await mkdtemp(join(options.tempParentDir ?? tmpdir(), "msc-live-"));
   try {
     const manifestFrames: Array<{ fileName: string; timestampMs: number }> = [];
@@ -167,13 +188,14 @@ async function runArchiveLiveFramesToWebm(
       await writeFile(join(tempDir, fileName), frame.jpeg);
       manifestFrames.push({ fileName, timestampMs: frame.timestampMs });
     }
+    extracted.frames.length = 0;
 
     const concatPath = join(tempDir, "frames.ffconcat");
     const manifest = buildFfconcatManifest(manifestFrames, options.totalDurationMs);
     await writeFile(concatPath, manifest, "utf8");
 
     const hasAudio =
-      extracted.audioPcm !== null && extracted.audioSampleRate !== null;
+      extracted.audioChunks.length > 0 && extracted.audioSampleRate !== null;
     const args: string[] = [
       "-nostdin",
       "-y",
@@ -187,9 +209,28 @@ async function runArchiveLiveFramesToWebm(
       concatPath,
     ];
 
-    if (hasAudio && extracted.audioPcm && extracted.audioSampleRate !== null) {
+    if (hasAudio && extracted.audioSampleRate !== null) {
       const audioPath = join(tempDir, "audio.pcm");
-      await writeFile(audioPath, extracted.audioPcm);
+      const audioHandle = await open(audioPath, "w");
+      try {
+        for (const chunk of extracted.audioChunks) {
+          let offset = 0;
+          while (offset < chunk.byteLength) {
+            const { bytesWritten } = await audioHandle.write(
+              chunk,
+              offset,
+              chunk.byteLength - offset,
+            );
+            if (bytesWritten <= 0) {
+              throw new Error("Short write while streaming live PCM audio");
+            }
+            offset += bytesWritten;
+          }
+        }
+      } finally {
+        await audioHandle.close();
+      }
+      extracted.audioChunks.length = 0;
       args.push(
         "-f",
         "s16le",
@@ -229,7 +270,15 @@ async function runArchiveLiveFramesToWebm(
       args.push("-an");
     }
 
-    args.push("-f", "webm", options.outputPath);
+    args.push(
+      "-reserve_index_space",
+      "8192",
+      "-cluster_time_limit",
+      "1500",
+      "-f",
+      "webm",
+      options.outputPath,
+    );
 
     await execFileAsync("ffmpeg", args, {
       timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -238,14 +287,18 @@ async function runArchiveLiveFramesToWebm(
 
     const info = await stat(options.outputPath);
     if (info.size <= 0) {
+      await unlink(options.outputPath).catch(() => undefined);
       return null;
     }
     return {
       sizeBytes: info.size,
-      frameCount: extracted.frames.length,
+      frameCount,
       hasAudio,
     };
+  } catch (err) {
+    await unlink(options.outputPath).catch(() => undefined);
+    throw err;
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

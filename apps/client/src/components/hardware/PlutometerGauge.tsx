@@ -1,10 +1,11 @@
+import { memo } from "react";
 import { usePlutomierz } from "../../hooks/usePlutomierz";
 import {
   buildPlutometerSegments,
   formatPlutaValue,
 } from "../../utils/plutomierz";
 
-export function PlutometerGauge() {
+export const PlutometerGauge = memo(function PlutometerGauge() {
   const { value, status, lastUpdatedMs, reconnect } = usePlutomierz();
 
   const offline = status === "offline";
@@ -88,4 +89,4 @@ export function PlutometerGauge() {
       <span className="hw-plutometer-glass" aria-hidden="true" />
     </div>
   );
-}
+});

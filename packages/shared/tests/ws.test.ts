@@ -163,6 +163,18 @@ describe("Server -> Client WebSocket schemas", () => {
         serverTimeMs: NOW_MS,
       },
       {
+        type: "presence:update",
+        userId: USER_ID,
+        username: "Danrejk",
+        status: "online",
+        roomId: ROOM_ID,
+        roomIds: [ROOM_ID],
+        notifyToast: true,
+        muteSound: false,
+        muteTts: true,
+        serverTimeMs: NOW_MS,
+      },
+      {
         type: "room:left",
         roomId: ROOM_ID,
         serverTimeMs: NOW_MS,
@@ -258,7 +270,7 @@ describe("Server -> Client WebSocket schemas", () => {
       {
         type: "client:update_available",
         version: "0.2.0",
-        notes: "New Frutiger Aero theme!",
+        notes: "Transceiver UI polish!",
         mandatory: false,
         publishedAt: ISO,
       },
@@ -343,7 +355,7 @@ describe("Server -> Client WebSocket schemas", () => {
     }
   });
 
-  it("rejects invalid server playback duration > 60s, invalid chat:message, and unknown types", () => {
+  it("rejects invalid server playback duration > 300s, invalid chat:message, and unknown types", () => {
     expect(
       serverWsMessageSchema.safeParse({
         type: "playback:start",
@@ -353,7 +365,7 @@ describe("Server -> Client WebSocket schemas", () => {
         mediaUrl: `/api/media/${CLIP_ID}`,
         mediaType: "video",
         title: "Too long",
-        durationMs: 65_000,
+        durationMs: 305_000,
         sender: { id: USER_ID, username: "Danrejk" },
         serverTimeMs: NOW_MS,
         startAtMs: NOW_MS + 2000,

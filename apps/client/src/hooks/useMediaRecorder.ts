@@ -55,10 +55,40 @@ const LIVE_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
 };
 
 const RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
-  width: { ideal: 960 },
-  height: { ideal: 540 },
+  width: { ideal: 854, max: 854 },
+  height: { ideal: 480, max: 480 },
   frameRate: { ideal: 30, max: 30 },
 };
+
+const ANDROID_PORTRAIT_LIVE_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 240, max: 270 },
+  height: { ideal: 426, max: 480 },
+  frameRate: { ideal: 20, max: 24 },
+};
+
+const ANDROID_PORTRAIT_RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 480, max: 540 },
+  height: { ideal: 854, max: 960 },
+  frameRate: { ideal: 30, max: 30 },
+};
+
+function isPortraitViewport(): boolean {
+  return (
+    typeof window !== "undefined" && window.innerHeight >= window.innerWidth
+  );
+}
+
+function resolveVideoConstraints(
+  live: boolean,
+  isAndroid: boolean,
+): MediaTrackConstraints {
+  if (isAndroid && isPortraitViewport()) {
+    return live
+      ? ANDROID_PORTRAIT_LIVE_VIDEO_CONSTRAINTS
+      : ANDROID_PORTRAIT_RECORDED_VIDEO_CONSTRAINTS;
+  }
+  return live ? LIVE_VIDEO_CONSTRAINTS : RECORDED_VIDEO_CONSTRAINTS;
+}
 
 // Prefer VP8+Opus over VP9 for WebView2/Chromium MediaRecorder stability
 // (VP9 software encoding frequently produces broken clusters/seeks in WebView2).
@@ -201,9 +231,7 @@ async function acquireMediaStream(
     : audioDeviceId
       ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
       : MIC_AUDIO_CONSTRAINTS;
-  const baseVideoConstraints = opts.live
-    ? LIVE_VIDEO_CONSTRAINTS
-    : RECORDED_VIDEO_CONSTRAINTS;
+  const baseVideoConstraints = resolveVideoConstraints(opts.live, isAndroid);
   const videoConstraints: MediaTrackConstraints = isAndroid
     ? { ...baseVideoConstraints, facingMode: { exact: opts.facingMode } }
     : videoDeviceId
@@ -339,6 +367,8 @@ export function useMediaRecorder({
   const onRecordingStartRef = useRef(onRecordingStart);
   const onRecordingEndRef = useRef(onRecordingEnd);
   const micLevelRef = useRef(0);
+  const lastUiMicLevelRef = useRef(0);
+  const lastUiMicEmitTsRef = useRef(0);
   const streamSeqRef = useRef(0);
   const streamStartedRef = useRef(false);
   const micGainCleanupRef = useRef<(() => void) | null>(null);
@@ -378,6 +408,8 @@ export function useMediaRecorder({
     }
     analyserRef.current = null;
     micLevelRef.current = 0;
+    lastUiMicLevelRef.current = 0;
+    lastUiMicEmitTsRef.current = 0;
     setMicLevel(0);
   }, [stopTimer]);
 
@@ -574,10 +606,13 @@ export function useMediaRecorder({
 
   const startElapsedTimer = useCallback(() => {
     timerIdRef.current = window.setInterval(() => {
+      if (statusRef.current !== "recording") {
+        return;
+      }
       const current = computeCurrentElapsedMs();
       setElapsedMs(current);
       const limitMs = Math.max(1, maxDurationSecRef.current) * 1000;
-      if (statusRef.current === "recording" && current >= limitMs) {
+      if (current >= limitMs) {
         void stop();
       }
     }, 100);
@@ -627,7 +662,7 @@ export function useMediaRecorder({
               mimeType: chosenMime,
               ...(mode === "video"
                 ? {
-                    videoBitsPerSecond: isLive ? 260_000 : 1_500_000,
+                    videoBitsPerSecond: isLive ? 260_000 : 950_000,
                     audioBitsPerSecond: isLive ? 64_000 : 96_000,
                   }
                 : { audioBitsPerSecond: 64_000 }),
@@ -819,9 +854,18 @@ export function useMediaRecorder({
         if (!analyserRef.current) {
           return;
         }
+        const now = performance.now();
+        const isHidden =
+          typeof document !== "undefined" && Boolean(document.hidden);
         if (statusRef.current === "paused") {
           micLevelRef.current = 0;
-          setMicLevel(0);
+          if (lastUiMicLevelRef.current !== 0) {
+            lastUiMicLevelRef.current = 0;
+            lastUiMicEmitTsRef.current = now;
+            if (!isHidden) {
+              setMicLevel(0);
+            }
+          }
         } else {
           analyserRef.current.getByteTimeDomainData(dataArray);
           let sumSq = 0;
@@ -832,9 +876,20 @@ export function useMediaRecorder({
           const rms = Math.sqrt(sumSq / dataArray.length);
           const normalized = Math.min(1, Math.pow(rms * 3.6, 0.78));
           micLevelRef.current = normalized;
-          setMicLevel(normalized);
 
-          const now = performance.now();
+          const delta = Math.abs(normalized - lastUiMicLevelRef.current);
+          const shouldEmitZero =
+            normalized === 0 && lastUiMicLevelRef.current !== 0;
+          if (
+            !isHidden &&
+            (shouldEmitZero ||
+              (now - lastUiMicEmitTsRef.current >= 50 && delta >= 0.02))
+          ) {
+            lastUiMicLevelRef.current = normalized;
+            lastUiMicEmitTsRef.current = now;
+            setMicLevel(normalized);
+          }
+
           if (
             statusRef.current === "recording" &&
             now - lastSampleTsRef.current >= 90
@@ -1167,15 +1222,19 @@ export function useMediaRecorder({
         return;
       }
       try {
+        const baseVideoConstraints = resolveVideoConstraints(
+          liveStreamingRef.current,
+          isAndroidMobile(),
+        );
         let nextVideoStream: MediaStream;
         try {
           nextVideoStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { exact: nextFacing } },
+            video: { ...baseVideoConstraints, facingMode: { exact: nextFacing } },
             audio: false,
           });
         } catch {
           nextVideoStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: nextFacing } },
+            video: { ...baseVideoConstraints, facingMode: { ideal: nextFacing } },
             audio: false,
           });
         }

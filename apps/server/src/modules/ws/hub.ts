@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { archiveLiveFramesToWebm } from "./liveFrameArchiver.js";
 import {
   CHAT_RATE_LIMIT_MAX_MESSAGES,
   CHAT_RATE_LIMIT_WINDOW_MS,
   CHAT_ROOM_HISTORY_LIMIT,
+  MAX_FILE_SIZE_BYTES,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
@@ -14,6 +15,7 @@ import {
   PREBUFFER_LEAD_MS,
   ROOM_ACK_COOLDOWN_MS,
   ROOM_CALL_COOLDOWN_MS,
+  ROOM_MEDIA_RETENTION_LIMIT,
   ROOM_SUBSCRIBE_MAX_PER_WINDOW,
   ROOM_SUBSCRIBE_RATE_WINDOW_MS,
   clientWsMessageSchema,
@@ -56,6 +58,7 @@ import type {
   WsHubCoordinator,
 } from "./coordinator.js";
 import type { WsQueueEntryRecord, WsRepository } from "./repository.js";
+import { safeUnlinkStoredFile } from "../media/retention.js";
 import { PresenceFlapGuard } from "./presenceFlapGuard.js";
 import { isSemverOlder } from "./semver.js";
 
@@ -70,6 +73,7 @@ export function computeVoteSkipThreshold(activeNonAfkCount: number): number {
 
 export interface WsSocketLike {
   readonly readyState: number;
+  readonly bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   on(event: "message", listener: (data: unknown) => void): void;
@@ -91,6 +95,7 @@ export interface WsHubOptions {
   logger?: WsLoggerLike;
   now?: () => number;
   authTimeoutMs?: number;
+  offlineGraceMs?: number;
   mediaStorageDir?: string;
   mediaRetentionHours?: number;
 }
@@ -137,6 +142,8 @@ interface ActiveLiveStream {
 }
 
 const MAX_LIVE_RECORDING_BYTES = 25 * 1024 * 1024;
+const MAX_LIVE_CHUNK_BUFFERED_BYTES = 2 * 1024 * 1024;
+const MAX_LIVE_MIC_LEVELS = 4096;
 
 function downsampleLiveWaveform(samples: readonly number[], bins = 32): number[] {
   if (samples.length === 0) {
@@ -163,6 +170,9 @@ function downsampleLiveWaveform(samples: readonly number[], bins = 32): number[]
 }
 
 function clampDurationMs(rawDurationMs: number): number {
+  if (!Number.isFinite(rawDurationMs)) {
+    return MIN_DURATION_MS;
+  }
   const rounded = Math.round(rawDurationMs);
   return Math.min(MAX_DURATION_MS, Math.max(MIN_DURATION_MS, rounded));
 }
@@ -227,6 +237,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly logger: WsLoggerLike | undefined;
   private readonly now: () => number;
   private readonly authTimeoutMs: number;
+  private readonly offlineGraceMs: number;
   private readonly mediaStorageDir: string | undefined;
   private readonly mediaRetentionHours: number;
   private publishedAtIso: string;
@@ -236,6 +247,10 @@ export class WsHub implements WsHubCoordinator {
   private readonly allConnections = new Set<ClientConnection>();
   private readonly userConnections = new Map<string, Set<ClientConnection>>();
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
+  private readonly pendingOfflineTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
   private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly userLastSignalAtMs = new Map<string, number>();
   private readonly userSubscribeSendTimes = new Map<string, number[]>();
@@ -248,6 +263,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly roomLocks = new Map<string, Promise<void>>();
   private readonly roomChatHistory = new Map<string, ChatMessage[]>();
   private readonly loadedChatRooms = new Set<string>();
+  private readonly inFlightChatSaves = new Map<string, number>();
   private readonly userChatTimestamps = new Map<string, number[]>();
   private readonly activeLiveStreams = new Map<string, ActiveLiveStream>();
 
@@ -268,6 +284,7 @@ export class WsHub implements WsHubCoordinator {
     this.now = options.now ?? (() => Date.now());
     this.presenceFlapGuard = new PresenceFlapGuard({ now: this.now });
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+    this.offlineGraceMs = Math.max(0, options.offlineGraceMs ?? 0);
     this.mediaStorageDir = options.mediaStorageDir;
     this.mediaRetentionHours = options.mediaRetentionHours ?? 24;
     this.publishedAtIso = new Date(this.now()).toISOString();
@@ -469,7 +486,7 @@ export class WsHub implements WsHubCoordinator {
 
   getRoomVoteSkipState(roomId: string): VoteSkipState | null {
     const active = this.getLatestRoomPlayback(roomId);
-    if (!active) {
+    if (!active || active.voteSkipVoters.size === 0) {
       return null;
     }
     return {
@@ -530,6 +547,17 @@ export class WsHub implements WsHubCoordinator {
     return history ? [...history] : [];
   }
 
+  private maybePruneIdleRoomChat(roomId: string): void {
+    if (
+      !this.roomConnections.has(roomId) &&
+      Boolean(this.repo.saveChatMessage && this.repo.listRecentChatMessages) &&
+      (this.inFlightChatSaves.get(roomId) ?? 0) === 0
+    ) {
+      this.roomChatHistory.delete(roomId);
+      this.loadedChatRooms.delete(roomId);
+    }
+  }
+
   private appendRoomChatMessage(
     roomId: string,
     chatMessage: ChatMessage,
@@ -542,6 +570,10 @@ export class WsHub implements WsHubCoordinator {
     this.roomChatHistory.set(roomId, history);
 
     if (this.repo.saveChatMessage) {
+      this.inFlightChatSaves.set(
+        roomId,
+        (this.inFlightChatSaves.get(roomId) ?? 0) + 1,
+      );
       void this.repo
         .saveChatMessage({
           id: chatMessage.id,
@@ -556,6 +588,15 @@ export class WsHub implements WsHubCoordinator {
             { err, roomId, messageId: chatMessage.id },
             "Failed to persist chat message",
           );
+        })
+        .finally(() => {
+          const remaining = (this.inFlightChatSaves.get(roomId) ?? 1) - 1;
+          if (remaining <= 0) {
+            this.inFlightChatSaves.delete(roomId);
+          } else {
+            this.inFlightChatSaves.set(roomId, remaining);
+          }
+          this.maybePruneIdleRoomChat(roomId);
         });
     }
   }
@@ -1191,6 +1232,11 @@ export class WsHub implements WsHubCoordinator {
     this.events.off("media:enqueued", this.onMediaEnqueuedListener);
     this.events.off("media:deleted", this.onMediaDeletedListener);
 
+    for (const timer of this.pendingOfflineTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingOfflineTimers.clear();
+
     for (const roomMap of this.roomPlayback.values()) {
       for (const active of roomMap.values()) {
         this.clearRoomPlaybackTimers(active);
@@ -1229,6 +1275,7 @@ export class WsHub implements WsHubCoordinator {
     this.roomLocks.clear();
     this.roomChatHistory.clear();
     this.loadedChatRooms.clear();
+    this.inFlightChatSaves.clear();
     this.userChatTimestamps.clear();
   }
 
@@ -1398,6 +1445,12 @@ export class WsHub implements WsHubCoordinator {
 
     const existingConns = this.userConnections.get(user.id);
     const wasOffline = !existingConns || existingConns.size === 0;
+    const pendingOfflineTimer = this.pendingOfflineTimers.get(user.id);
+    const reconnectedWithinGrace = pendingOfflineTimer !== undefined;
+    if (pendingOfflineTimer !== undefined) {
+      clearTimeout(pendingOfflineTimer);
+      this.pendingOfflineTimers.delete(user.id);
+    }
 
     conn.user = user;
     conn.sessionId = session.sessionId;
@@ -1410,7 +1463,9 @@ export class WsHub implements WsHubCoordinator {
       this.userConnections.set(user.id, new Set([conn]));
     }
 
-    if (wasOffline) {
+    if (wasOffline && !reconnectedWithinGrace) {
+      this.userPresence.set(user.id, "online");
+    } else if (wasOffline && !this.userPresence.has(user.id)) {
       this.userPresence.set(user.id, "online");
     }
 
@@ -1460,9 +1515,10 @@ export class WsHub implements WsHubCoordinator {
       }
     }
 
-    const muteSound = wasOffline
-      ? this.presenceFlapGuard.shouldMuteSound(user.id)
-      : false;
+    const notifyOnlineToast = wasOffline && !reconnectedWithinGrace;
+    const audioDecision = notifyOnlineToast
+      ? this.presenceFlapGuard.evaluate(user.id)
+      : { muteSound: false, muteTts: false };
 
     const joinedRoomIds = this.getUserJoinedRoomIds(user.id);
     this.broadcastPresenceUpdate(
@@ -1472,10 +1528,11 @@ export class WsHub implements WsHubCoordinator {
         status: this.getUserPresence(user.id),
         roomId: joinedRoomIds[0] ?? null,
         roomIds: joinedRoomIds,
-        notifyToast: wasOffline,
-        muteSound,
+        notifyToast: notifyOnlineToast,
+        muteSound: audioDecision.muteSound,
+        muteTts: audioDecision.muteTts,
       },
-      wasOffline ? user.id : undefined,
+      notifyOnlineToast ? user.id : undefined,
     );
   }
 
@@ -2476,6 +2533,104 @@ export class WsHub implements WsHubCoordinator {
     conn.roomIds.add(roomId);
   }
 
+  private pruneTimestampArrayMap(
+    map: Map<string, number[]>,
+    key: string,
+    windowMs: number,
+    nowMs: number,
+    requireNonNegative: boolean,
+  ): void {
+    const timestamps = map.get(key);
+    if (!timestamps) {
+      return;
+    }
+    const active = timestamps.filter((ts) => {
+      const elapsed = nowMs - ts;
+      return (!requireNonNegative || elapsed >= 0) && elapsed < windowMs;
+    });
+    if (active.length === 0) {
+      map.delete(key);
+    } else if (active.length < timestamps.length) {
+      map.set(key, active);
+    }
+  }
+
+  private pruneRateLimitStateForUser(userId: string): void {
+    const nowMs = this.now();
+    this.pruneTimestampArrayMap(
+      this.userChatTimestamps,
+      userId,
+      CHAT_RATE_LIMIT_WINDOW_MS,
+      nowMs,
+      false,
+    );
+    this.pruneTimestampArrayMap(
+      this.userSubscribeSendTimes,
+      userId,
+      ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+      nowMs,
+      true,
+    );
+
+    const lastNudge = this.userLastNudgeAtMs.get(userId);
+    if (lastNudge !== undefined && nowMs - lastNudge >= NUDGE_COOLDOWN_MS) {
+      this.userLastNudgeAtMs.delete(userId);
+    }
+
+    const ackKey = `${userId}:ack`;
+    const lastAck = this.userLastSignalAtMs.get(ackKey);
+    if (lastAck !== undefined && nowMs - lastAck >= ROOM_ACK_COOLDOWN_MS) {
+      this.userLastSignalAtMs.delete(ackKey);
+    }
+
+    const callKey = `${userId}:call`;
+    const lastCall = this.userLastSignalAtMs.get(callKey);
+    if (lastCall !== undefined && nowMs - lastCall >= ROOM_CALL_COOLDOWN_MS) {
+      this.userLastSignalAtMs.delete(callKey);
+    }
+
+    const sweepThreshold = 128;
+    if (this.userChatTimestamps.size > sweepThreshold) {
+      for (const key of this.userChatTimestamps.keys()) {
+        this.pruneTimestampArrayMap(
+          this.userChatTimestamps,
+          key,
+          CHAT_RATE_LIMIT_WINDOW_MS,
+          nowMs,
+          false,
+        );
+      }
+    }
+    if (this.userSubscribeSendTimes.size > sweepThreshold) {
+      for (const key of this.userSubscribeSendTimes.keys()) {
+        this.pruneTimestampArrayMap(
+          this.userSubscribeSendTimes,
+          key,
+          ROOM_SUBSCRIBE_RATE_WINDOW_MS,
+          nowMs,
+          true,
+        );
+      }
+    }
+    if (this.userLastNudgeAtMs.size > sweepThreshold) {
+      for (const [key, ts] of this.userLastNudgeAtMs.entries()) {
+        if (nowMs - ts >= NUDGE_COOLDOWN_MS) {
+          this.userLastNudgeAtMs.delete(key);
+        }
+      }
+    }
+    if (this.userLastSignalAtMs.size > sweepThreshold) {
+      for (const [key, ts] of this.userLastSignalAtMs.entries()) {
+        const cooldownMs = key.endsWith(":ack")
+          ? ROOM_ACK_COOLDOWN_MS
+          : ROOM_CALL_COOLDOWN_MS;
+        if (nowMs - ts >= cooldownMs) {
+          this.userLastSignalAtMs.delete(key);
+        }
+      }
+    }
+  }
+
   private detachFromRoom(conn: ClientConnection, roomId: string): void {
     if (!conn.roomIds.has(roomId)) {
       return;
@@ -2485,6 +2640,7 @@ export class WsHub implements WsHubCoordinator {
       roomSet.delete(conn);
       if (roomSet.size === 0) {
         this.roomConnections.delete(roomId);
+        this.maybePruneIdleRoomChat(roomId);
       }
     }
     conn.roomIds.delete(roomId);
@@ -2537,31 +2693,27 @@ export class WsHub implements WsHubCoordinator {
       userSet.delete(conn);
       if (userSet.size === 0) {
         this.userConnections.delete(user.id);
-        this.userPresence.delete(user.id);
-        if (!this.shuttingDown) {
-          for (const previousRoomId of previousRoomIds) {
-            void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
-              () => {
-                // Ignore secondary cleanup errors
-              },
-            );
-            void this.broadcastRoomState(previousRoomId).catch(() => {
-              // Ignore secondary room state refresh errors
-            });
+        if (this.shuttingDown) {
+          this.userPresence.delete(user.id);
+          this.pruneRateLimitStateForUser(user.id);
+        } else if (this.offlineGraceMs > 0) {
+          const existingTimer = this.pendingOfflineTimers.get(user.id);
+          if (existingTimer !== undefined) {
+            clearTimeout(existingTimer);
           }
-          const muteSound = this.presenceFlapGuard.shouldMuteSound(user.id);
-          this.broadcastPresenceUpdate(
-            {
-              userId: user.id,
-              username: user.username,
-              status: "offline",
-              roomId: null,
-              roomIds: [],
-              notifyToast: true,
-              muteSound,
-            },
-            user.id,
-          );
+          const timer = setTimeout(() => {
+            this.pendingOfflineTimers.delete(user.id);
+            if (
+              this.shuttingDown ||
+              (this.userConnections.get(user.id)?.size ?? 0) > 0
+            ) {
+              return;
+            }
+            this.finalizeUserOffline(user, previousRoomIds);
+          }, this.offlineGraceMs);
+          this.pendingOfflineTimers.set(user.id, timer);
+        } else {
+          this.finalizeUserOffline(user, previousRoomIds);
         }
       } else if (previousRoomIds.length > 0 && !this.shuttingDown) {
         let leftAnyRoomCompletely = false;
@@ -2622,6 +2774,33 @@ export class WsHub implements WsHubCoordinator {
     }
   }
 
+  private finalizeUserOffline(user: UserPublic, previousRoomIds: string[]): void {
+    this.userPresence.delete(user.id);
+    this.pruneRateLimitStateForUser(user.id);
+    for (const previousRoomId of previousRoomIds) {
+      void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(() => {
+        // Ignore secondary cleanup errors
+      });
+      void this.broadcastRoomState(previousRoomId).catch(() => {
+        // Ignore secondary room state refresh errors
+      });
+    }
+    const audioDecision = this.presenceFlapGuard.evaluate(user.id);
+    this.broadcastPresenceUpdate(
+      {
+        userId: user.id,
+        username: user.username,
+        status: "offline",
+        roomId: null,
+        roomIds: [],
+        notifyToast: true,
+        muteSound: audioDecision.muteSound,
+        muteTts: audioDecision.muteTts,
+      },
+      user.id,
+    );
+  }
+
   private broadcastPresenceUpdate(
     payload: {
       userId: string;
@@ -2631,6 +2810,7 @@ export class WsHub implements WsHubCoordinator {
       roomIds?: string[];
       notifyToast: boolean;
       muteSound?: boolean;
+      muteTts?: boolean;
     },
     excludeUserId?: string,
   ): void {
@@ -2646,6 +2826,7 @@ export class WsHub implements WsHubCoordinator {
       ...(payload.roomIds !== undefined ? { roomIds: payload.roomIds } : {}),
       notifyToast: payload.notifyToast,
       ...(payload.muteSound ? { muteSound: true } : {}),
+      ...(payload.muteTts ? { muteTts: true } : {}),
       serverTimeMs: this.now(),
     };
     const encoded = JSON.stringify(message);
@@ -2732,6 +2913,13 @@ export class WsHub implements WsHubCoordinator {
     const room = await this.repo.findRoomById(message.roomId);
     if (conn.closed || !conn.roomIds.has(message.roomId)) {
       return;
+    }
+
+    // Re-check after await so concurrent live:start calls from the same user
+    // or with a colliding streamId never leave orphaned timers or corrupt state.
+    this.stopLiveStreamsForUser(user.id, "ended");
+    if (this.activeLiveStreams.has(message.streamId)) {
+      this.stopLiveStream(message.streamId, "ended");
     }
 
     const maxSec =
@@ -2824,7 +3012,10 @@ export class WsHub implements WsHubCoordinator {
 
     active.chunksRelayed += 1;
 
-    if (message.micLevel !== undefined) {
+    if (
+      message.micLevel !== undefined &&
+      active.micLevels.length < MAX_LIVE_MIC_LEVELS
+    ) {
       active.micLevels.push(message.micLevel);
     }
 
@@ -2855,6 +3046,10 @@ export class WsHub implements WsHubCoordinator {
     }
 
     const excludeSender = active.kind === "audio" ? conn : undefined;
+    const broadcastOptions =
+      message.seq > 0
+        ? { maxBufferedBytes: MAX_LIVE_CHUNK_BUFFERED_BYTES }
+        : undefined;
     this.broadcastToRoom(
       active.roomId,
       {
@@ -2869,6 +3064,7 @@ export class WsHub implements WsHubCoordinator {
         serverTimeMs: this.now(),
       },
       excludeSender,
+      broadcastOptions,
     );
   }
 
@@ -2936,17 +3132,18 @@ export class WsHub implements WsHubCoordinator {
     endedAtMs: number,
     durationMs: number,
   ): Promise<void> {
-    const clampedDurationMs = Math.max(1_000, Math.round(durationMs));
+    const clampedDurationMs = clampDurationMs(durationMs);
     const canPersist =
       Boolean(this.mediaStorageDir) &&
       typeof this.repo.saveLiveRecording === "function" &&
       active.recordedChunks.length > 0;
 
     if (canPersist && this.mediaStorageDir && this.repo.saveLiveRecording) {
+      let outputPath: string | null = null;
       try {
         const mediaId = randomUUID();
         const fileName = `live-${mediaId}.webm`;
-        const outputPath = join(this.mediaStorageDir, fileName);
+        outputPath = join(this.mediaStorageDir, fileName);
         await mkdir(this.mediaStorageDir, { recursive: true });
 
         let sizeBytes: number;
@@ -2955,19 +3152,58 @@ export class WsHub implements WsHubCoordinator {
             buf,
             receivedAtMs: active.recordedChunkTimestampsMs[idx] ?? active.startedAtMs,
           }));
+          active.recordedChunks.length = 0;
+          active.recordedChunkTimestampsMs.length = 0;
+          active.initChunk = null;
           const archived = await archiveLiveFramesToWebm({
             packets,
             outputPath,
             totalDurationMs: clampedDurationMs,
           });
           if (!archived) {
+            await unlink(outputPath).catch(() => undefined);
             return;
           }
           sizeBytes = archived.sizeBytes;
         } else {
           const fullBuffer = Buffer.concat(active.recordedChunks);
-          await writeFile(outputPath, fullBuffer);
+          active.recordedChunks.length = 0;
+          active.recordedChunkTimestampsMs.length = 0;
+          active.initChunk = null;
           sizeBytes = fullBuffer.byteLength;
+          if (sizeBytes < 1 || sizeBytes > MAX_FILE_SIZE_BYTES) {
+            this.logger?.warn(
+              {
+                streamId: active.streamId,
+                roomId: active.roomId,
+                kind: active.kind,
+                sizeBytes,
+                maxBytes: MAX_FILE_SIZE_BYTES,
+              },
+              "Skipping live stream recording with invalid sizeBytes",
+            );
+            return;
+          }
+          await writeFile(outputPath, fullBuffer);
+        }
+
+        if (
+          !Number.isFinite(sizeBytes) ||
+          sizeBytes < 1 ||
+          sizeBytes > MAX_FILE_SIZE_BYTES
+        ) {
+          await unlink(outputPath).catch(() => undefined);
+          this.logger?.warn(
+            {
+              streamId: active.streamId,
+              roomId: active.roomId,
+              kind: active.kind,
+              sizeBytes,
+              maxBytes: MAX_FILE_SIZE_BYTES,
+            },
+            "Removed live stream archive with invalid sizeBytes",
+          );
+          return;
         }
 
         const baseMime = active.kind === "video" ? "video/webm" : "audio/webm";
@@ -2976,10 +3212,11 @@ export class WsHub implements WsHubCoordinator {
         const expiresAt = new Date(
           endedAtMs + this.mediaRetentionHours * 60 * 60 * 1000,
         );
-        const title =
+        const rawTitle =
           active.kind === "video"
-            ? (active.title?.trim() || "Transmisja na żywo").slice(0, 255)
+            ? (active.title?.trim() || "Transmisja na żywo")
             : "Głosówka na żywo";
+        const title = rawTitle.slice(0, 255).trim() || "Transmisja na żywo";
 
         await this.repo.saveLiveRecording({
           id: mediaId,
@@ -2995,6 +3232,28 @@ export class WsHub implements WsHubCoordinator {
           endedAt,
           expiresAt,
         });
+
+        if (this.repo.pruneExcessMediaForRoom) {
+          try {
+            const pruned = await this.repo.pruneExcessMediaForRoom(
+              active.roomId,
+              ROOM_MEDIA_RETENTION_LIMIT,
+              endedAt,
+            );
+            for (const item of pruned) {
+              await safeUnlinkStoredFile(
+                this.mediaStorageDir,
+                item.filePath,
+              ).catch(() => false);
+              this.events.emit("media:deleted", { mediaItemId: item.id });
+            }
+          } catch (pruneErr) {
+            this.logger?.warn(
+              { err: pruneErr, roomId: active.roomId },
+              "Failed to prune excess room media after live recording",
+            );
+          }
+        }
 
         if (active.kind === "audio" && !this.shuttingDown) {
           const audioAttachment: ChatAudioAttachment = {
@@ -3023,6 +3282,9 @@ export class WsHub implements WsHubCoordinator {
         }
         return;
       } catch (err) {
+        if (outputPath) {
+          await unlink(outputPath).catch(() => undefined);
+        }
         this.logger?.warn(
           { err, streamId: active.streamId, kind: active.kind },
           "Failed to persist live stream recording",
@@ -3093,14 +3355,22 @@ export class WsHub implements WsHubCoordinator {
     roomId: string,
     message: ServerWsMessage,
     excludeConn?: ClientConnection,
+    options?: { maxBufferedBytes?: number },
   ): void {
     const conns = this.roomConnections.get(roomId);
     if (!conns || conns.size === 0) {
       return;
     }
+    const maxBufferedBytes = options?.maxBufferedBytes;
     const encoded = JSON.stringify(message);
     for (const conn of conns) {
       if (excludeConn !== undefined && conn === excludeConn) {
+        continue;
+      }
+      if (
+        maxBufferedBytes !== undefined &&
+        (conn.socket.bufferedAmount ?? 0) > maxBufferedBytes
+      ) {
         continue;
       }
       this.sendRaw(conn, encoded);

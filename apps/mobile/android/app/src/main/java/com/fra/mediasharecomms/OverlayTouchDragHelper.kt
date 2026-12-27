@@ -15,6 +15,13 @@ object OverlayDragMath {
         return (dx * dx + dy * dy) > slopSq
     }
 
+    fun shouldEmitDragDelta(
+        lastRoundedDx: Int,
+        lastRoundedDy: Int,
+        dx: Float,
+        dy: Float,
+    ): Boolean = dx.roundToInt() != lastRoundedDx || dy.roundToInt() != lastRoundedDy
+
     fun computeDraggedPosition(
         startX: Int,
         startY: Int,
@@ -57,6 +64,8 @@ class OverlayTouchDragListener(
     private var downRawY: Float = 0f
     private var startX: Int = 0
     private var startY: Int = 0
+    private var lastRoundedDx: Int = Int.MIN_VALUE
+    private var lastRoundedDy: Int = Int.MIN_VALUE
     private var isDragging: Boolean = false
 
     @SuppressLint("ClickableViewAccessibility")
@@ -69,6 +78,8 @@ class OverlayTouchDragListener(
                 downRawY = event.rawY
                 startX = pos.first
                 startY = pos.second
+                lastRoundedDx = Int.MIN_VALUE
+                lastRoundedDy = Int.MIN_VALUE
                 isDragging = false
                 return false
             }
@@ -92,7 +103,11 @@ class OverlayTouchDragListener(
                     isDragging = true
                     dispatchCancelToView(view, event)
                 }
-                onDragMove(startX, startY, dx, dy)
+                if (OverlayDragMath.shouldEmitDragDelta(lastRoundedDx, lastRoundedDy, dx, dy)) {
+                    lastRoundedDx = dx.roundToInt()
+                    lastRoundedDy = dy.roundToInt()
+                    onDragMove(startX, startY, dx, dy)
+                }
                 return true
             }
 
@@ -138,6 +153,8 @@ class OverlayTouchDragListener(
 
     private fun reset() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        lastRoundedDx = Int.MIN_VALUE
+        lastRoundedDy = Int.MIN_VALUE
         isDragging = false
     }
 }

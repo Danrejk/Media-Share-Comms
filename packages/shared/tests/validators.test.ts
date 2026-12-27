@@ -16,7 +16,7 @@ import {
 describe("shared system constants", () => {
   it("matches specification limits", () => {
     expect(MAX_FILE_SIZE_BYTES).toBe(50 * 1024 * 1024);
-    expect(MAX_VIDEO_DURATION_SEC).toBe(60);
+    expect(MAX_VIDEO_DURATION_SEC).toBe(300);
     expect(MIN_IMAGE_DISPLAY_SEC).toBe(3);
     expect(MAX_IMAGE_DISPLAY_SEC).toBe(15);
     expect(MEDIA_RETENTION_HOURS).toBe(24);

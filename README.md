@@ -1,6 +1,6 @@
 # Media Share Comms
 
-A self-hosted, Frutiger Aero desktop media-share communicator for friends. Send local videos, images/GIFs, or links (YouTube, TikTok, Reddit, Facebook, Instagram) into shared rooms and play them simultaneously in a floating, non-focus-stealing, always-on-top overlay window.
+A self-hosted, transceiver-styled media-share communicator for friends (desktop & Android). Send local videos, images/GIFs, or links (YouTube, TikTok, Reddit, Facebook, Instagram) into shared rooms and play them simultaneously in a floating, non-focus-stealing, always-on-top overlay window.
 
 ## Repository Structure
 
@@ -8,11 +8,12 @@ A self-hosted, Frutiger Aero desktop media-share communicator for friends. Send 
 .
 ├── apps/
 │   ├── client/          # Desktop app: Tauri v2 (Rust) + React 19 + Vite + TypeScript
+│   ├── mobile/          # Android app: Capacitor + Kotlin native foreground service & overlays
 │   └── server/          # Backend: Fastify 5 + WebSocket + Drizzle ORM + PostgreSQL + ffmpeg/yt-dlp
 ├── packages/
 │   └── shared/          # Shared Zod schemas, constants, and TypeScript contracts
 ├── deploy/              # Caddyfile for VPS deployment
-├── docs/                # Architecture boundaries & first-run checklist
+├── docs/                # Deployment guides & first-run checklist
 └── docker-compose.yml   # PostgreSQL + Server + optional Cloudflare Tunnel / Caddy profiles
 ```
 

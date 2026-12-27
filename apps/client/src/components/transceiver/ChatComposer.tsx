@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { CHAT_MESSAGE_MAX_LENGTH } from "@media-share/shared";
 import type { RoomSummary } from "@media-share/shared";
@@ -57,7 +57,7 @@ export interface ChatComposerProps {
  * leaf component means typing a single character only re-renders this form
  * instead of the entire multi-thousand-line MediaDeck / LCD subtree.
  */
-export function ChatComposer({
+export const ChatComposer = memo(function ChatComposer({
   activeRoom,
   wsStatus,
   liveBroadcastMode,
@@ -216,4 +216,4 @@ export function ChatComposer({
       </div>
     </form>
   );
-}
+});

@@ -5,17 +5,16 @@ import {
   isVoiceFileSource,
   MAX_CHAT_OVERLAY_ITEMS,
   pushWalkieTalkieOverlayItem,
+  resolveVoiceOverlayAudioAttrs,
   selectActiveOverlayAudioIds,
+  WalkieTalkieOverlayStack,
 } from "../src/components/ChatOverlayWindow";
-import { isHologramVideoClip } from "../src/components/OverlayWindow";
+import { isHologramVideoClip } from "../src/components/MediaOverlayWindow";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TalkingAvatar } from "../src/components/AvatarImage";
-import {
-  extractDroppedFile,
-  type DropDataTransferLike,
-} from "../src/components/MediaComposer";
-import { RETRO_SOUND_ASSETS, RetroSoundEngine } from "../src/services/retroSounds";
+import { extractDroppedFiles } from "../src/utils/uploadBatch";
+import { SOUND_EFFECT_ASSETS, SoundEffectsEngine } from "../src/services/soundEffects";
 import { CLIENT_VERSION } from "../src/utils/mediaLimits";
 
 function makeChatMessage(id: string, text: string, username = "ziomek"): ChatMessage {
@@ -31,43 +30,43 @@ function makeChatMessage(id: string, text: string, username = "ziomek"): ChatMes
   };
 }
 
-describe("extractDroppedFile (Windows & cross-browser drag & drop)", () => {
-  it("extracts the first file directly from dataTransfer.files when present", () => {
+describe("extractDroppedFiles (Windows & cross-browser drag & drop)", () => {
+  it("extracts files directly from dataTransfer.files when present", () => {
     const videoFile = new File([new Uint8Array([1, 2, 3, 4])], "clip.mp4", {
       type: "video/mp4",
     });
-    const transfer: DropDataTransferLike = {
+    const transfer = {
       files: [videoFile],
       items: [],
-    };
+    } as unknown as DataTransfer;
 
-    expect(extractDroppedFile(transfer)).toBe(videoFile);
+    expect(extractDroppedFiles(transfer)).toEqual([videoFile]);
   });
 
   it("falls back to scanning dataTransfer.items for kind === 'file' when files is empty", () => {
     const imageFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "meme.png", {
       type: "image/png",
     });
-    const transfer: DropDataTransferLike = {
+    const transfer = {
       files: [],
       items: [
         { kind: "string", getAsFile: () => null },
         { kind: "file", getAsFile: () => null },
         { kind: "file", getAsFile: () => imageFile },
       ],
-    };
+    } as unknown as DataTransfer;
 
-    expect(extractDroppedFile(transfer)).toBe(imageFile);
+    expect(extractDroppedFiles(transfer)).toEqual([imageFile]);
   });
 
-  it("returns null cleanly for null dataTransfer or non-file drops", () => {
-    expect(extractDroppedFile(null)).toBeNull();
+  it("returns empty array cleanly for null dataTransfer or non-file drops", () => {
+    expect(extractDroppedFiles(null)).toEqual([]);
     expect(
-      extractDroppedFile({
+      extractDroppedFiles({
         files: [],
         items: [{ kind: "string", getAsFile: () => null }],
-      }),
-    ).toBeNull();
+      } as unknown as DataTransfer),
+    ).toEqual([]);
   });
 });
 
@@ -165,7 +164,7 @@ describe("CLIENT_VERSION", () => {
   });
 });
 
-describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
+describe("SoundEffectsEngine.playMessageIn", () => {
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(
     globalThis,
     "window",
@@ -215,24 +214,24 @@ describe("RetroSoundEngine.playWalkieTalkieBlip", () => {
       writable: true,
     });
 
-    const engine = new RetroSoundEngine();
+    const engine = new SoundEffectsEngine();
     engine.setSfxVolume(0.6);
-    engine.playWalkieTalkieBlip();
+    engine.playMessageIn();
 
     expect(played).toHaveLength(1);
-    expect(played[0]?.src).toBe(RETRO_SOUND_ASSETS.messageIn);
+    expect(played[0]?.src).toBe(SOUND_EFFECT_ASSETS.messageIn);
     expect(played[0]?.volume).toBeCloseTo(0.6, 5);
 
     // Muted should produce zero play calls
     engine.setSfxVolume(0);
-    engine.playWalkieTalkieBlip();
+    engine.playMessageIn();
     expect(played).toHaveLength(1);
 
     // Missing Audio should no-op without throwing
     Reflect.deleteProperty(globalThis, "Audio");
-    const noAudioEngine = new RetroSoundEngine();
+    const noAudioEngine = new SoundEffectsEngine();
     noAudioEngine.setSfxVolume(0.8);
-    expect(() => noAudioEngine.playWalkieTalkieBlip()).not.toThrow();
+    expect(() => noAudioEngine.playMessageIn()).not.toThrow();
   });
 });
 
@@ -419,5 +418,89 @@ describe("selectActiveOverlayAudioIds (independent file & voice lanes)", () => {
       activeVoxId: null,
       activeFileId: file2.id,
     });
+  });
+});
+
+describe("voice overlay preload & raw fallback behavior", () => {
+  it("defers <audio> src and preload for voice packets until raw fallback, and scopes file preload by queue state", () => {
+    const url = "https://media.example.com/api/media/vox-1?token=tok";
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: false,
+        shouldPlay: true,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: undefined, preload: "none" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: false,
+        shouldPlay: true,
+        useRawAudioFallback: true,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "none" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: true,
+        shouldPlay: true,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "auto" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: true,
+        shouldPlay: false,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "metadata" });
+
+    const voiceMsg: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000301", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/vox-1",
+        durationMs: 4000,
+        source: "voice",
+        title: "Głosówka",
+      },
+    };
+    const fileActive: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000302", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/file-1",
+        durationMs: 12000,
+        source: "file",
+        title: "song.mp3",
+      },
+    };
+    const fileQueued: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000303", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/file-2",
+        durationMs: 10000,
+        source: "file",
+        title: "song2.mp3",
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(WalkieTalkieOverlayStack, {
+        messages: [voiceMsg, fileActive, fileQueued],
+      }),
+    );
+    const audioTags = html.match(/<audio[^>]*>/g) ?? [];
+    expect(audioTags).toHaveLength(3);
+    expect(audioTags[0]).toContain('preload="none"');
+    expect(audioTags[0]).not.toContain("src=");
+    expect(audioTags[1]).toContain('preload="auto"');
+    expect(audioTags[1]).toContain("file-1");
+    expect(audioTags[2]).toContain('preload="metadata"');
+    expect(audioTags[2]).toContain("file-2");
   });
 });

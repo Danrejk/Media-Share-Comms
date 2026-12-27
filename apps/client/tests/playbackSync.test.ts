@@ -112,7 +112,7 @@ describe("clock sync & drift correction math", () => {
 describe("autoplay NotAllowedError detection", () => {
   it("recognizes DOMException NotAllowedError and rejects other errors", async () => {
     const { isAutoplayNotAllowedError } = await import(
-      "../src/components/OverlayWindow"
+      "../src/components/MediaOverlayWindow"
     );
     expect(
       isAutoplayNotAllowedError(new DOMException("blocked", "NotAllowedError")),

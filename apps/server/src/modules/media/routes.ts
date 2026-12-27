@@ -186,6 +186,7 @@ async function streamUploadPartToTempFile(
   let totalBytes = 0;
 
   const sizeGuard = new Transform({
+    highWaterMark: 64 * 1024,
     transform(chunk: Buffer, _encoding, callback) {
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
@@ -196,7 +197,10 @@ async function streamUploadPartToTempFile(
     },
   });
 
-  const writeStream = createWriteStream(tempFilePath, { flags: "wx" });
+  const writeStream = createWriteStream(tempFilePath, {
+    flags: "wx",
+    highWaterMark: 64 * 1024,
+  });
 
   try {
     await pipeline(fileStream, sizeGuard, writeStream);
@@ -591,75 +595,112 @@ export function registerMediaRoutes(
     }
   });
 
-  // GET /api/media/:mediaId
-  app.get("/api/media/:mediaId", async (request, reply) => {
-    const authCtx = await requireAuth(request, reply, ctx);
-    if (!authCtx) {
-      return reply;
-    }
-
-    const parsedParams = getMediaParamsSchema.safeParse(request.params);
-    if (!parsedParams.success) {
-      return sendApiError(
-        reply,
-        400,
-        "VALIDATION_ERROR",
-        "Invalid mediaId parameter",
-        parsedParams.error.flatten(),
-      );
-    }
-
-    try {
-      const asset = await service.resolveMediaForStreaming({
-        mediaId: parsedParams.data.mediaId,
-        userId: authCtx.user.id,
-      });
-
-      const rangeHeader = request.headers.range;
-      if (typeof rangeHeader === "string" && rangeHeader.trim() !== "") {
-        const parsedRange = parseHttpByteRange(rangeHeader, asset.sizeBytes);
-        if (!parsedRange) {
-          reply.header("Accept-Ranges", "bytes");
-          reply.header("Content-Range", `bytes */${asset.sizeBytes}`);
-          reply.header("X-Content-Type-Options", "nosniff");
-          return sendApiError(
-            reply,
-            416,
-            "RANGE_NOT_SATISFIABLE",
-            "Requested byte range is not satisfiable",
-          );
-        }
-
-        const chunkLength = parsedRange.end - parsedRange.start + 1;
-        reply.header("Accept-Ranges", "bytes");
-        reply.header("Content-Type", asset.mimeType);
-        reply.header("X-Content-Type-Options", "nosniff");
-        reply.header("Cache-Control", "private, max-age=3600");
-        reply.header("Content-Disposition", "inline");
-        reply.header(
-          "Content-Range",
-          `bytes ${parsedRange.start}-${parsedRange.end}/${asset.sizeBytes}`,
-        );
-        reply.header("Content-Length", String(chunkLength));
-        return reply
-          .code(206)
-          .send(
-            createReadStream(asset.filePath, {
-              start: parsedRange.start,
-              end: parsedRange.end,
-            }),
-          );
+  // GET/HEAD /api/media/:mediaId
+  app.route({
+    method: ["GET", "HEAD"],
+    url: "/api/media/:mediaId",
+    handler: async (request, reply) => {
+      const authCtx = await requireAuth(request, reply, ctx);
+      if (!authCtx) {
+        return reply;
       }
 
-      reply.header("Accept-Ranges", "bytes");
-      reply.header("Content-Type", asset.mimeType);
-      reply.header("X-Content-Type-Options", "nosniff");
-      reply.header("Cache-Control", "private, max-age=3600");
-      reply.header("Content-Disposition", "inline");
-      reply.header("Content-Length", String(asset.sizeBytes));
-      return reply.code(200).send(createReadStream(asset.filePath));
-    } catch (err) {
-      return handleRouteError(request, reply, err);
-    }
+      const parsedParams = getMediaParamsSchema.safeParse(request.params);
+      if (!parsedParams.success) {
+        return sendApiError(
+          reply,
+          400,
+          "VALIDATION_ERROR",
+          "Invalid mediaId parameter",
+          parsedParams.error.flatten(),
+        );
+      }
+
+      try {
+        const asset = await service.resolveMediaForStreaming({
+          mediaId: parsedParams.data.mediaId,
+          userId: authCtx.user.id,
+        });
+
+        const etag = `"${path.basename(asset.filePath)}-${asset.sizeBytes}"`;
+        const isHead = request.method === "HEAD";
+        const rangeHeader = request.headers.range;
+        const hasRangeHeader =
+          typeof rangeHeader === "string" && rangeHeader.trim() !== "";
+
+        if (hasRangeHeader) {
+          const parsedRange = parseHttpByteRange(rangeHeader, asset.sizeBytes);
+          if (!parsedRange) {
+            reply.header("Accept-Ranges", "bytes");
+            reply.header("Content-Range", `bytes */${asset.sizeBytes}`);
+            reply.header("X-Content-Type-Options", "nosniff");
+            return sendApiError(
+              reply,
+              416,
+              "RANGE_NOT_SATISFIABLE",
+              "Requested byte range is not satisfiable",
+            );
+          }
+
+          const chunkLength = parsedRange.end - parsedRange.start + 1;
+          reply.header("Accept-Ranges", "bytes");
+          reply.header("ETag", etag);
+          reply.header("Cache-Control", "private, max-age=86400, immutable");
+          reply.header("X-Content-Type-Options", "nosniff");
+          reply.header("Content-Disposition", "inline");
+          reply.header("Content-Type", asset.mimeType);
+          reply.header(
+            "Content-Range",
+            `bytes ${parsedRange.start}-${parsedRange.end}/${asset.sizeBytes}`,
+          );
+          reply.header("Content-Length", String(chunkLength));
+          if (isHead) {
+            return reply.code(206).send();
+          }
+
+          const stream = createReadStream(asset.filePath, {
+            start: parsedRange.start,
+            end: parsedRange.end,
+            highWaterMark: 64 * 1024,
+            autoClose: true,
+          });
+          request.raw.once("close", () => {
+            if (!stream.destroyed) {
+              stream.destroy();
+            }
+          });
+          return reply.code(206).send(stream);
+        }
+
+        reply.header("Accept-Ranges", "bytes");
+        reply.header("ETag", etag);
+        reply.header("Cache-Control", "private, max-age=86400, immutable");
+        reply.header("X-Content-Type-Options", "nosniff");
+        reply.header("Content-Disposition", "inline");
+
+        if (request.headers["if-none-match"] === etag) {
+          return reply.code(304).send();
+        }
+
+        reply.header("Content-Type", asset.mimeType);
+        reply.header("Content-Length", String(asset.sizeBytes));
+        if (isHead) {
+          return reply.code(200).send();
+        }
+
+        const stream = createReadStream(asset.filePath, {
+          highWaterMark: 64 * 1024,
+          autoClose: true,
+        });
+        request.raw.once("close", () => {
+          if (!stream.destroyed) {
+            stream.destroy();
+          }
+        });
+        return reply.code(200).send(stream);
+      } catch (err) {
+        return handleRouteError(request, reply, err);
+      }
+    },
   });
 }

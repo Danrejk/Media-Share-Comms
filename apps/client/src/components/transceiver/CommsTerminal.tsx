@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
 import {
   loadAudioSettings,
@@ -7,7 +7,7 @@ import {
 } from "../../services/storage";
 import type { WsConnectionStatus } from "../../services/wsClient";
 import { resolveAuthenticatedMediaUrl } from "../../utils/mediaLimits";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import { AvatarImage } from "../AvatarImage";
 
 export interface CommsTerminalProps {
@@ -42,10 +42,27 @@ function resolveVoiceUrl(rawMediaUrl: string): string {
   );
 }
 
-export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
+function releaseAudio(el: HTMLAudioElement | null): void {
+  if (!el) {
+    return;
+  }
+  el.pause();
+  el.ontimeupdate = null;
+  el.onended = null;
+  el.onerror = null;
+  el.removeAttribute("src");
+  el.load();
+}
+
+export const CommsTerminal = memo(function CommsTerminal({
+  messages,
+  activeRoom,
+}: CommsTerminalProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const prevRoomIdRef = useRef<string | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [progressRatio, setProgressRatio] = useState(0);
 
@@ -60,45 +77,31 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
     container.scrollTop = container.scrollHeight;
   }, []);
 
-  // Depend on the last message id as well as length: once the room history hits
-  // CHAT_ROOM_HISTORY_LIMIT, a new message shifts the array but keeps the same
-  // length. Scroll after layout and again on the next frames because WebKitGTK
-  // may relayout new messages/avatars asynchronously.
+  // Scroll to bottom strictly on room switch or when a new message arrives.
+  // Never re-scroll on resize/re-render so manual scrolling is never interrupted.
   useLayoutEffect(() => {
-    scrollToBottom();
-    let secondRaf = 0;
-    const firstRaf = window.requestAnimationFrame(() => {
-      scrollToBottom();
-      secondRaf = window.requestAnimationFrame(scrollToBottom);
-    });
-    return () => {
-      window.cancelAnimationFrame(firstRaf);
-      if (secondRaf !== 0) {
-        window.cancelAnimationFrame(secondRaf);
-      }
-    };
-  }, [lastMessageId, messages.length, activeRoom?.id, scrollToBottom]);
+    const currentRoomId = activeRoom?.id ?? null;
+    const roomChanged = prevRoomIdRef.current !== currentRoomId;
+    const newMessageArrived =
+      lastMessageId !== null && lastMessageId !== prevLastMessageIdRef.current;
 
-  // Catch late layout growth (loaded avatars, wrapped text) while new content
-  // is appended so the newest message stays visible at the bottom.
-  useEffect(() => {
-    const content = contentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") {
+    prevRoomIdRef.current = currentRoomId;
+    prevLastMessageIdRef.current = lastMessageId;
+
+    if (!roomChanged && !newMessageArrived) {
       return;
     }
-    const observer = new ResizeObserver(() => {
-      scrollToBottom();
-    });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [scrollToBottom]);
+    scrollToBottom();
+    const rafId = window.requestAnimationFrame(scrollToBottom);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [lastMessageId, activeRoom?.id, scrollToBottom]);
 
   useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      releaseAudio(audioRef.current);
+      audioRef.current = null;
     };
   }, []);
 
@@ -108,16 +111,16 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
     }
 
     if (playingId === msg.id && audioRef.current) {
-      audioRef.current.pause();
+      releaseAudio(audioRef.current);
       audioRef.current = null;
-      void retroSounds.playVoiceEnd();
+      void soundEffects.playVoiceEnd();
       setPlayingId(null);
       setProgressRatio(0);
       return;
     }
 
     if (audioRef.current) {
-      audioRef.current.pause();
+      releaseAudio(audioRef.current);
       audioRef.current = null;
     }
 
@@ -137,19 +140,31 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
       }
     };
     audio.onended = () => {
-      void retroSounds.playVoiceEnd();
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
+      void soundEffects.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     };
     audio.onerror = () => {
-      void retroSounds.playVoiceEnd();
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
+      void soundEffects.playVoiceEnd();
       setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     };
 
-    void retroSounds.playVoiceStart();
+    void soundEffects.playVoiceStart();
     void audio.play().catch(() => {
-      setPlayingId(null);
+      releaseAudio(audio);
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
+      setPlayingId((curr) => (curr === msg.id ? null : curr));
       setProgressRatio(0);
     });
   };
@@ -203,6 +218,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
               return (
                 <div
                   key={msg.id}
+                  className="hw-cv-row"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -330,6 +346,7 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
               return (
                 <div
                   key={msg.id}
+                  className="hw-cv-row"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -401,7 +418,11 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
             }
 
             return (
-              <div key={msg.id} style={{ wordBreak: "break-word", flexShrink: 0 }}>
+              <div
+                key={msg.id}
+                className="hw-cv-row"
+                style={{ wordBreak: "break-word", flexShrink: 0 }}
+              >
                 <span className="hw-lcd-dim">{formatChatTime(msg.createdAt)} </span>
                 <AvatarImage
                   src={msg.sender.avatarClosedUrl}
@@ -425,4 +446,4 @@ export function CommsTerminal({ messages, activeRoom }: CommsTerminalProps) {
       </div>
     </div>
   );
-}
+});

@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import { loadAntennaState, saveAntennaState } from "../../services/storage";
 import {
   ANTENNA_DEFAULT_MAST_HEIGHT,
   ANTENNA_MAX_MAST_HEIGHT,
+  ANTENNA_TOP_ZONE_HEIGHT,
   antennaMountPosition,
+  antennaTotalHeight,
   clampAntennaMastHeight,
   clampAntennaPosition,
   isNearAntennaMount,
@@ -19,6 +21,18 @@ import { LedPip } from "./LedPip";
 import { MobileHardwareSwitches } from "./MobileHardwareSwitches";
 import { PlutometerGauge } from "./PlutometerGauge";
 import { TactileKey } from "./TactileKey";
+
+const MIN_TOP_ZONE_HEIGHT = 58;
+
+function computeTopZoneHeight(state: AntennaState): number {
+  if (state.detached) {
+    return MIN_TOP_ZONE_HEIGHT;
+  }
+  return Math.max(
+    MIN_TOP_ZONE_HEIGHT,
+    Math.min(ANTENNA_TOP_ZONE_HEIGHT, antennaTotalHeight(state.mastHeight) + 8),
+  );
+}
 
 type ResizeDirection =
   | "East"
@@ -57,6 +71,14 @@ export interface WalkieTalkieShellProps {
   onToggleAndroidRadioPower?: () => void;
   modalOverlay?: ReactNode;
   sideActions?: ReactNode;
+  rightMidAction?: ReactNode;
+  sideLedState?: {
+    ack?: boolean;
+    call?: boolean;
+    sub?: boolean;
+    repeat?: boolean;
+    repeatDisabled?: boolean;
+  };
   children: ReactNode;
 }
 
@@ -115,9 +137,9 @@ interface RotaryKnobProps {
   onDoubleClick: () => void;
 }
 
-const SNAP_OFF_THRESHOLD = 0.07;
-const UNMUTE_LAND_VALUE = 0.09;
-const BREAKAWAY_PX = 26;
+const SNAP_OFF_THRESHOLD = 0.005;
+const UNMUTE_LAND_VALUE = 0.01;
+const BREAKAWAY_PX = 20;
 
 function RotaryKnob({
                       label,
@@ -142,7 +164,7 @@ function RotaryKnob({
   const indicatorLeftPct = isOff
     ? 10 + tensionPct
     : 22 +
-    Math.max(0, (effectiveValue - SNAP_OFF_THRESHOLD) / (1 - SNAP_OFF_THRESHOLD)) *
+    Math.max(0, (effectiveValue - 0.01) / 0.99) *
     68;
 
   return (
@@ -156,12 +178,14 @@ function RotaryKnob({
         if (e.deltaY < 0) {
           const next = isOff
             ? UNMUTE_LAND_VALUE
-            : Math.min(1, Math.round((effectiveValue + 0.05) * 20) / 20);
+            : effectiveValue < 0.1
+              ? Math.min(0.1, Math.round((effectiveValue + 0.01) * 100) / 100)
+              : Math.min(1, Math.round((effectiveValue + 0.05) * 20) / 20);
           if (next === effectiveValue && !isOff) {
             return;
           }
           if (isOff) {
-            retroSounds.playDetentClick();
+            soundEffects.playDetentClick();
             void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
@@ -169,10 +193,13 @@ function RotaryKnob({
           if (isOff) {
             return;
           }
-          const rawNext = Math.round((effectiveValue - 0.05) * 20) / 20;
+          const rawNext =
+            effectiveValue <= 0.101
+              ? Math.round((effectiveValue - 0.01) * 100) / 100
+              : Math.max(0.1, Math.round((effectiveValue - 0.05) * 20) / 20);
           const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
           if (next === 0) {
-            retroSounds.playDetentClick();
+            soundEffects.playDetentClick();
             void nativeBridge.triggerHaptic("click");
           }
           onChange(next);
@@ -218,31 +245,31 @@ function RotaryKnob({
           drag.anchorVal = UNMUTE_LAND_VALUE;
           drag.lastVal = UNMUTE_LAND_VALUE;
           setTensionPct(0);
-          retroSounds.playDetentClick();
+          soundEffects.playDetentClick();
           void nativeBridge.triggerHaptic("click");
           onChange(UNMUTE_LAND_VALUE);
           return;
         }
 
         const dx = e.clientX - drag.anchorX;
-        const raw = drag.anchorVal + dx / 100;
+        const raw = drag.anchorVal + dx / 150;
 
-        if (raw <= SNAP_OFF_THRESHOLD) {
+        if (raw <= -0.05) {
           drag.inDetent = true;
           drag.anchorX = e.clientX;
           drag.anchorVal = 0;
           drag.lastVal = 0;
           setTensionPct(0);
-          retroSounds.playDetentClick();
+          soundEffects.playDetentClick();
           void nativeBridge.triggerHaptic("click");
           onChange(0);
           return;
         }
 
-        const next = Math.max(
-          SNAP_OFF_THRESHOLD + 0.01,
-          Math.min(1, Math.round(raw * 100) / 100),
-        );
+        const next =
+          raw <= 0.015
+            ? 0.01
+            : Math.max(0.01, Math.min(1, Math.round(raw * 100) / 100));
         if (next === drag.lastVal) {
           return;
         }
@@ -265,7 +292,7 @@ function RotaryKnob({
       onDoubleClick={(e) => {
         e.preventDefault();
         setTensionPct(0);
-        retroSounds.playDetentClick();
+        soundEffects.playDetentClick();
         onDoubleClick();
       }}
     >
@@ -313,6 +340,8 @@ export function WalkieTalkieShell({
   onToggleAndroidRadioPower,
   modalOverlay,
   sideActions,
+  rightMidAction,
+  sideLedState,
   children,
 }: WalkieTalkieShellProps) {
   const isAndroid = isAndroidMobile();
@@ -325,6 +354,51 @@ export function WalkieTalkieShell({
   const [antenna, setAntenna] = useState<AntennaState>(() => loadAntennaState());
   const antennaRef = useRef(antenna);
   antennaRef.current = antenna;
+  const [committedTopZoneHeight, setCommittedTopZoneHeight] = useState<number>(
+    () => (isAndroid ? MIN_TOP_ZONE_HEIGHT : computeTopZoneHeight(antenna)),
+  );
+  const TOP_ZONE_SESSION_KEY = "msc:main_window_top_zone_px";
+  const prevTopZoneHeightRef = useRef<number>(
+    (() => {
+      try {
+        const raw = window.sessionStorage.getItem(TOP_ZONE_SESSION_KEY);
+        const parsed = raw !== null ? Number(raw) : Number.NaN;
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return parsed;
+        }
+      } catch {
+        // Ignore sessionStorage errors.
+      }
+      return ANTENNA_TOP_ZONE_HEIGHT;
+    })(),
+  );
+
+  const commitTopZoneHeight = (nextHeight: number) => {
+    if (isAndroid) {
+      return;
+    }
+    setCommittedTopZoneHeight(nextHeight);
+    const prev = prevTopZoneHeightRef.current;
+    if (prev === nextHeight) {
+      return;
+    }
+    const delta = nextHeight - prev;
+    prevTopZoneHeightRef.current = nextHeight;
+    try {
+      window.sessionStorage.setItem(TOP_ZONE_SESSION_KEY, String(nextHeight));
+    } catch {
+      // Ignore sessionStorage errors.
+    }
+    void nativeBridge.setMainWindowTopZoneHeight(delta, nextHeight);
+  };
+
+  // Sync window height once on initial mount if saved antenna state differs from default.
+  useEffect(() => {
+    if (isAndroid) {
+      return;
+    }
+    commitTopZoneHeight(computeTopZoneHeight(antennaRef.current));
+  }, [isAndroid]);
   const antennaDragRef = useRef<{
     mode: "extend" | "move";
     pointerId: number;
@@ -399,8 +473,9 @@ export function WalkieTalkieShell({
       ? { ...current, detached: false, x: mount.x, y: mount.y }
       : { ...current, detached: true, x: mount.x, y: mount.y };
     updateAntenna(() => next);
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
-    retroSounds.playDetentClick();
+    soundEffects.playDetentClick();
     onKnobOsd?.(
       next.detached
         ? "Antena odkręcona — przeciągnij ją"
@@ -477,11 +552,11 @@ export function WalkieTalkieShell({
       if (isNearAntennaMount(current.x, current.y, current.mastHeight)) {
         const mount = antennaMountPosition(current.mastHeight);
         next = { ...current, detached: false, x: mount.x, y: mount.y };
-        retroSounds.playDetentClick();
+        soundEffects.playDetentClick();
         onKnobOsd?.("Antena przykręcona");
       }
     } else if (drag.mode === "extend" && current.mastHeight !== drag.startMastHeight) {
-      retroSounds.playDetentClick();
+      soundEffects.playDetentClick();
       onKnobOsd?.(
         `Antena: ${Math.round((current.mastHeight / ANTENNA_MAX_MAST_HEIGHT) * 100)}%`,
       );
@@ -489,6 +564,7 @@ export function WalkieTalkieShell({
     if (next !== current) {
       updateAntenna(() => next);
     }
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
   };
 
@@ -509,8 +585,9 @@ export function WalkieTalkieShell({
         : ANTENNA_MAX_MAST_HEIGHT;
     const next = { ...current, mastHeight: nextHeight };
     updateAntenna(() => next);
+    commitTopZoneHeight(computeTopZoneHeight(next));
     saveAntennaState(next);
-    retroSounds.playDetentClick();
+    soundEffects.playDetentClick();
     onKnobOsd?.(
       nextHeight >= ANTENNA_MAX_MAST_HEIGHT - 2
         ? "Antena maksymalnie wysunięta"
@@ -536,6 +613,7 @@ export function WalkieTalkieShell({
         mastHeight: clampAntennaMastHeight(current.mastHeight + delta),
       };
       updateAntenna(() => next);
+      commitTopZoneHeight(computeTopZoneHeight(next));
       saveAntennaState(next);
     }
   };
@@ -585,6 +663,13 @@ export function WalkieTalkieShell({
   const volumePct = muted ? 0 : Math.round(volume * 100);
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerSideButton = useCallback((selector: string) => {
+    const btn = bodyWrapRef.current?.querySelector<HTMLButtonElement>(selector);
+    if (btn && !btn.disabled) {
+      btn.click();
+    }
+  }, []);
 
   const isAntennaDetached = !isAndroid && antenna.detached;
 
@@ -641,8 +726,11 @@ export function WalkieTalkieShell({
 
   return (
     <div className="hw-wt-shell" ref={shellRef}>
-      {/* Top 180px transparent zone: slim whip antenna + two working rotary knobs (VOL & SFX) */}
-      <div className="hw-wt-top-zone">
+      {/* Top transparent zone: height commits only on pointer release / toggle / mount */}
+      <div
+        className="hw-wt-top-zone"
+        style={isAndroid ? undefined : { height: committedTopZoneHeight }}
+      >
         {isAntennaDetached ? (
           <div className="hw-wt-antenna-socket" aria-hidden="true" />
         ) : (
@@ -689,45 +777,29 @@ export function WalkieTalkieShell({
         </div>
       </div>
 
-      {/* Unified sculpted polymer DMR body + 26px left PTT rail + 26px right presence switch rail */}
-      <div className="hw-wt-body-wrap">
-        {/* Left Outer Rail: side quick keys beside protruding yellow PTT (Szturchnij) */}
+      {/* Unified sculpted polymer DMR body + true side-profile left overmold & right DND/Repeat rail */}
+      <div className="hw-wt-body-wrap" ref={bodyWrapRef}>
+        {/* Left Outer Rail: Rugged Rubber Overmold (PTT + ACK/CALL Rocker + SUB Dome) */}
         <div className="hw-wt-left-rail">
-          {sideActions}
-          <div className="hw-wt-side-ptt-column">
-          <button
-            type="button"
-            className="hw-wt-side-ptt"
-            disabled={pttDisabled}
-            onClick={onSendNudge}
-            aria-label="Szturchnij"
-            title={
-              nudgeCooldownSec > 0
-                ? `Szturchnij (odczekaj ${nudgeCooldownSec}s)`
-                : "Szturchnij"
-            }
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <div className="hw-wt-side-overmold">
+            <button
+              type="button"
+              className="hw-wt-side-ptt"
+              disabled={pttDisabled}
+              onClick={onSendNudge}
+              aria-label="Szturchnij"
+              title={
+                nudgeCooldownSec > 0
+                  ? `Szturchnij (odczekaj ${nudgeCooldownSec}s)`
+                  : "Szturchnij (PTT)"
+              }
             >
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-            </svg>
-            <span className="hw-wt-side-ptt-label">
-              {nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}
-            </span>
-          </button>
+              <span className="hw-wt-side-ptt-cap" aria-hidden="true" />
+            </button>
+            {sideActions}
+          </div>
 
           <div className="hw-wt-bumper hw-wt-bumper--left" aria-hidden="true" />
-          </div>
         </div>
 
         <div className="hw-wt-chassis">
@@ -957,9 +1029,12 @@ export function WalkieTalkieShell({
                   }}
                   aria-label="Szturchnij"
                 >
-                  <span>{nudgeCooldownSec > 0 ? `${nudgeCooldownSec}s` : "PTT"}</span>
+                  <span>PTT</span>
                 </button>
                 <div className="hw-wt-mobile-side-wrap">{sideActions}</div>
+                {rightMidAction && (
+                  <div className="hw-wt-mobile-replay-wrap">{rightMidAction}</div>
+                )}
                 <button
                   type="button"
                   className={`hw-wt-mobile-dnd${presence === "afk" ? " is-active" : ""}`}
@@ -978,14 +1053,83 @@ export function WalkieTalkieShell({
             {children}
           </div>
 
-          <span
+          {/* Left front-bezel etched silkscreen (strictly above chassis edge, buttons stay behind) */}
+          <button
+            type="button"
+            tabIndex={-1}
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ptt"
+            aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-side-ptt")}
+          >
+            PTT
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ack"
+            aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-rocker-half--top")}
+          >
+            <LedPip state={sideLedState?.ack ? "green" : "off"} pulse={Boolean(sideLedState?.ack)} />
+            <span>ACK</span>
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--call"
+            aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-rocker-half--bot")}
+          >
+            <LedPip state={sideLedState?.call ? "amber" : "off"} pulse={Boolean(sideLedState?.call)} />
+            <span>CALL</span>
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--sub"
+            aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-sub")}
+          >
+            <LedPip state={sideLedState?.sub ? "red" : "off"} pulse={Boolean(sideLedState?.sub)} />
+            <span>SUB</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
             className={`hw-wt-dnd-silkscreen${
               presence === "afk" ? " hw-wt-dnd-silkscreen--active" : ""
             }`}
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-dnd")}
           >
             DND
-          </span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`hw-wt-repeat-silkscreen${
+              sideLedState?.repeatDisabled ? " hw-wt-repeat-silkscreen--dim" : ""
+            }`}
+            aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-right-repeat")}
+          >
+            <LedPip state={sideLedState?.repeat ? "green" : "off"} />
+            <svg
+              className="hw-wt-repeat-silk-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+              <path d="M13.2 2.6v3.2H10" />
+            </svg>
+            <span>REPEAT</span>
+          </button>
 
           {modalOverlay}
         </div>
@@ -1016,7 +1160,9 @@ export function WalkieTalkieShell({
             </span>
           </button>
 
-          <div className="hw-wt-bumper hw-wt-bumper--right" aria-hidden="true" />
+          <div className="hw-wt-bumper hw-wt-bumper--right hw-wt-bumper--right-upper" aria-hidden="true" />
+          {rightMidAction}
+          <div className="hw-wt-bumper hw-wt-bumper--right hw-wt-bumper--right-lower" aria-hidden="true" />
         </div>
 
         {/* Invisible native resize grips positioned along the visible chassis/bumper borders */}

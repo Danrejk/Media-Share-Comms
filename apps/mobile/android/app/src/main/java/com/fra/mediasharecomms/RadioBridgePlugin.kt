@@ -18,6 +18,7 @@ class RadioBridgePlugin : Plugin() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        AndroidNotificationAudioPlayer.stopAll()
         super.handleOnDestroy()
     }
 
@@ -65,6 +66,9 @@ class RadioBridgePlugin : Plugin() {
                 mode = RadioMode.fromWire(call.getString("mode")),
             ),
         )
+        if (MainActivity.isActivityAlive) {
+            RadioForegroundService.stopHeadlessHost()
+        }
         call.resolve()
     }
 
@@ -156,6 +160,24 @@ class RadioBridgePlugin : Plugin() {
     fun notifyClipMuteToggle(call: PluginCall) = call.resolve()
 
     @PluginMethod
+    fun notifyOverlayVoteSkip(call: PluginCall) {
+        val queueEntryId = call.getString("queueEntryId").orEmpty()
+        if (queueEntryId.isNotBlank()) {
+            emitOverlayVoteSkip(queueEntryId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun setOverlayMiniMode(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        val width = call.getInt("width")
+        val height = call.getInt("height")
+        RadioForegroundService.overlays?.setOverlayMiniMode(enabled, width, height)
+        call.resolve()
+    }
+
+    @PluginMethod
     fun pushChatOverlay(call: PluginCall) {
         call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushChatOverlay(it) }
         call.resolve()
@@ -226,6 +248,58 @@ class RadioBridgePlugin : Plugin() {
         call.resolve(JSObject().put("opened", opened))
     }
 
+    @PluginMethod
+    fun playNotificationEffect(call: PluginCall) {
+        val assetPath = call.getString("assetPath").orEmpty()
+        val volume = (call.getDouble("volume", 1.0) ?: 1.0).toFloat()
+        if (assetPath.isNotBlank()) {
+            AndroidNotificationAudioPlayer.playAssetEffect(context, assetPath, volume)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun playNotificationTrack(call: PluginCall) {
+        val trackId = call.getString("trackId").orEmpty()
+        val url = call.getString("url").orEmpty()
+        val volume = (call.getDouble("volume", 1.0) ?: 1.0).toFloat()
+        val muted = call.getBoolean("muted", false) ?: false
+        val startMs = call.getInt("startMs", 0) ?: 0
+        val clipId = call.getString("clipId")
+        if (trackId.isNotBlank() && url.isNotBlank()) {
+            AndroidNotificationAudioPlayer.playTrack(trackId, url, volume, muted, startMs, clipId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun updateNotificationTrack(call: PluginCall) {
+        val trackId = call.getString("trackId").orEmpty()
+        val volume = call.getDouble("volume")?.toFloat()
+        val muted = call.getBoolean("muted")
+        val seekMs = call.getInt("seekMs")
+        val playbackRate = call.getDouble("playbackRate")?.toFloat()
+        if (trackId.isNotBlank()) {
+            AndroidNotificationAudioPlayer.updateTrack(trackId, volume, muted, seekMs, playbackRate)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopNotificationTrack(call: PluginCall) {
+        val trackId = call.getString("trackId").orEmpty()
+        if (trackId.isNotBlank()) {
+            AndroidNotificationAudioPlayer.stopTrack(trackId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopAllNotificationTracks(call: PluginCall) {
+        AndroidNotificationAudioPlayer.stopAll()
+        call.resolve()
+    }
+
     private fun ensureOverlayManager(): OverlayWindowManager {
         if (!RadioForegroundService.isRunning) {
             RadioForegroundService.startOrUpdate(
@@ -239,7 +313,7 @@ class RadioBridgePlugin : Plugin() {
                 ),
             )
         }
-        return RadioForegroundService.overlays ?: OverlayWindowManager(context.applicationContext)
+        return RadioForegroundService.getOrCreateOverlays(context)
     }
 
     companion object {
@@ -254,6 +328,14 @@ class RadioBridgePlugin : Plugin() {
 
         fun emitRadioAction(type: String) {
             emitRawEvent("radio:action", JSONObject().put("type", type).toString())
+        }
+
+        fun emitOverlayVoteSkip(queueEntryId: String) {
+            val payload = JSONObject()
+                .put("type", "overlay_vote_skip")
+                .put("queueEntryId", queueEntryId)
+                .toString()
+            emitRawEvent("radio:action", payload)
         }
 
         fun emitShareIntent(shareJson: JSONObject) {
@@ -275,7 +357,11 @@ class RadioBridgePlugin : Plugin() {
         }
 
         fun emitRawEvent(channel: String, payloadJson: String) {
-            val wv = activeInstance?.bridge?.webView ?: return
+            val wv = if (MainActivity.isActivityAlive) {
+                activeInstance?.bridge?.webView ?: RadioForegroundService.activeHeadlessWebView()
+            } else {
+                RadioForegroundService.activeHeadlessWebView()
+            } ?: return
             OverlayWebViewFactory.dispatchEvent(wv, channel, payloadJson)
         }
     }

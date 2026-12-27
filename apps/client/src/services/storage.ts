@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION_SEC } from "@media-share/shared";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import {
   defaultAntennaState,
@@ -13,7 +14,6 @@ const STORAGE_KEYS = {
   rememberCredentials: "msc:rememberCredentials",
   audioSettings: "msc:audioSettings",
   sfxVolume: "msc:sfxVolume",
-  theme: "msc:theme",
   presence: "msc:presence",
   lastRoomId: "msc:lastRoomId",
   joinedRoomIds: "msc:joinedRoomIds",
@@ -34,7 +34,12 @@ const STORAGE_KEYS = {
   androidRadioActive: "msc:androidRadioActive",
   androidHudScale: "msc:androidHudScale",
   androidShareAutoSend: "msc:android-share-auto-send",
+  personalMaxVideoDurationSec: "msc:personalMaxVideoDurationSec",
+  systemOnlineAnnouncedUser: "msc_system_online_announced_user",
 } as const;
+
+export const MIN_PERSONAL_VIDEO_DURATION_SEC = 5;
+export const MAX_PERSONAL_VIDEO_DURATION_SEC = MAX_VIDEO_DURATION_SEC;
 
 export const DEFAULT_SERVER_URL = "http://localhost:3000";
 export const DEFAULT_MOBILE_SERVER_URL = "https://media-share-comms.404fra.pl";
@@ -43,10 +48,8 @@ export const DEFAULT_UI_SCALE = 1.0;
 export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
 export const DEFAULT_ANDROID_HUD_SCALE = 0.5;
-export const MIN_ANDROID_HUD_SCALE = 0.3;
+export const MIN_ANDROID_HUD_SCALE = 0.25;
 export const MAX_ANDROID_HUD_SCALE = 1.1;
-
-export type AeroTheme = "vista" | "dark";
 
 export interface SavedCredentials {
   username: string;
@@ -377,20 +380,6 @@ export function saveMutedClipIds(ids: Iterable<string>): void {
   );
 }
 
-export function loadTheme(): AeroTheme {
-  return safeGetItem(STORAGE_KEYS.theme) === "dark" ? "dark" : "vista";
-}
-
-export function saveTheme(theme: AeroTheme): void {
-  safeSetItem(STORAGE_KEYS.theme, theme);
-}
-
-export function applyDocumentTheme(theme: AeroTheme): void {
-  if (typeof document !== "undefined" && document.documentElement) {
-    document.documentElement.dataset.theme = theme;
-  }
-}
-
 export function loadPresenceStatus(): ActivePresenceStatus {
   const stored = safeGetItem(STORAGE_KEYS.presence);
   return stored === "afk" ? "afk" : "online";
@@ -651,4 +640,50 @@ export function loadAndroidShareAutoSend(): boolean {
 
 export function saveAndroidShareAutoSend(enabled: boolean): void {
   safeSetItem(STORAGE_KEYS.androidShareAutoSend, enabled ? "1" : "0");
+}
+
+export function clampPersonalMaxVideoDurationSec(sec: number): number {
+  if (!Number.isFinite(sec)) {
+    return MAX_PERSONAL_VIDEO_DURATION_SEC;
+  }
+  return Math.max(
+    MIN_PERSONAL_VIDEO_DURATION_SEC,
+    Math.min(MAX_PERSONAL_VIDEO_DURATION_SEC, Math.round(sec)),
+  );
+}
+
+export function loadPersonalMaxVideoDurationSec(): number | null {
+  const raw = safeGetItem(STORAGE_KEYS.personalMaxVideoDurationSec);
+  if (raw === null || raw.trim() === "" || raw === "null") {
+    return null;
+  }
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return clampPersonalMaxVideoDurationSec(parsed);
+}
+
+export function savePersonalMaxVideoDurationSec(sec: number | null): void {
+  if (sec === null) {
+    safeRemoveItem(STORAGE_KEYS.personalMaxVideoDurationSec);
+    return;
+  }
+  safeSetItem(
+    STORAGE_KEYS.personalMaxVideoDurationSec,
+    String(clampPersonalMaxVideoDurationSec(sec)),
+  );
+}
+
+export function loadSystemOnlineAnnouncedUser(): string | null {
+  const raw = safeGetItem(STORAGE_KEYS.systemOnlineAnnouncedUser);
+  return raw && raw.trim().length > 0 ? raw : null;
+}
+
+export function saveSystemOnlineAnnouncedUser(userId: string | null): void {
+  if (!userId) {
+    safeRemoveItem(STORAGE_KEYS.systemOnlineAnnouncedUser);
+    return;
+  }
+  safeSetItem(STORAGE_KEYS.systemOnlineAnnouncedUser, userId);
 }

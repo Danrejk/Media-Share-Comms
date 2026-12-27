@@ -16,16 +16,16 @@
         "title": "Media Share Comms",
         "url": "index.html",
         "width": 500,
-        "height": 1000,
+        "height": 1010,
         "minWidth": 440,
-        "minHeight": 820,
+        "minHeight": 640,
         "resizable": true,
         "decorations": false,
         "transparent": true,
         "shadow": false,
         "visible": false,
         "dragDropEnabled": false,
-        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints --disk-cache-size=33554432 --media-cache-size=33554432"
       }
     ],
     "security": {

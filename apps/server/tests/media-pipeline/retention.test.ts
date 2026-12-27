@@ -4,11 +4,14 @@ import path from "node:path";
 import {
   MEDIA_MAX_STORAGE_BYTES,
   MEDIA_RETENTION_HOURS,
+  ROOM_CHAT_RETENTION_LIMIT,
+  ROOM_MEDIA_RETENTION_LIMIT,
 } from "@media-share/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ServerEventBus } from "../../src/types.js";
 import {
   runRetentionCleanup,
+  selectOverLimitMediaRows,
   type RetentionMediaRow,
   type RetentionStore,
 } from "../../src/modules/media/retention.js";
@@ -251,5 +254,123 @@ describe("Retention Worker (retention.ts)", () => {
     } finally {
       await rm(outsideDir, { recursive: true, force: true });
     }
+  });
+
+  it("enforces per-room 50 media retention while keeping playing/queued items and prunes chat messages to 150", async () => {
+    const now = new Date("2026-12-26T22:00:00.000Z");
+    const roomA = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
+    const roomB = "bbbbbbbb-bbbb-4bbb-8bbb-000000000002";
+
+    const rows: RetentionMediaRow[] = [];
+    // Room A: 55 items, where the oldest (index 0) is actively playing/queued
+    for (let i = 0; i < ROOM_MEDIA_RETENTION_LIMIT + 5; i += 1) {
+      const filePath = `room-a-${i}.webm`;
+      await writeFile(path.join(storageDir, filePath), `video-${i}`);
+      rows.push({
+        id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+        roomId: roomA,
+        filePath,
+        sizeBytes: 1024,
+        createdAt: new Date(now.getTime() - (60 - i) * 60_000),
+        expiresAt: new Date(now.getTime() - 48 * 3_600_000), // even past 24h TTL
+        deletedAt: null,
+      });
+    }
+    // Room B: 10 items (must never be pruned)
+    for (let i = 0; i < 10; i += 1) {
+      const filePath = `room-b-${i}.webm`;
+      await writeFile(path.join(storageDir, filePath), `video-b-${i}`);
+      rows.push({
+        id: `10000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+        roomId: roomB,
+        filePath,
+        sizeBytes: 1024,
+        createdAt: new Date(now.getTime() - (60 - i) * 60_000),
+        expiresAt: new Date(now.getTime() - 48 * 3_600_000),
+        deletedAt: null,
+      });
+    }
+
+    const protectedQueuedId = rows[0]!.id;
+    const protectedPlayingId = rows[1]!.id;
+    const protectedIds = new Set([protectedQueuedId, protectedPlayingId]);
+
+    const overLimit = selectOverLimitMediaRows(
+      rows,
+      ROOM_MEDIA_RETENTION_LIMIT,
+      protectedIds,
+    );
+    // 55 - 50 = 5 excess items in room A, minus 2 protected => 3 pruned; 0 in room B
+    expect(overLimit).toHaveLength(3);
+    expect(overLimit.map((r) => r.id)).toEqual([
+      rows[2]!.id,
+      rows[3]!.id,
+      rows[4]!.id,
+    ]);
+
+    let chatMessagesCount = ROOM_CHAT_RETENTION_LIMIT + 12;
+    const store: RetentionStore = {
+      async findExpiredActive() {
+        return [];
+      },
+      async findOverLimitActiveByRoom(limitPerRoom) {
+        return selectOverLimitMediaRows(rows, limitPerRoom, protectedIds);
+      },
+      async findRemainingActiveOldestFirst() {
+        return rows
+          .filter((r) => r.deletedAt === null)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      },
+      async markDeleted(ids, deletedAt) {
+        const set = new Set(ids);
+        for (const r of rows) {
+          if (set.has(r.id)) {
+            r.deletedAt = deletedAt;
+          }
+        }
+      },
+      async pruneChatMessagesPerRoom(limitPerRoom) {
+        expect(limitPerRoom).toBe(ROOM_CHAT_RETENTION_LIMIT);
+        const pruned = Math.max(0, chatMessagesCount - limitPerRoom);
+        chatMessagesCount -= pruned;
+        return pruned;
+      },
+      async repairMalformedMediaRows() {
+        return { clampedDurationCount: 2, softDeletedInvalidSizeCount: 1 };
+      },
+    };
+
+    const events = new ServerEventBus();
+    const deletedEvents: string[] = [];
+    events.on("media:deleted", ({ mediaItemId }) => {
+      deletedEvents.push(mediaItemId);
+    });
+
+    const result = await runRetentionCleanup(
+      store,
+      storageDir,
+      MEDIA_MAX_STORAGE_BYTES,
+      now,
+      events,
+    );
+
+    expect(result.expiredIds).toEqual([rows[2]!.id, rows[3]!.id, rows[4]!.id]);
+    expect(result.prunedChatCount).toBe(12);
+    expect(result.repairedDurationCount).toBe(2);
+    expect(result.softDeletedInvalidCount).toBe(1);
+    expect(result.unlinkedFiles).toBe(3);
+    expect(deletedEvents).toEqual([rows[2]!.id, rows[3]!.id, rows[4]!.id]);
+
+    // Protected playing/queued entries remain intact on disk and in DB
+    expect(await fileExists(path.join(storageDir, rows[0]!.filePath))).toBe(true);
+    expect(await fileExists(path.join(storageDir, rows[1]!.filePath))).toBe(true);
+    expect(rows[0]!.deletedAt).toBeNull();
+    expect(rows[1]!.deletedAt).toBeNull();
+    // Excess non-protected entries are gone
+    expect(await fileExists(path.join(storageDir, rows[2]!.filePath))).toBe(false);
+    expect(await fileExists(path.join(storageDir, rows[3]!.filePath))).toBe(false);
+    expect(await fileExists(path.join(storageDir, rows[4]!.filePath))).toBe(false);
+    // Room B untouched
+    expect(await fileExists(path.join(storageDir, "room-b-0.webm"))).toBe(true);
   });
 });

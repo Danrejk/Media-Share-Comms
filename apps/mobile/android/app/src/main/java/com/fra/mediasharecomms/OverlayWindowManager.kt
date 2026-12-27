@@ -1,5 +1,6 @@
 package com.fra.mediasharecomms
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -8,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import org.json.JSONObject
 
@@ -34,7 +36,10 @@ class OverlayWindowManager(private val context: Context) {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-    private fun chatHeightPx(): Int = dp((340 * hudScale).toInt().coerceIn(140, 460))
+    private fun chatHeightPx(): Int {
+        val screenH = context.resources.displayMetrics.heightPixels
+        return (screenH * 0.70f).toInt().coerceAtLeast(dp(380))
+    }
     private fun toastHeightPx(): Int = dp((180 * hudScale).toInt().coerceIn(90, 260))
 
     fun setHudScale(scale: Float) = runOnMain {
@@ -72,6 +77,34 @@ class OverlayWindowManager(private val context: Context) {
         mediaPool.resize(width, height, hudScale)
     }
 
+    fun setOverlayMiniMode(enabled: Boolean, widthDp: Int? = null, heightDp: Int? = null) = runOnMain {
+        mediaPool.setMiniMode(enabled, widthDp, heightDp, hudScale)
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) = runOnMain {
+        mediaPool.trimMemory(level)
+        val shouldTrim = DeviceHelpers.shouldTrimWebViewCaches(level)
+        val isCritical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        if (shouldTrim) {
+            NotificationThumbnailLoader.clearCache()
+        }
+        val auxSlots = listOf(chatSlot, toastSlot, subscribeSlot)
+        for (slot in auxSlots) {
+            val wv = slot.webView ?: continue
+            if (wv.visibility != View.VISIBLE) {
+                slot.destroy()
+            } else if (shouldTrim) {
+                runCatching { wv.clearCache(false) }
+            }
+        }
+        if (isCritical && subscribeSlot.webView != null) {
+            hideSubscribeOverlay()
+        }
+    }
+
     private fun updateSlotHeight(slot: OverlaySlot, heightPx: Int, label: String) {
         val view = slot.webView ?: return
         val params = slot.layoutParams ?: return
@@ -85,15 +118,21 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushChatOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
-        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        val wasAttached = chatSlot.isAttached()
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.BOTTOM or Gravity.END, dp(4), dp(24)))
+        if (!wasAttached) {
+            chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         chatSlot.dispatch("chat_overlay:message", payloadJson)
     }
 
     fun pushChatLiveVoice(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
-        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        val wasAttached = chatSlot.isAttached()
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.BOTTOM or Gravity.END, dp(4), dp(24)))
+        if (!wasAttached) {
+            chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         chatSlot.dispatch("chat_overlay:live_voice", payloadJson)
     }
 
@@ -104,8 +143,11 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushToastOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = toastSlot.isAttached()
         toastSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, toastHeightPx(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32)))
-        toastSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            toastSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         toastSlot.dispatch("toast_overlay:push", payloadJson)
     }
 
@@ -116,8 +158,11 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushSubscribeOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = subscribeSlot.isAttached()
         subscribeSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.START, 0, 0))
-        subscribeSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            subscribeSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         subscribeSlot.dispatch("subscribe_overlay:trigger", payloadJson)
         subscribeCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
         val cleanup = Runnable { hideSubscribeOverlay() }

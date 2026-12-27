@@ -48,7 +48,8 @@ export function extractAuthToken(request: FastifyRequest): string | null {
     }
   }
 
-  if (request.method.toUpperCase() === "GET") {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") {
     const query = request.query;
     if (typeof query === "object" && query !== null && "token" in query) {
       const rawToken = (query as { token?: unknown }).token;

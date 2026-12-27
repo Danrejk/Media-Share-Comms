@@ -552,20 +552,42 @@ impl LinuxMenuPaths {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn write_file_with_mode(path: &Path, contents: &[u8], executable: bool) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
-            format!(
-                "Nie udało się utworzyć katalogu {}: {err}",
-                parent.display()
-            )
-        })?;
-    }
-    fs::write(path, contents)
-        .map_err(|err| format!("Nie udało się zapisać pliku {}: {err}", path.display()))?;
+fn write_file_with_mode(path: &Path, contents: &[u8], executable: bool) -> Result<bool, String> {
+    let content_matches = fs::read(path).ok().as_deref() == Some(contents);
 
     #[cfg(unix)]
-    {
+    let mode_matches = {
+        use std::os::unix::fs::PermissionsExt;
+        let expected_mode = if executable { 0o755 } else { 0o644 };
+        fs::metadata(path)
+            .ok()
+            .is_some_and(|meta| (meta.permissions().mode() & 0o777) == expected_mode)
+    };
+    #[cfg(not(unix))]
+    let mode_matches = {
+        let _ = executable;
+        true
+    };
+
+    if content_matches && mode_matches {
+        return Ok(false);
+    }
+
+    if !content_matches {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "Nie udało się utworzyć katalogu {}: {err}",
+                    parent.display()
+                )
+            })?;
+        }
+        fs::write(path, contents)
+            .map_err(|err| format!("Nie udało się zapisać pliku {}: {err}", path.display()))?;
+    }
+
+    #[cfg(unix)]
+    if !mode_matches || !content_matches {
         use std::os::unix::fs::PermissionsExt;
         let mode = if executable { 0o755 } else { 0o644 };
         let perms = fs::Permissions::from_mode(mode);
@@ -576,10 +598,8 @@ fn write_file_with_mode(path: &Path, contents: &[u8], executable: bool) -> Resul
             )
         })?;
     }
-    #[cfg(not(unix))]
-    let _ = executable;
 
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -589,32 +609,33 @@ fn register_linux_into_dirs(
     exe_path: &Path,
     manage_thunar: bool,
     system_thunar_uca_seed: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let paths = LinuxMenuPaths::from_xdg(data_home, config_home);
+    let mut changed = false;
 
-    write_file_with_mode(&paths.icon_128, ICON_128_PNG, false)?;
-    write_file_with_mode(&paths.icon_32, ICON_32_PNG, false)?;
+    changed |= write_file_with_mode(&paths.icon_128, ICON_128_PNG, false)?;
+    changed |= write_file_with_mode(&paths.icon_32, ICON_32_PNG, false)?;
 
     // KDE Plasma 6 requires `chmod +x` on `kio/servicemenus/*.desktop`
     let kde_content = render_kde_servicemenu_desktop(exe_path);
-    write_file_with_mode(&paths.kde_plasma6, kde_content.as_bytes(), true)?;
-    write_file_with_mode(&paths.kde_plasma5, kde_content.as_bytes(), true)?;
+    changed |= write_file_with_mode(&paths.kde_plasma6, kde_content.as_bytes(), true)?;
+    changed |= write_file_with_mode(&paths.kde_plasma5, kde_content.as_bytes(), true)?;
 
     let nemo_content = render_nemo_action(exe_path);
-    write_file_with_mode(&paths.nemo, nemo_content.as_bytes(), false)?;
+    changed |= write_file_with_mode(&paths.nemo, nemo_content.as_bytes(), false)?;
 
     let pcmanfm_content = render_pcmanfm_action_desktop(exe_path);
-    write_file_with_mode(&paths.pcmanfm, pcmanfm_content.as_bytes(), false)?;
+    changed |= write_file_with_mode(&paths.pcmanfm, pcmanfm_content.as_bytes(), false)?;
 
     let xdg_app_content = render_xdg_application_desktop(exe_path);
-    write_file_with_mode(&paths.xdg_app, xdg_app_content.as_bytes(), false)?;
+    changed |= write_file_with_mode(&paths.xdg_app, xdg_app_content.as_bytes(), false)?;
 
     let script_content = render_posix_file_manager_script(exe_path);
-    write_file_with_mode(&paths.nautilus_script, script_content.as_bytes(), true)?;
-    write_file_with_mode(&paths.caja_script, script_content.as_bytes(), true)?;
+    changed |= write_file_with_mode(&paths.nautilus_script, script_content.as_bytes(), true)?;
+    changed |= write_file_with_mode(&paths.caja_script, script_content.as_bytes(), true)?;
 
     let nautilus_py_content = render_nautilus_python_extension(exe_path);
-    write_file_with_mode(&paths.nautilus_python, nautilus_py_content.as_bytes(), false)?;
+    changed |= write_file_with_mode(&paths.nautilus_python, nautilus_py_content.as_bytes(), false)?;
 
     if paths.thunar_uca.exists() || manage_thunar {
         let existing = if paths.thunar_uca.exists() {
@@ -625,10 +646,10 @@ fn register_linux_into_dirs(
             String::new()
         };
         let updated = upsert_thunar_uca_xml(&existing, exe_path);
-        write_file_with_mode(&paths.thunar_uca, updated.as_bytes(), false)?;
+        changed |= write_file_with_mode(&paths.thunar_uca, updated.as_bytes(), false)?;
     }
 
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(any(target_os = "linux", test))]

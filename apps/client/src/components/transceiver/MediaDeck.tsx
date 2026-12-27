@@ -1,4 +1,5 @@
 import {
+  type MutableRefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,7 +32,7 @@ import { isAndroidMobile } from "../../services/platform";
 import { blobToBase64 } from "../../utils/liveStreamPlayer";
 import type { LiveStreamKind } from "@media-share/shared";
 import type { WsConnectionStatus } from "../../services/wsClient";
-import { retroSounds } from "../../services/retroSounds";
+import { soundEffects } from "../../services/soundEffects";
 import {
   extractWaveformFromAudioFile,
   sliceWaveformForTrim,
@@ -39,8 +40,7 @@ import {
 import { extractPastedMedia } from "../../utils/clipboardMedia";
 import { clampImageDisplaySec } from "../../utils/mediaLimits";
 import { analyzeMediaLinkInput } from "../../utils/mediaProviderUi";
-import type { ActiveMediaJob } from "../MediaComposer";
-import type { UploadBatchItem } from "../../utils/uploadBatch";
+import type { ActiveMediaJob, UploadBatchItem } from "../../utils/uploadBatch";
 import { AvatarImage } from "../AvatarImage";
 import { LcdBay } from "../hardware/LcdBay";
 import { LedPip } from "../hardware/LedPip";
@@ -48,7 +48,7 @@ import { TactileKey } from "../hardware/TactileKey";
 import {
   ChannelListLcdPanel,
   ChannelMembersLcdPanel,
-} from "./ChannelSidebar";
+} from "./ChannelLcdPanels";
 import { BatchUploadPanel } from "./BatchUploadPanel";
 import { ChatComposer } from "./ChatComposer";
 import { CommsTerminal } from "./CommsTerminal";
@@ -124,8 +124,6 @@ export interface MediaDeckProps {
   voteSkipSubmitting: boolean;
   cancellingEntryId: string | null;
   history: QueueEntry[];
-  mutedClipIds: ReadonlySet<string>;
-  onToggleClipMute: (mediaId: string) => void;
   historyLoading: boolean;
   historyError: string | null;
   replayingId: string | null;
@@ -169,6 +167,7 @@ export interface MediaDeckProps {
     micLevel?: number;
   }) => boolean;
   onLiveStop: (streamId: string) => boolean;
+  stopLiveVideoRef?: MutableRefObject<((streamId?: string) => boolean) | null>;
 }
 
 type StagedFileClip = {
@@ -286,6 +285,15 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function releaseMediaElement(el: HTMLMediaElement | null): void {
+  if (!el) {
+    return;
+  }
+  el.pause();
+  el.removeAttribute("src");
+  el.load();
+}
+
 export function MediaDeck({
   activeTab,
   onChangeTab,
@@ -312,8 +320,6 @@ export function MediaDeck({
   voteSkipSubmitting,
   cancellingEntryId,
   history,
-  mutedClipIds,
-  onToggleClipMute,
   historyLoading,
   historyError,
   replayingId,
@@ -347,6 +353,7 @@ export function MediaDeck({
   onLiveStart,
   onLiveChunk,
   onLiveStop,
+  stopLiveVideoRef,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
@@ -380,6 +387,7 @@ export function MediaDeck({
   const sendVideoOnStopRef = useRef(false);
   const sendVoiceOnStopRef = useRef(false);
   const activeLiveVideoStreamIdRef = useRef<string | null>(null);
+  const lastStoppedLiveVideoStreamIdRef = useRef<string | null>(null);
   const activeLiveVoiceStreamIdRef = useRef<string | null>(null);
   const liveVideoEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
   const liveVoiceEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -418,6 +426,7 @@ export function MediaDeck({
     timesliceMs: 250,
     onStreamStart: ({ mimeType }) => {
       const streamId = createStreamId();
+      lastStoppedLiveVideoStreamIdRef.current = null;
       activeLiveVideoStreamIdRef.current = streamId;
       liveVideoEncodeChainRef.current = Promise.resolve();
       onLiveStart({
@@ -455,6 +464,9 @@ export function MediaDeck({
     },
     onStreamStop: () => {
       const streamId = activeLiveVideoStreamIdRef.current;
+      if (streamId) {
+        lastStoppedLiveVideoStreamIdRef.current = streamId;
+      }
       activeLiveVideoStreamIdRef.current = null;
       if (!streamId) {
         return;
@@ -508,19 +520,44 @@ export function MediaDeck({
     },
   });
 
+  const { stop: stopVideoRecorder } = videoRecorder;
+  useEffect(() => {
+    if (!stopLiveVideoRef) {
+      return;
+    }
+    stopLiveVideoRef.current = (targetStreamId?: string) => {
+      const activeId = activeLiveVideoStreamIdRef.current;
+      if (activeId && (!targetStreamId || activeId === targetStreamId)) {
+        lastStoppedLiveVideoStreamIdRef.current = activeId;
+        void stopVideoRecorder();
+        return true;
+      }
+      if (
+        targetStreamId &&
+        lastStoppedLiveVideoStreamIdRef.current === targetStreamId
+      ) {
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      stopLiveVideoRef.current = null;
+    };
+  }, [stopLiveVideoRef, stopVideoRecorder]);
+
   const voiceRecorder = useMediaRecorder({
     mode: "audio",
     maxDurationSec: roomMaxVoiceSec,
     liveStreaming: liveBroadcastMode,
     timesliceMs: 250,
     onRecordingStart: () => {
-      void retroSounds.playVoiceStart();
+      void soundEffects.playVoiceStart();
     },
     onRecordingEnd: () => {
-      void retroSounds.playVoiceEnd();
+      void soundEffects.playVoiceEnd();
     },
     onStreamStart: ({ mimeType }) => {
-      void retroSounds.playVoiceStart();
+      void soundEffects.playVoiceStart();
       const streamId = createStreamId();
       activeLiveVoiceStreamIdRef.current = streamId;
       liveVoiceEncodeChainRef.current = Promise.resolve();
@@ -558,7 +595,7 @@ export function MediaDeck({
         });
     },
     onStreamStop: () => {
-      void retroSounds.playVoiceEnd();
+      void soundEffects.playVoiceEnd();
       const streamId = activeLiveVoiceStreamIdRef.current;
       activeLiveVoiceStreamIdRef.current = null;
       if (!streamId) {
@@ -723,12 +760,55 @@ export function MediaDeck({
     !channelsModeOpen &&
     !isVideoRecordingActive &&
     !stagedClip;
-  const hasActiveQueueOrPlayback = nowPlaying !== null || queue.length > 0;
+  const lastHistoryId =
+    chronologicalHistory.length > 0
+      ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
+      : null;
+  const currentNowPlayingId = nowPlaying?.queueEntryId ?? null;
+  const prevMedRoomIdRef = useRef<string | null>(null);
+  const prevHistoryVisibleRef = useRef<boolean>(false);
+  const prevLastHistoryIdRef = useRef<string | null>(null);
+  const prevNowPlayingIdRef = useRef<string | null>(null);
+  const settleScrollTimersRef = useRef<number[]>([]);
+
+  const cancelPendingScrollSettle = useCallback(() => {
+    for (const timerId of settleScrollTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    settleScrollTimersRef.current = [];
+  }, []);
 
   useLayoutEffect(() => {
+    const currentRoomId = activeRoom?.id ?? null;
+    const wasVisible = prevHistoryVisibleRef.current;
+
     if (!isHistoryListVisible) {
+      prevHistoryVisibleRef.current = false;
+      cancelPendingScrollSettle();
       return;
     }
+    if (historyLoading) {
+      return;
+    }
+
+    prevHistoryVisibleRef.current = true;
+    const roomChanged = prevMedRoomIdRef.current !== currentRoomId;
+    const becameVisible = !wasVisible && isHistoryListVisible;
+    const newItemAdded =
+      lastHistoryId !== null && lastHistoryId !== prevLastHistoryIdRef.current;
+    const playbackStarted =
+      currentNowPlayingId !== null &&
+      currentNowPlayingId !== prevNowPlayingIdRef.current;
+
+    prevMedRoomIdRef.current = currentRoomId;
+    prevLastHistoryIdRef.current = lastHistoryId;
+    prevNowPlayingIdRef.current = currentNowPlayingId;
+
+    if (!roomChanged && !becameVisible && !newItemAdded && !playbackStarted) {
+      return;
+    }
+
+    cancelPendingScrollSettle();
     const scrollToBottom = () => {
       if (medScrollRef.current) {
         medScrollRef.current.scrollTop = medScrollRef.current.scrollHeight;
@@ -736,13 +816,21 @@ export function MediaDeck({
     };
     scrollToBottom();
     const rafId = window.requestAnimationFrame(scrollToBottom);
-    return () => window.cancelAnimationFrame(rafId);
+    settleScrollTimersRef.current = [
+      window.setTimeout(scrollToBottom, 80),
+      window.setTimeout(scrollToBottom, 220),
+    ];
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      cancelPendingScrollSettle();
+    };
   }, [
     isHistoryListVisible,
     activeRoom?.id,
-    history.length,
+    lastHistoryId,
+    currentNowPlayingId,
     historyLoading,
-    hasActiveQueueOrPlayback,
+    cancelPendingScrollSettle,
   ]);
 
   useEffect(() => {
@@ -1012,7 +1100,7 @@ export function MediaDeck({
       if (!activeRoom || mediaSubmitting || voiceSubmitting) {
         return;
       }
-      if (document.querySelector(".aero-modal-backdrop")) {
+      if (document.querySelector(".hw-modal-backdrop")) {
         return;
       }
 
@@ -1155,6 +1243,7 @@ export function MediaDeck({
     const cleanTitle = clip.title.trim() || undefined;
 
     previewReqSeqRef.current += 1;
+    releaseMediaElement(mediaPreviewRef.current);
     setStagedClip(null);
     setLinkInput("");
     setPreviewPlaying(false);
@@ -1202,6 +1291,7 @@ export function MediaDeck({
 
   const handleCancelStaged = () => {
     previewReqSeqRef.current += 1;
+    releaseMediaElement(mediaPreviewRef.current);
     setStagedClip(null);
     setLinkInput("");
     setPreviewPlaying(false);
@@ -1237,6 +1327,7 @@ export function MediaDeck({
       return;
     }
     videoRecorder.cancel();
+    releaseMediaElement(voiceAudioRef.current);
     setStagedVoiceClip(null);
     setVoicePreviewPlaying(false);
     setVoicePreviewCurrentSec(0);
@@ -1258,9 +1349,7 @@ export function MediaDeck({
   };
 
   const handleCancelStagedVoice = () => {
-    if (voiceAudioRef.current) {
-      voiceAudioRef.current.pause();
-    }
+    releaseMediaElement(voiceAudioRef.current);
     setStagedVoiceClip(null);
     setVoicePreviewPlaying(false);
     setVoicePreviewCurrentSec(0);
@@ -1359,6 +1448,7 @@ export function MediaDeck({
       waveform: trimmedWaveform.length > 0 ? trimmedWaveform : undefined,
     });
     if (ok) {
+      releaseMediaElement(voiceAudioRef.current);
       setStagedVoiceClip(null);
       setVoicePreviewPlaying(false);
       setVoicePreviewCurrentSec(0);
@@ -1473,19 +1563,8 @@ export function MediaDeck({
         }}
       />
 
-      {/* Rigid Dual Equal-Height Amber LCDs (compact lower MED bay when idle) */}
-      <div
-        className={
-          activeTab === "media" &&
-          !channelsModeOpen &&
-          !stagedClip &&
-          !isVideoRecordingActive &&
-          videoRecorder.status !== "error" &&
-          batchItems.length === 0
-            ? "hw-dual-lcd-grid hw-dual-lcd-grid--compact-lower"
-            : "hw-dual-lcd-grid"
-        }
-      >
+      {/* Rigid Dual Equal-Height Amber LCDs (always 50% / 50%) */}
+      <div className="hw-dual-lcd-grid">
         {/* TOP LCD — MED: Preview (when staged) or Queue+History | MSG: Message History */}
         <LcdBay flush>
           <div
@@ -1585,7 +1664,8 @@ export function MediaDeck({
                         style={{
                           width: "100%",
                           height: "100%",
-                          objectFit: "cover",
+                          objectFit: "contain",
+                          background: "#050607",
                         }}
                       />
                       <div className="hud-optic-preview-overlay" aria-hidden="true">
@@ -1906,6 +1986,8 @@ export function MediaDeck({
                     <img
                       src={stagedClip.preview.thumbnailUrl}
                       alt={stagedClip.title}
+                      loading="lazy"
+                      decoding="async"
                       style={{
                         maxWidth: "100%",
                         maxHeight: "100%",
@@ -2214,6 +2296,9 @@ export function MediaDeck({
                 <div
                   ref={medScrollRef}
                   className="hw-lcd-scroll"
+                  onWheel={cancelPendingScrollSettle}
+                  onPointerDown={cancelPendingScrollSettle}
+                  onTouchStart={cancelPendingScrollSettle}
                   style={{
                     flex: 1,
                     minHeight: 0,
@@ -2225,8 +2310,31 @@ export function MediaDeck({
                   }}
                 >
                   {historyError ? (
-                    <div style={{ color: "#e55248", padding: "8px 4px", fontSize: 11 }}>
-                      {historyError}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        color: "#e55248",
+                        padding: "8px 4px",
+                        fontSize: 11,
+                      }}
+                    >
+                      <span style={{ minWidth: 0, flex: 1 }}>{historyError}</span>
+                      <TactileKey
+                        type="button"
+                        onClick={onRefreshHistory}
+                        style={{
+                          minHeight: 22,
+                          padding: "1px 8px",
+                          fontSize: 9.5,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        Ponów
+                      </TactileKey>
                     </div>
                   ) : historyLoading && history.length === 0 ? (
                     <div className="hw-lcd-dim" style={{ padding: "8px 4px", fontSize: 11 }}>
@@ -2239,10 +2347,10 @@ export function MediaDeck({
                   ) : (
                     chronologicalHistory.map((entry) => {
                       const isLiveEntry = entry.media.mediaUrl.startsWith("live://");
-                      const isEntryMuted = mutedClipIds.has(entry.media.id);
                       return (
                         <div
                           key={entry.id}
+                          className="hw-cv-row"
                           onContextMenu={(e) => {
                             if (isLiveEntry) {
                               return;
@@ -2254,7 +2362,7 @@ export function MediaDeck({
                             const cssZoom =
                               Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
                             const menuW = 176;
-                            const menuH = entry.media.kind === "video" ? 104 : 72;
+                            const menuH = 72;
                             const viewW = window.innerWidth / cssZoom;
                             const viewH = window.innerHeight / cssZoom;
                             const pointerX = e.clientX / cssZoom;
@@ -2301,19 +2409,10 @@ export function MediaDeck({
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
-                              color: isLiveEntry
-                                ? "#ff9b93"
-                                : isEntryMuted
-                                  ? "#8b939c"
-                                  : undefined,
+                              color: isLiveEntry ? "#ff9b93" : undefined,
                             }}
-                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie / wyciszenie)" : ""}`}
+                            title={`${entry.media.title ?? entry.media.id} — ${entry.media.sender.username}${!isLiveEntry ? " (PPM: szybkie wysyłanie)" : ""}`}
                           >
-                            {isEntryMuted && (
-                              <span style={{ color: "#ff8f87", marginRight: 4 }}>
-                                MUTE
-                              </span>
-                            )}
                             {entry.media.title ?? entry.media.id}
                           </span>
                           <span style={{ whiteSpace: "nowrap" }}>
@@ -2444,45 +2543,6 @@ export function MediaDeck({
                       <span>◎</span>
                       <span>Podgląd lokalny</span>
                     </button>
-                    {historyContextMenu.entry.media.kind === "video" && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          const target = historyContextMenu.entry;
-                          setHistoryContextMenu(null);
-                          onToggleClipMute(target.media.id);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          width: "100%",
-                          textAlign: "left",
-                          padding: "5px 8px",
-                          background: "transparent",
-                          border: "1px solid transparent",
-                          borderRadius: 2,
-                          color: mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "#ff9b93"
-                            : "#c8d0d8",
-                          fontFamily: "var(--hw-font-mono)",
-                          fontSize: 10.5,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <span>
-                          {mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "🔊"
-                            : "🔇"}
-                        </span>
-                        <span>
-                          {mutedClipIds.has(historyContextMenu.entry.media.id)
-                            ? "Odcisz ten film"
-                            : "Wycisz ten film"}
-                        </span>
-                      </button>
-                    )}
                   </div>,
                   document.body,
                 )}
@@ -2547,15 +2607,7 @@ export function MediaDeck({
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
-            padding:
-              activeTab === "media" &&
-              !channelsModeOpen &&
-              !stagedClip &&
-              !isVideoRecordingActive &&
-              videoRecorder.status !== "error" &&
-              batchItems.length === 0
-                ? "6px 7px"
-                : "8px 9px",
+            padding: "8px 9px",
           }}
         >
           <BatchUploadPanel
@@ -3068,8 +3120,19 @@ export function MediaDeck({
                 )}
               </form>
 
-              {/* Middle Scrollable Zone & Bottom Action Bar (rendered only when a clip is staged) */}
-              {stagedClip && (
+              {/* Middle Scrollable Zone & Bottom Action Bar */}
+              {!stagedClip ? (
+                <div className="hw-uplink-idle-bay" aria-hidden="true">
+                  <span className="hw-uplink-idle-title">
+                    {activeRoom ? "Gotowy do nadawania" : "Wybierz kanał"}
+                  </span>
+                  <span className="hw-uplink-idle-hint">
+                    {isAndroidMobile()
+                      ? "Wklej link, wybierz plik lub nagraj klip"
+                      : "Wklej link (Ctrl+V), upuść plik lub użyj REC / Folder"}
+                  </span>
+                </div>
+              ) : (
                 <>
                   <div
                     className="hw-lcd-scroll"
@@ -3620,12 +3683,12 @@ export function MediaDeck({
                   }
                 }}
                 onPlay={() => {
-                  void retroSounds.playVoiceStart();
+                  void soundEffects.playVoiceStart();
                   setVoicePreviewPlaying(true);
                 }}
                 onPause={() => setVoicePreviewPlaying(false)}
                 onEnded={() => {
-                  void retroSounds.playVoiceEnd();
+                  void soundEffects.playVoiceEnd();
                   setVoicePreviewPlaying(false);
                 }}
                 onTimeUpdate={(e) => {

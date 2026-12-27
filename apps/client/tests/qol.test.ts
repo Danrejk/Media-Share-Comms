@@ -1,16 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  RETRO_SOUND_ASSETS,
-  RetroSoundEngine,
-  type RetroSoundId,
-} from "../src/services/retroSounds";
+  SOUND_EFFECT_ASSETS,
+  SoundEffectsEngine,
+  type SoundEffectId,
+} from "../src/services/soundEffects";
 import {
   DEFAULT_SFX_VOLUME,
-  applyDocumentTheme,
   loadSfxVolume,
-  loadTheme,
   saveSfxVolume,
-  saveTheme,
 } from "../src/services/storage";
 import {
   extractPastedMedia,
@@ -169,9 +166,8 @@ describe("extractPastedMedia (Ctrl+V composer helper)", () => {
   });
 });
 
-describe("Theme & SFX volume persistence", () => {
+describe("SFX volume persistence", () => {
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const originalDocumentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
 
   afterEach(() => {
     if (originalWindowDescriptor) {
@@ -179,44 +175,16 @@ describe("Theme & SFX volume persistence", () => {
     } else {
       Reflect.deleteProperty(globalThis, "window");
     }
-
-    if (originalDocumentDescriptor) {
-      Object.defineProperty(globalThis, "document", originalDocumentDescriptor);
-    } else {
-      Reflect.deleteProperty(globalThis, "document");
-    }
   });
 
   function installDomStubs() {
     const mem = createMemoryStorage();
-    const dataset: Record<string, string | undefined> = {};
     Object.defineProperty(globalThis, "window", {
       value: { localStorage: mem },
       configurable: true,
       writable: true,
     });
-    Object.defineProperty(globalThis, "document", {
-      value: { documentElement: { dataset } },
-      configurable: true,
-      writable: true,
-    });
-    return { dataset };
   }
-
-  it("defaults to vista theme, persists dark/vista toggle, and sets data-theme", () => {
-    const { dataset } = installDomStubs();
-
-    expect(loadTheme()).toBe("vista");
-    saveTheme("dark");
-    expect(loadTheme()).toBe("dark");
-    applyDocumentTheme("dark");
-    expect(dataset.theme).toBe("dark");
-
-    saveTheme("vista");
-    expect(loadTheme()).toBe("vista");
-    applyDocumentTheme("vista");
-    expect(dataset.theme).toBe("vista");
-  });
 
   it("persists and clamps independent SFX volume between 0 and 1", () => {
     installDomStubs();
@@ -233,7 +201,7 @@ describe("Theme & SFX volume persistence", () => {
   });
 });
 
-describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
+describe("SoundEffectsEngine (bundled WAV/MP3 playback)", () => {
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
   const originalFetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   const originalAudioDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Audio");
@@ -259,9 +227,9 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
   });
 
   it("maps all UI sound IDs to bundled WAV/MP3 assets", () => {
-    const ids: RetroSoundId[] = [
-      "buddyOnline",
-      "buddyOffline",
+    const ids: SoundEffectId[] = [
+      "userOnline",
+      "userOffline",
       "messageIn",
       "messageOut",
       "hologramIn",
@@ -275,11 +243,11 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
       "subscribe",
       "volumeClick",
       "click",
-      "errorBonk",
+      "error",
     ];
     for (const id of ids) {
-      expect(typeof RETRO_SOUND_ASSETS[id]).toBe("string");
-      expect(RETRO_SOUND_ASSETS[id]).toMatch(
+      expect(typeof SOUND_EFFECT_ASSETS[id]).toBe("string");
+      expect(SOUND_EFFECT_ASSETS[id]).toMatch(
         /\.(?:wav|mp3)(?:$|\?)|^data:audio\/(?:wav|mpeg)/,
       );
     }
@@ -298,14 +266,14 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
       writable: true,
     });
 
-    const engine = new RetroSoundEngine();
+    const engine = new SoundEffectsEngine();
     engine.setSfxVolume(1.5);
     expect(engine.getSfxVolume()).toBe(1);
     engine.setSfxVolume(-1);
     expect(engine.getSfxVolume()).toBe(0);
 
-    engine.playBuddyOnline();
-    engine.playBuddyOffline();
+    engine.playUserOnline();
+    engine.playUserOffline();
     engine.playMessageIn();
     engine.playMessageOut();
     engine.playHologramIn();
@@ -314,7 +282,7 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
     engine.playPtt();
     engine.playClick();
     engine.playSuccess();
-    engine.playErrorBonk();
+    engine.playError();
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -377,7 +345,7 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
       writable: true,
     });
 
-    const engine = new RetroSoundEngine();
+    const engine = new SoundEffectsEngine();
     engine.setSfxVolume(0.5);
     engine.playClick();
 
@@ -421,12 +389,12 @@ describe("RetroSoundEngine (bundled WAV/MP3 playback)", () => {
       writable: true,
     });
 
-    const engine = new RetroSoundEngine();
+    const engine = new SoundEffectsEngine();
     engine.setSfxVolume(0.8);
-    engine.playBuddyOnline();
+    engine.playUserOnline();
 
     expect(played).toHaveLength(1);
-    expect(played[0]?.src).toBe(RETRO_SOUND_ASSETS.buddyOnline);
+    expect(played[0]?.src).toBe(SOUND_EFFECT_ASSETS.userOnline);
     expect(played[0]?.volume).toBeCloseTo(0.8, 5);
   });
 });
