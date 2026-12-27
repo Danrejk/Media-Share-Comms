@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { ActivePresenceStatus } from "@media-share/shared";
 import { soundEffects } from "../../services/soundEffects";
@@ -137,9 +137,9 @@ interface RotaryKnobProps {
   onDoubleClick: () => void;
 }
 
-const SNAP_OFF_THRESHOLD = 0.07;
-const UNMUTE_LAND_VALUE = 0.09;
-const BREAKAWAY_PX = 26;
+const SNAP_OFF_THRESHOLD = 0.005;
+const UNMUTE_LAND_VALUE = 0.01;
+const BREAKAWAY_PX = 20;
 
 function RotaryKnob({
                       label,
@@ -164,7 +164,7 @@ function RotaryKnob({
   const indicatorLeftPct = isOff
     ? 10 + tensionPct
     : 22 +
-    Math.max(0, (effectiveValue - SNAP_OFF_THRESHOLD) / (1 - SNAP_OFF_THRESHOLD)) *
+    Math.max(0, (effectiveValue - 0.01) / 0.99) *
     68;
 
   return (
@@ -178,7 +178,9 @@ function RotaryKnob({
         if (e.deltaY < 0) {
           const next = isOff
             ? UNMUTE_LAND_VALUE
-            : Math.min(1, Math.round((effectiveValue + 0.05) * 20) / 20);
+            : effectiveValue < 0.1
+              ? Math.min(0.1, Math.round((effectiveValue + 0.01) * 100) / 100)
+              : Math.min(1, Math.round((effectiveValue + 0.05) * 20) / 20);
           if (next === effectiveValue && !isOff) {
             return;
           }
@@ -191,7 +193,10 @@ function RotaryKnob({
           if (isOff) {
             return;
           }
-          const rawNext = Math.round((effectiveValue - 0.05) * 20) / 20;
+          const rawNext =
+            effectiveValue <= 0.101
+              ? Math.round((effectiveValue - 0.01) * 100) / 100
+              : Math.max(0.1, Math.round((effectiveValue - 0.05) * 20) / 20);
           const next = rawNext <= SNAP_OFF_THRESHOLD ? 0 : rawNext;
           if (next === 0) {
             soundEffects.playDetentClick();
@@ -247,9 +252,9 @@ function RotaryKnob({
         }
 
         const dx = e.clientX - drag.anchorX;
-        const raw = drag.anchorVal + dx / 100;
+        const raw = drag.anchorVal + dx / 150;
 
-        if (raw <= SNAP_OFF_THRESHOLD) {
+        if (raw <= -0.05) {
           drag.inDetent = true;
           drag.anchorX = e.clientX;
           drag.anchorVal = 0;
@@ -261,10 +266,10 @@ function RotaryKnob({
           return;
         }
 
-        const next = Math.max(
-          SNAP_OFF_THRESHOLD + 0.01,
-          Math.min(1, Math.round(raw * 100) / 100),
-        );
+        const next =
+          raw <= 0.015
+            ? 0.01
+            : Math.max(0.01, Math.min(1, Math.round(raw * 100) / 100));
         if (next === drag.lastVal) {
           return;
         }
@@ -658,6 +663,13 @@ export function WalkieTalkieShell({
   const volumePct = muted ? 0 : Math.round(volume * 100);
   const sfxPct = Math.round(sfxVolume * 100);
   const pttDisabled = !hasActiveRoom || nudgeCooldownSec > 0 || nudgeBusy;
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerSideButton = useCallback((selector: string) => {
+    const btn = bodyWrapRef.current?.querySelector<HTMLButtonElement>(selector);
+    if (btn && !btn.disabled) {
+      btn.click();
+    }
+  }, []);
 
   const isAntennaDetached = !isAndroid && antenna.detached;
 
@@ -766,7 +778,7 @@ export function WalkieTalkieShell({
       </div>
 
       {/* Unified sculpted polymer DMR body + true side-profile left overmold & right DND/Repeat rail */}
-      <div className="hw-wt-body-wrap">
+      <div className="hw-wt-body-wrap" ref={bodyWrapRef}>
         {/* Left Outer Rail: Rugged Rubber Overmold (PTT + ACK/CALL Rocker + SUB Dome) */}
         <div className="hw-wt-left-rail">
           <div className="hw-wt-side-overmold">
@@ -1042,48 +1054,66 @@ export function WalkieTalkieShell({
           </div>
 
           {/* Left front-bezel etched silkscreen (strictly above chassis edge, buttons stay behind) */}
-          <span
+          <button
+            type="button"
+            tabIndex={-1}
             className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ptt"
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-side-ptt")}
           >
             PTT
-          </span>
-          <span
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
             className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--ack"
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-rocker-half--top")}
           >
             <LedPip state={sideLedState?.ack ? "green" : "off"} pulse={Boolean(sideLedState?.ack)} />
             <span>ACK</span>
-          </span>
-          <span
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
             className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--call"
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-rocker-half--bot")}
           >
             <LedPip state={sideLedState?.call ? "amber" : "off"} pulse={Boolean(sideLedState?.call)} />
             <span>CALL</span>
-          </span>
-          <span
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
             className="hw-wt-chassis-silk hw-wt-chassis-silk--left hw-wt-chassis-silk--sub"
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-side-sub")}
           >
             <LedPip state={sideLedState?.sub ? "red" : "off"} pulse={Boolean(sideLedState?.sub)} />
             <span>SUB</span>
-          </span>
+          </button>
 
-          <span
+          <button
+            type="button"
+            tabIndex={-1}
             className={`hw-wt-dnd-silkscreen${
               presence === "afk" ? " hw-wt-dnd-silkscreen--active" : ""
             }`}
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-dnd")}
           >
             DND
-          </span>
+          </button>
 
-          <span
+          <button
+            type="button"
+            tabIndex={-1}
             className={`hw-wt-repeat-silkscreen${
               sideLedState?.repeatDisabled ? " hw-wt-repeat-silkscreen--dim" : ""
             }`}
             aria-hidden="true"
+            onClick={() => triggerSideButton(".hw-wt-right-repeat")}
           >
             <LedPip state={sideLedState?.repeat ? "green" : "off"} />
             <svg
@@ -1099,7 +1129,7 @@ export function WalkieTalkieShell({
               <path d="M13.2 2.6v3.2H10" />
             </svg>
             <span>REPEAT</span>
-          </span>
+          </button>
 
           {modalOverlay}
         </div>

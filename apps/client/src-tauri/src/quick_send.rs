@@ -363,7 +363,8 @@ fn build_upload_client() -> Result<Client, String> {
 
 fn read_capped_error_body<R: io::Read>(reader: R, max_bytes: u64) -> String {
     let mut buf = Vec::new();
-    let _ = io::Read::take(reader, max_bytes).read_to_end(&mut buf);
+    let mut limited = io::Read::take(reader, max_bytes);
+    let _ = io::Read::read_to_end(&mut limited, &mut buf);
     String::from_utf8_lossy(&buf).into_owned()
 }
 

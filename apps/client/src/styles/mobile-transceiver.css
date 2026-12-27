@@ -305,6 +305,7 @@ html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker {
 }
 
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-key {
+  position: relative;
   flex: 1;
   width: auto;
   min-width: 0;
@@ -313,12 +314,55 @@ html.msc-android .hw-wt-mobile-side-wrap .hw-side-key {
   flex-direction: row;
   justify-content: center;
   gap: 4px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid #07090b;
-  background: linear-gradient(180deg, #323840 0%, #1d2126 100%);
+  background: linear-gradient(180deg, #4b5460 0%, #2b313a 55%, #181c22 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 1px 2px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.72),
+    0 2px 4px rgba(0, 0, 0, 0.55);
+  transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key--amber,
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-half--bot {
+  background: linear-gradient(180deg, #4f4634 0%, #342c1f 55%, #1d1811 100%);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key--amber::before,
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-half--bot::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: #f5a623;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-sub {
+  border-radius: 8px;
+  border: 1px solid #300a08;
+  background: linear-gradient(180deg, #f0645a 0%, #d43f35 45%, #8a1d16 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 210, 205, 0.42),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.55),
+    0 2px 5px rgba(0, 0, 0, 0.6);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key:active:not(:disabled),
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key[data-pressed="true"]:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+html.msc-android .hw-wt-mobile-side-wrap .hw-side-key:disabled {
+  opacity: 0.45;
+  filter: saturate(0.5);
 }
 
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-rocker-cap,
@@ -340,7 +384,7 @@ html.msc-android .hw-wt-mobile-side-wrap .hw-side-mobile-label--amber {
 }
 
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-mobile-label--red {
-  color: #ff9d96;
+  color: #fff0ee;
 }
 
 html.msc-android .hw-wt-mobile-side-wrap .hw-side-key-label {
@@ -354,7 +398,7 @@ html.msc-android .hw-wt-mobile-replay-wrap {
 }
 
 html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat {
-  position: static;
+  position: relative;
   left: auto;
   top: auto;
   transform: none;
@@ -362,13 +406,46 @@ html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat {
   width: 38px;
   height: 38px;
   justify-content: center;
-  border-radius: 4px;
-  border: 1px solid #07090b;
-  background: linear-gradient(180deg, #323840 0%, #1d2126 100%);
-  color: #7cc8f8;
+  border-radius: 5px;
+  border: 1px solid #06080a;
+  background: linear-gradient(
+    180deg,
+    #4d5c6b 0%,
+    #2c3844 28%,
+    #202933 72%,
+    #121820 100%
+  );
+  color: #86d5ff;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 1px 2px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 rgba(180, 226, 255, 0.28),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.78),
+    0 2px 5px rgba(0, 0, 0, 0.6);
+  transition: transform 40ms ease, filter 80ms ease, box-shadow 40ms ease;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #86d5ff 0%, #48b4f5 55%, #2a85bf 100%);
+  box-shadow: 0 0 5px rgba(72, 180, 245, 0.35);
+  pointer-events: none;
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat:active:not(:disabled),
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat[data-pressed="true"]:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.95);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat:disabled {
+  opacity: 0.42;
+  filter: saturate(0.45);
 }
 
 html.msc-android .hw-wt-mobile-replay-wrap .hw-wt-right-repeat-collar,

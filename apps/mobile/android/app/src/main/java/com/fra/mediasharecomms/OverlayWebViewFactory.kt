@@ -25,6 +25,7 @@ interface OverlayHostCallbacks {
     fun onClipMuteToggle(mediaId: String) {}
     fun onOverlayVoteSkip(queueEntryId: String) {}
     fun onResizeOverlay(width: Int, height: Int) {}
+    fun onSetMiniMode(enabled: Boolean, widthDp: Int?, heightDp: Int?) {}
 }
 
 object OverlayWebViewFactory {
@@ -255,6 +256,13 @@ object OverlayWebViewFactory {
         @JavascriptInterface
         fun resizeOverlay(width: Double, height: Double) {
             callbacks.onResizeOverlay(width.toInt(), height.toInt())
+        }
+
+        @JavascriptInterface
+        fun setOverlayMiniMode(enabled: Boolean, widthDp: Double, heightDp: Double) {
+            val w = if (widthDp.isFinite() && widthDp > 0.0) widthDp.toInt() else null
+            val h = if (heightDp.isFinite() && heightDp > 0.0) heightDp.toInt() else null
+            callbacks.onSetMiniMode(enabled, w, h)
         }
     }
 }

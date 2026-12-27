@@ -41,7 +41,7 @@ data class RadioServiceState(
 
 object OverlayBounds {
     const val DEFAULT_HUD_SCALE = 0.5f
-    const val MIN_HUD_SCALE = 0.3f
+    const val MIN_HUD_SCALE = 0.25f
     const val MAX_HUD_SCALE = 1.1f
 
     fun clampHudScale(scale: Float): Float =

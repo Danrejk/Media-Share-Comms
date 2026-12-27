@@ -1,6 +1,8 @@
 import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
+import { androidBridge } from "./androidBridge";
 
 const BACKGROUND_AUDIO_SAFETY_TIMEOUT_MS = 120_000;
+let bgTrackCounter = 0;
 
 export function playBackgroundVoiceNote(params: {
   serverBaseUrl: string;
@@ -20,9 +22,25 @@ export function playBackgroundVoiceNote(params: {
   if (!url) {
     return;
   }
+  const clampedVolume = Math.max(0, Math.min(1, params.volume));
+  if (androidBridge.hasNotificationAudio()) {
+    bgTrackCounter += 1;
+    const trackId = `bg_voice_${bgTrackCounter}`;
+    void androidBridge.playNotificationTrack({
+      trackId,
+      url,
+      volume: clampedVolume,
+      muted: params.muted,
+      startMs: 0,
+    });
+    setTimeout(() => {
+      void androidBridge.stopNotificationTrack(trackId);
+    }, BACKGROUND_AUDIO_SAFETY_TIMEOUT_MS);
+    return;
+  }
   const audioEl = document.createElement("audio");
   audioEl.src = url;
-  audioEl.volume = Math.max(0, Math.min(1, params.volume));
+  audioEl.volume = clampedVolume;
   audioEl.autoplay = true;
   audioEl.style.display = "none";
 

@@ -204,7 +204,9 @@ describe("LiveFramePlayer createImageBitmap lifecycle", () => {
     await Promise.resolve();
 
     expect(drawImage).toHaveBeenCalledTimes(1);
-    expect(drawImage).toHaveBeenCalledWith(bitmaps[0], 0, 0, 320, 180);
+    expect(canvas.width).toBe(426);
+    expect(canvas.height).toBe(240);
+    expect(drawImage).toHaveBeenCalledWith(bitmaps[0], 0, 0, 426, 240);
     expect(bitmaps[0].close).toHaveBeenCalledTimes(1);
     expect(onDimensions).toHaveBeenCalledTimes(1);
     expect(onDimensions).toHaveBeenCalledWith(426, 240);

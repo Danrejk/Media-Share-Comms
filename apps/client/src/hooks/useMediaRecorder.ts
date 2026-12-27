@@ -60,6 +60,36 @@ const RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
   frameRate: { ideal: 30, max: 30 },
 };
 
+const ANDROID_PORTRAIT_LIVE_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 240, max: 270 },
+  height: { ideal: 426, max: 480 },
+  frameRate: { ideal: 20, max: 24 },
+};
+
+const ANDROID_PORTRAIT_RECORDED_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 480, max: 540 },
+  height: { ideal: 854, max: 960 },
+  frameRate: { ideal: 30, max: 30 },
+};
+
+function isPortraitViewport(): boolean {
+  return (
+    typeof window !== "undefined" && window.innerHeight >= window.innerWidth
+  );
+}
+
+function resolveVideoConstraints(
+  live: boolean,
+  isAndroid: boolean,
+): MediaTrackConstraints {
+  if (isAndroid && isPortraitViewport()) {
+    return live
+      ? ANDROID_PORTRAIT_LIVE_VIDEO_CONSTRAINTS
+      : ANDROID_PORTRAIT_RECORDED_VIDEO_CONSTRAINTS;
+  }
+  return live ? LIVE_VIDEO_CONSTRAINTS : RECORDED_VIDEO_CONSTRAINTS;
+}
+
 // Prefer VP8+Opus over VP9 for WebView2/Chromium MediaRecorder stability
 // (VP9 software encoding frequently produces broken clusters/seeks in WebView2).
 const VIDEO_MIME_CANDIDATES = [
@@ -201,9 +231,7 @@ async function acquireMediaStream(
     : audioDeviceId
       ? { ...MIC_AUDIO_CONSTRAINTS, deviceId: { ideal: audioDeviceId } }
       : MIC_AUDIO_CONSTRAINTS;
-  const baseVideoConstraints = opts.live
-    ? LIVE_VIDEO_CONSTRAINTS
-    : RECORDED_VIDEO_CONSTRAINTS;
+  const baseVideoConstraints = resolveVideoConstraints(opts.live, isAndroid);
   const videoConstraints: MediaTrackConstraints = isAndroid
     ? { ...baseVideoConstraints, facingMode: { exact: opts.facingMode } }
     : videoDeviceId
@@ -1194,15 +1222,19 @@ export function useMediaRecorder({
         return;
       }
       try {
+        const baseVideoConstraints = resolveVideoConstraints(
+          liveStreamingRef.current,
+          isAndroidMobile(),
+        );
         let nextVideoStream: MediaStream;
         try {
           nextVideoStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { exact: nextFacing } },
+            video: { ...baseVideoConstraints, facingMode: { exact: nextFacing } },
             audio: false,
           });
         } catch {
           nextVideoStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: nextFacing } },
+            video: { ...baseVideoConstraints, facingMode: { ideal: nextFacing } },
             audio: false,
           });
         }

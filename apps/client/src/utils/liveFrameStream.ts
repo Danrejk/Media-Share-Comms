@@ -64,17 +64,67 @@ export function parseLivePacket(bytes: Uint8Array): LivePacket | null {
   return null;
 }
 
-const DESKTOP_FRAME_WIDTH = 426;
-const DESKTOP_FRAME_HEIGHT = 240;
+export function computeLiveFrameDimensions(
+  videoWidth: number,
+  videoHeight: number,
+  maxLongSide: number,
+): { width: number; height: number } {
+  if (
+    !Number.isFinite(videoWidth) ||
+    !Number.isFinite(videoHeight) ||
+    videoWidth <= 0 ||
+    videoHeight <= 0
+  ) {
+    return { width: 320, height: 180 };
+  }
+  const longSide = Math.max(videoWidth, videoHeight);
+  const scale = Math.min(1, maxLongSide / longSide);
+  const width = Math.max(2, Math.round((videoWidth * scale) / 2) * 2);
+  const height = Math.max(2, Math.round((videoHeight * scale) / 2) * 2);
+  return { width, height };
+}
+
+export function downsampleMonoPcm(
+  samples: Float32Array,
+  inputSampleRate: number,
+  targetSampleRate: number,
+): { samples: Float32Array; sampleRate: number } {
+  if (
+    !Number.isFinite(inputSampleRate) ||
+    !Number.isFinite(targetSampleRate) ||
+    inputSampleRate <= targetSampleRate ||
+    targetSampleRate <= 0 ||
+    samples.length === 0
+  ) {
+    return { samples, sampleRate: inputSampleRate };
+  }
+  const ratio = inputSampleRate / targetSampleRate;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLength);
+  const lastIndex = samples.length - 1;
+  for (let i = 0; i < outLength; i += 1) {
+    const srcPos = i * ratio;
+    const idx0 = Math.floor(srcPos);
+    const idx1 = Math.min(lastIndex, idx0 + 1);
+    const frac = srcPos - idx0;
+    const s0 = samples[idx0] ?? 0;
+    const s1 = samples[idx1] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return { samples: out, sampleRate: targetSampleRate };
+}
+
+const DESKTOP_MAX_LONG_SIDE = 426;
 const DESKTOP_FRAME_INTERVAL_MS = 100;
 const DESKTOP_JPEG_QUALITY = 0.62;
 const DESKTOP_AUDIO_BUFFER_SIZE = 4096;
 
-const MOBILE_FRAME_WIDTH = 320;
-const MOBILE_FRAME_HEIGHT = 180;
-const MOBILE_FRAME_INTERVAL_MS = 125;
-const MOBILE_JPEG_QUALITY = 0.55;
-const MOBILE_AUDIO_BUFFER_SIZE = 8192;
+const MOBILE_MAX_LONG_SIDE = 288;
+const MOBILE_FRAME_INTERVAL_MS = 140;
+const MOBILE_JPEG_QUALITY = 0.48;
+const MOBILE_AUDIO_BUFFER_SIZE = 4096;
+
+const LIVE_AUDIO_TARGET_SAMPLE_RATE = 16000;
 
 const FRAME_PACKET_PREFIX = new Uint8Array([0x01]);
 
@@ -120,15 +170,24 @@ export class LiveFrameSender {
     });
 
     const mobile = isAndroidMobile();
+    const maxLongSide = mobile ? MOBILE_MAX_LONG_SIDE : DESKTOP_MAX_LONG_SIDE;
     const canvas = document.createElement("canvas");
-    canvas.width = mobile ? MOBILE_FRAME_WIDTH : DESKTOP_FRAME_WIDTH;
-    canvas.height = mobile ? MOBILE_FRAME_HEIGHT : DESKTOP_FRAME_HEIGHT;
+    const initialDims = computeLiveFrameDimensions(
+      video.videoWidth,
+      video.videoHeight,
+      maxLongSide,
+    );
+    canvas.width = initialDims.width;
+    canvas.height = initialDims.height;
     this.canvas = canvas;
     this.ctx =
       canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
 
     this.frameTimer = window.setInterval(() => {
-      this.captureFrame(mobile ? MOBILE_JPEG_QUALITY : DESKTOP_JPEG_QUALITY);
+      this.captureFrame(
+        mobile ? MOBILE_JPEG_QUALITY : DESKTOP_JPEG_QUALITY,
+        maxLongSide,
+      );
     }, mobile ? MOBILE_FRAME_INTERVAL_MS : DESKTOP_FRAME_INTERVAL_MS);
 
     this.startAudio(mobile ? MOBILE_AUDIO_BUFFER_SIZE : DESKTOP_AUDIO_BUFFER_SIZE);
@@ -195,7 +254,7 @@ export class LiveFrameSender {
     this.options.onPacket(blob, this.micLevel);
   }
 
-  private captureFrame(jpegQuality: number): void {
+  private captureFrame(jpegQuality: number, maxLongSide: number): void {
     if (!this.running || this.paused || this.frameBusy) {
       return;
     }
@@ -204,6 +263,15 @@ export class LiveFrameSender {
     const ctx = this.ctx;
     if (!video || !canvas || !ctx || video.readyState < 2 || video.videoWidth <= 0) {
       return;
+    }
+    const { width, height } = computeLiveFrameDimensions(
+      video.videoWidth,
+      video.videoHeight,
+      maxLongSide,
+    );
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
     try {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -258,7 +326,15 @@ export class LiveFrameSender {
         }
         const rms = Math.sqrt(sumSq / Math.max(1, input.length));
         this.micLevel = Math.min(1, Math.pow(rms * 3.6, 0.78));
-        const pcmBytes = buildAudioPacket(input, event.inputBuffer.sampleRate);
+        const downsampled = downsampleMonoPcm(
+          input,
+          event.inputBuffer.sampleRate,
+          LIVE_AUDIO_TARGET_SAMPLE_RATE,
+        );
+        const pcmBytes = buildAudioPacket(
+          downsampled.samples,
+          downsampled.sampleRate,
+        );
         this.emitPacket(
           new Blob([pcmBytes.buffer as ArrayBuffer], {
             type: "application/octet-stream",
@@ -324,7 +400,8 @@ export class LiveFramePlayer {
   private pendingFrame: Uint8Array | null = null;
   private currentFrameUrl: string | null = null;
   private fallbackImg: HTMLImageElement | null = null;
-  private reportedDimensions = false;
+  private lastReportedWidth = 0;
+  private lastReportedHeight = 0;
 
   private audioCtx: AudioContext | null = null;
   private audioGain: GainNode | null = null;
@@ -486,8 +563,19 @@ export class LiveFramePlayer {
               }
               const canvas = this.canvas;
               const drawCtx = this.ctx;
-              const drawWidth = canvas?.width ?? bitmap.width;
-              const drawHeight = canvas?.height ?? bitmap.height;
+              const frameW = bitmap.width;
+              const frameH = bitmap.height;
+              if (
+                canvas &&
+                frameW > 0 &&
+                frameH > 0 &&
+                (canvas.width !== frameW || canvas.height !== frameH)
+              ) {
+                canvas.width = frameW;
+                canvas.height = frameH;
+              }
+              const drawWidth = canvas?.width ?? frameW;
+              const drawHeight = canvas?.height ?? frameH;
               try {
                 if (drawCtx) {
                   drawCtx.drawImage(bitmap, 0, 0, drawWidth, drawHeight);
@@ -496,12 +584,14 @@ export class LiveFramePlayer {
                 // Ignore transient draw errors.
               }
               if (
-                !this.reportedDimensions &&
-                bitmap.width > 0 &&
-                bitmap.height > 0
+                frameW > 0 &&
+                frameH > 0 &&
+                (frameW !== this.lastReportedWidth ||
+                  frameH !== this.lastReportedHeight)
               ) {
-                this.reportedDimensions = true;
-                this.options.onDimensions?.(bitmap.width, bitmap.height);
+                this.lastReportedWidth = frameW;
+                this.lastReportedHeight = frameH;
+                this.options.onDimensions?.(frameW, frameH);
               }
             } finally {
               bitmap.close();
@@ -527,8 +617,19 @@ export class LiveFramePlayer {
       }
       const canvas = this.canvas;
       const drawCtx = this.ctx;
-      const drawWidth = canvas?.width ?? img.naturalWidth;
-      const drawHeight = canvas?.height ?? img.naturalHeight;
+      const frameW = img.naturalWidth;
+      const frameH = img.naturalHeight;
+      if (
+        canvas &&
+        frameW > 0 &&
+        frameH > 0 &&
+        (canvas.width !== frameW || canvas.height !== frameH)
+      ) {
+        canvas.width = frameW;
+        canvas.height = frameH;
+      }
+      const drawWidth = canvas?.width ?? frameW;
+      const drawHeight = canvas?.height ?? frameH;
       try {
         if (drawCtx) {
           drawCtx.drawImage(img, 0, 0, drawWidth, drawHeight);
@@ -536,9 +637,15 @@ export class LiveFramePlayer {
       } catch {
         // Ignore transient draw errors.
       }
-      if (!this.reportedDimensions && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        this.reportedDimensions = true;
-        this.options.onDimensions?.(img.naturalWidth, img.naturalHeight);
+      if (
+        frameW > 0 &&
+        frameH > 0 &&
+        (frameW !== this.lastReportedWidth ||
+          frameH !== this.lastReportedHeight)
+      ) {
+        this.lastReportedWidth = frameW;
+        this.lastReportedHeight = frameH;
+        this.options.onDimensions?.(frameW, frameH);
       }
       if (this.currentFrameUrl === url) {
         this.currentFrameUrl = null;
@@ -608,10 +715,10 @@ export class LiveFramePlayer {
         source.connect(ctx.destination);
       }
       const now = ctx.currentTime;
-      let startAt = Math.max(now + 0.04, this.nextAudioTime);
-      if (startAt > now + 0.5) {
-        // Recover from drift/stall instead of accumulating latency.
-        startAt = now + 0.04;
+      let startAt = this.nextAudioTime;
+      if (startAt < now - 0.05 || startAt > now + 0.6) {
+        // Initial lead or recover from drift/stall without accumulating latency.
+        startAt = now + 0.08;
       }
       this.nextAudioTime = startAt + buffer.duration;
       source.start(startAt);

@@ -8,14 +8,22 @@ import {
 } from "react";
 import type { ChatMessage } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
-import { SOUND_EFFECT_ASSETS } from "../services/soundEffects";
+import { SOUND_EFFECT_ASSETS, soundEffects } from "../services/soundEffects";
 import type { LiveVoiceOverlayEvent } from "../services/nativeBridge";
 import {
   loadAudioSettings,
   loadAudioTone,
   loadAuthToken,
   loadServerUrl,
+  loadSfxVolume,
 } from "../services/storage";
+import {
+  AUDIO_OUTRO_FADE_SEC,
+  computeAudioOutroGainMultiplier,
+  hashAudioOutroSeed,
+  scheduleWebAudioOutroDegradation,
+  shouldApplyAudioOutro,
+} from "../utils/audioOutro";
 import {
   extractSpeechEnvelopeFromAudioBuffer,
   extractSpeechEnvelopeFromUrl,
@@ -466,10 +474,14 @@ function TacticalVoicePacketBody({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const endedReportedRef = useRef(false);
+  const outroSeedRef = useRef(hashAudioOutroSeed(message.id));
+  const outroGainRef = useRef(1);
   const radioModeRef = useRef<{
     active: boolean;
     ctx: AudioContext | null;
     source: AudioBufferSourceNode | null;
+    outroFilter: BiquadFilterNode | null;
+    outroGain: GainNode | null;
     chain: RadioFilterChain | null;
     safetyTimer: number | null;
     startedAtCtxSec: number;
@@ -478,6 +490,8 @@ function TacticalVoicePacketBody({
     active: false,
     ctx: null,
     source: null,
+    outroFilter: null,
+    outroGain: null,
     chain: null,
     safetyTimer: null,
     startedAtCtxSec: 0,
@@ -495,6 +509,8 @@ function TacticalVoicePacketBody({
       return;
     }
     endedReportedRef.current = true;
+    soundEffects.setSfxVolume(loadSfxVolume());
+    soundEffects.playMessageOut();
     setPlayState("ended");
     onPlaybackEnded(message.id);
   }, [message.id, onPlaybackEnded]);
@@ -518,7 +534,7 @@ function TacticalVoicePacketBody({
         return;
       }
       el.muted = settings.muted;
-      el.volume = effectiveVol;
+      el.volume = effectiveVol * outroGainRef.current;
     };
     syncVolume();
     window.addEventListener("storage", syncVolume);
@@ -596,6 +612,22 @@ function TacticalVoicePacketBody({
         }
         r.source = null;
       }
+      if (r.outroFilter) {
+        try {
+          r.outroFilter.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        r.outroFilter = null;
+      }
+      if (r.outroGain) {
+        try {
+          r.outroGain.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        r.outroGain = null;
+      }
       r.chain?.dispose();
       r.chain = null;
       // Never close the shared singleton AudioContext — keep it alive for queued packets.
@@ -640,7 +672,6 @@ function TacticalVoicePacketBody({
         );
         const source = ctx.createBufferSource();
         source.buffer = decoded;
-        source.connect(chain.input);
 
         const resolvedDur =
           Number.isFinite(decoded.duration) && decoded.duration > 0
@@ -650,6 +681,30 @@ function TacticalVoicePacketBody({
         setDurationSec(resolvedDur);
         lastReportedSecRef.current = 0;
         setCurrentSec(0);
+
+        let outroFilter: BiquadFilterNode | null = null;
+        let outroGain: GainNode | null = null;
+        if (shouldApplyAudioOutro(resolvedDur)) {
+          outroFilter = ctx.createBiquadFilter();
+          outroFilter.type = "lowpass";
+          outroFilter.frequency.setValueAtTime(18_000, ctx.currentTime);
+          outroFilter.Q.setValueAtTime(0.9, ctx.currentTime);
+          outroGain = ctx.createGain();
+          outroGain.gain.setValueAtTime(1, ctx.currentTime);
+          source.connect(outroFilter);
+          outroFilter.connect(outroGain);
+          outroGain.connect(chain.input);
+          scheduleWebAudioOutroDegradation({
+            ctx,
+            gainNode: outroGain,
+            filterNode: outroFilter,
+            startAtCtxSec: ctx.currentTime,
+            durationSec: resolvedDur,
+            seed: outroSeedRef.current,
+          });
+        } else {
+          source.connect(chain.input);
+        }
 
         const safetyMs = Math.max(
           500,
@@ -667,6 +722,8 @@ function TacticalVoicePacketBody({
           active: true,
           ctx,
           source,
+          outroFilter,
+          outroGain,
           chain,
           safetyTimer,
           startedAtCtxSec: ctx.currentTime,
@@ -750,6 +807,20 @@ function TacticalVoicePacketBody({
           lastReportedSecRef.current = clampedSec;
           setCurrentSec(clampedSec);
         }
+      } else if (el && shouldApplyAudioOutro(totalDur)) {
+        const remainingSec = totalDur - liveTime;
+        const mult =
+          remainingSec <= AUDIO_OUTRO_FADE_SEC
+            ? computeAudioOutroGainMultiplier(remainingSec, outroSeedRef.current)
+            : 1;
+        outroGainRef.current = mult;
+        const settings = loadAudioSettings();
+        const baseVol = Math.max(0, Math.min(1, settings.volume));
+        const effectiveVol =
+          isFileSource && duckedRef.current
+            ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
+            : baseVol;
+        el.volume = effectiveVol * mult;
       }
       const liveProgress =
         totalDur > 0 ? Math.max(0, Math.min(1, liveTime / totalDur)) : 0;
@@ -1695,6 +1766,7 @@ export function WalkieTalkieOverlayStack({
             : isAudioActive
               ? " is-audio-playing"
               : "";
+          const filePacketClass = isVoice && isFile ? " is-file-packet" : "";
           const ttlStyle = {
             "--hud-ttl-ms": `${getChatOverlayMessageTtlMs(msg)}ms`,
           } as CSSProperties;
@@ -1703,7 +1775,7 @@ export function WalkieTalkieOverlayStack({
             <div
               key={msg.id}
               data-chat-dismiss-card={isDismissible ? "true" : undefined}
-              className={`hud-chat-exit-wrap${signalToneClass}${audioStateClass}${
+              className={`hud-chat-exit-wrap${signalToneClass}${audioStateClass}${filePacketClass}${
                 isDismissing
                   ? " is-dismissing"
                   : isDismissible
@@ -1740,7 +1812,7 @@ export function WalkieTalkieOverlayStack({
                   ) : !isVoice ? (
                     <TacticalTextPacketCard message={msg} timeStr={timeStr} />
                   ) : (
-                    <div className="hud-packet-inner">
+                    <div className="hud-packet-inner hud-packet-inner--file">
                       <div className="hud-packet-header-wrap">
                         <header className="hud-packet-header">
                           <span className="hud-rx-tag hud-rx-tag--vox">

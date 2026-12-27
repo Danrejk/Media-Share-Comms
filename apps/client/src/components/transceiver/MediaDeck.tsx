@@ -1,4 +1,5 @@
 import {
+  type MutableRefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -166,6 +167,7 @@ export interface MediaDeckProps {
     micLevel?: number;
   }) => boolean;
   onLiveStop: (streamId: string) => boolean;
+  stopLiveVideoRef?: MutableRefObject<((streamId?: string) => boolean) | null>;
 }
 
 type StagedFileClip = {
@@ -351,6 +353,7 @@ export function MediaDeck({
   onLiveStart,
   onLiveChunk,
   onLiveStop,
+  stopLiveVideoRef,
 }: MediaDeckProps) {
   const [linkInput, setLinkInput] = useState("");
   const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
@@ -384,6 +387,7 @@ export function MediaDeck({
   const sendVideoOnStopRef = useRef(false);
   const sendVoiceOnStopRef = useRef(false);
   const activeLiveVideoStreamIdRef = useRef<string | null>(null);
+  const lastStoppedLiveVideoStreamIdRef = useRef<string | null>(null);
   const activeLiveVoiceStreamIdRef = useRef<string | null>(null);
   const liveVideoEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
   const liveVoiceEncodeChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -422,6 +426,7 @@ export function MediaDeck({
     timesliceMs: 250,
     onStreamStart: ({ mimeType }) => {
       const streamId = createStreamId();
+      lastStoppedLiveVideoStreamIdRef.current = null;
       activeLiveVideoStreamIdRef.current = streamId;
       liveVideoEncodeChainRef.current = Promise.resolve();
       onLiveStart({
@@ -459,6 +464,9 @@ export function MediaDeck({
     },
     onStreamStop: () => {
       const streamId = activeLiveVideoStreamIdRef.current;
+      if (streamId) {
+        lastStoppedLiveVideoStreamIdRef.current = streamId;
+      }
       activeLiveVideoStreamIdRef.current = null;
       if (!streamId) {
         return;
@@ -511,6 +519,31 @@ export function MediaDeck({
       });
     },
   });
+
+  const { stop: stopVideoRecorder } = videoRecorder;
+  useEffect(() => {
+    if (!stopLiveVideoRef) {
+      return;
+    }
+    stopLiveVideoRef.current = (targetStreamId?: string) => {
+      const activeId = activeLiveVideoStreamIdRef.current;
+      if (activeId && (!targetStreamId || activeId === targetStreamId)) {
+        lastStoppedLiveVideoStreamIdRef.current = activeId;
+        void stopVideoRecorder();
+        return true;
+      }
+      if (
+        targetStreamId &&
+        lastStoppedLiveVideoStreamIdRef.current === targetStreamId
+      ) {
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      stopLiveVideoRef.current = null;
+    };
+  }, [stopLiveVideoRef, stopVideoRecorder]);
 
   const voiceRecorder = useMediaRecorder({
     mode: "audio",
@@ -727,12 +760,55 @@ export function MediaDeck({
     !channelsModeOpen &&
     !isVideoRecordingActive &&
     !stagedClip;
-  const hasActiveQueueOrPlayback = nowPlaying !== null || queue.length > 0;
+  const lastHistoryId =
+    chronologicalHistory.length > 0
+      ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
+      : null;
+  const currentNowPlayingId = nowPlaying?.queueEntryId ?? null;
+  const prevMedRoomIdRef = useRef<string | null>(null);
+  const prevHistoryVisibleRef = useRef<boolean>(false);
+  const prevLastHistoryIdRef = useRef<string | null>(null);
+  const prevNowPlayingIdRef = useRef<string | null>(null);
+  const settleScrollTimersRef = useRef<number[]>([]);
+
+  const cancelPendingScrollSettle = useCallback(() => {
+    for (const timerId of settleScrollTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    settleScrollTimersRef.current = [];
+  }, []);
 
   useLayoutEffect(() => {
+    const currentRoomId = activeRoom?.id ?? null;
+    const wasVisible = prevHistoryVisibleRef.current;
+
     if (!isHistoryListVisible) {
+      prevHistoryVisibleRef.current = false;
+      cancelPendingScrollSettle();
       return;
     }
+    if (historyLoading) {
+      return;
+    }
+
+    prevHistoryVisibleRef.current = true;
+    const roomChanged = prevMedRoomIdRef.current !== currentRoomId;
+    const becameVisible = !wasVisible && isHistoryListVisible;
+    const newItemAdded =
+      lastHistoryId !== null && lastHistoryId !== prevLastHistoryIdRef.current;
+    const playbackStarted =
+      currentNowPlayingId !== null &&
+      currentNowPlayingId !== prevNowPlayingIdRef.current;
+
+    prevMedRoomIdRef.current = currentRoomId;
+    prevLastHistoryIdRef.current = lastHistoryId;
+    prevNowPlayingIdRef.current = currentNowPlayingId;
+
+    if (!roomChanged && !becameVisible && !newItemAdded && !playbackStarted) {
+      return;
+    }
+
+    cancelPendingScrollSettle();
     const scrollToBottom = () => {
       if (medScrollRef.current) {
         medScrollRef.current.scrollTop = medScrollRef.current.scrollHeight;
@@ -740,13 +816,21 @@ export function MediaDeck({
     };
     scrollToBottom();
     const rafId = window.requestAnimationFrame(scrollToBottom);
-    return () => window.cancelAnimationFrame(rafId);
+    settleScrollTimersRef.current = [
+      window.setTimeout(scrollToBottom, 80),
+      window.setTimeout(scrollToBottom, 220),
+    ];
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      cancelPendingScrollSettle();
+    };
   }, [
     isHistoryListVisible,
     activeRoom?.id,
-    history.length,
+    lastHistoryId,
+    currentNowPlayingId,
     historyLoading,
-    hasActiveQueueOrPlayback,
+    cancelPendingScrollSettle,
   ]);
 
   useEffect(() => {
@@ -1580,7 +1664,8 @@ export function MediaDeck({
                         style={{
                           width: "100%",
                           height: "100%",
-                          objectFit: "cover",
+                          objectFit: "contain",
+                          background: "#050607",
                         }}
                       />
                       <div className="hud-optic-preview-overlay" aria-hidden="true">
@@ -2211,6 +2296,9 @@ export function MediaDeck({
                 <div
                   ref={medScrollRef}
                   className="hw-lcd-scroll"
+                  onWheel={cancelPendingScrollSettle}
+                  onPointerDown={cancelPendingScrollSettle}
+                  onTouchStart={cancelPendingScrollSettle}
                   style={{
                     flex: 1,
                     minHeight: 0,

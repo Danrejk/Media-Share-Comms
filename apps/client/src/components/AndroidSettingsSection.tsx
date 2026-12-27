@@ -200,7 +200,8 @@ export function AndroidSettingsSection({
                   onHudScaleChange(Number(event.target.value) / 100)
                 }
                 aria-label="Skala nakładek HUD"
-                style={{ flex: 1, minWidth: 0, accentColor: "#f5a623" }}
+                className="hw-fader-input"
+                style={{ flex: 1, minWidth: 0 }}
               />
               <TactileKey
                 disabled={hudScale >= MAX_ANDROID_HUD_SCALE - 0.001}

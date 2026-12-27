@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBridge } from "../src/services/nativeBridge";
 import {
   loadLiveBroadcastMode,
   saveLiveBroadcastMode,
 } from "../src/services/storage";
-import { base64ToUint8Array } from "../src/utils/liveStreamPlayer";
+import {
+  base64ToUint8Array,
+  handleOverlayCloseOrVoteSkip,
+} from "../src/utils/liveStreamPlayer";
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -67,5 +70,87 @@ describe("live broadcast mode settings & browser fallbacks", () => {
     ).resolves.toBeUndefined();
 
     await expect(nativeBridge.getChatOverlayLiveVoices()).resolves.toEqual([]);
+  });
+});
+
+describe("handleOverlayCloseOrVoteSkip", () => {
+  it("stops broadcaster's own live video via recorder stop handle without vote skipping", () => {
+    const stopOwnLiveVideo = vi.fn(() => true);
+    const fallbackLiveStop = vi.fn();
+    const voteSkip = vi.fn();
+
+    const outcome = handleOverlayCloseOrVoteSkip({
+      queueEntryId: "live-1",
+      isOwnLiveVideo: true,
+      isActiveLiveVideo: true,
+      stopOwnLiveVideo,
+      fallbackLiveStop,
+      voteSkip,
+    });
+
+    expect(outcome).toBe("stopped_own_live");
+    expect(stopOwnLiveVideo).toHaveBeenCalledWith("live-1");
+    expect(fallbackLiveStop).not.toHaveBeenCalled();
+    expect(voteSkip).not.toHaveBeenCalled();
+  });
+
+  it("falls back to direct live stop when recorder stop handle returns false", () => {
+    const stopOwnLiveVideo = vi.fn(() => false);
+    const fallbackLiveStop = vi.fn();
+    const voteSkip = vi.fn();
+
+    const outcome = handleOverlayCloseOrVoteSkip({
+      queueEntryId: "live-2",
+      isOwnLiveVideo: true,
+      isActiveLiveVideo: true,
+      stopOwnLiveVideo,
+      fallbackLiveStop,
+      voteSkip,
+    });
+
+    expect(outcome).toBe("stopped_own_live");
+    expect(stopOwnLiveVideo).toHaveBeenCalledWith("live-2");
+    expect(fallbackLiveStop).toHaveBeenCalledWith("live-2");
+    expect(voteSkip).not.toHaveBeenCalled();
+  });
+
+  it("ignores close/vote-skip events for remote live video streams", () => {
+    const stopOwnLiveVideo = vi.fn(() => true);
+    const fallbackLiveStop = vi.fn();
+    const voteSkip = vi.fn();
+
+    const outcome = handleOverlayCloseOrVoteSkip({
+      queueEntryId: "live-remote",
+      isOwnLiveVideo: false,
+      isActiveLiveVideo: true,
+      stopOwnLiveVideo,
+      fallbackLiveStop,
+      voteSkip,
+    });
+
+    expect(outcome).toBe("ignored_remote_live");
+    expect(stopOwnLiveVideo).not.toHaveBeenCalled();
+    expect(fallbackLiveStop).not.toHaveBeenCalled();
+    expect(voteSkip).not.toHaveBeenCalled();
+  });
+
+  it("routes regular clip close events to vote skip", () => {
+    const stopOwnLiveVideo = vi.fn(() => true);
+    const fallbackLiveStop = vi.fn();
+    const voteSkip = vi.fn();
+
+    const outcome = handleOverlayCloseOrVoteSkip({
+      queueEntryId: "entry-42",
+      isOwnLiveVideo: false,
+      isActiveLiveVideo: false,
+      stopOwnLiveVideo,
+      fallbackLiveStop,
+      voteSkip,
+    });
+
+    expect(outcome).toBe("vote_skip");
+    expect(voteSkip).toHaveBeenCalledWith("entry-42");
+    expect(stopOwnLiveVideo).not.toHaveBeenCalled();
+    expect(fallbackLiveStop).not.toHaveBeenCalled();
   });
 });

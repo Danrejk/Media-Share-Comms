@@ -946,13 +946,18 @@ body:not(.overlay-mode) #root {
   line-height: 1;
   color: #7c8691;
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.9);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 4px 2px;
   user-select: none;
   white-space: nowrap;
 }
 
 .hw-wt-chassis > .hw-wt-chassis-silk--left {
-  left: 2px;
+  left: 0;
   writing-mode: vertical-rl;
   transform: translateY(-50%) rotate(180deg);
 }
@@ -978,7 +983,7 @@ body:not(.overlay-mode) #root {
 
 .hw-wt-chassis > .hw-wt-repeat-silkscreen {
   position: absolute;
-  right: 2px;
+  right: 0;
   top: 50%;
   transform: translateY(-50%);
   z-index: 5;
@@ -993,7 +998,12 @@ body:not(.overlay-mode) #root {
   line-height: 1;
   color: #7cc8f8;
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.92);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 4px 2px;
   user-select: none;
   white-space: nowrap;
   transition: color 110ms ease, opacity 110ms ease;
@@ -1002,6 +1012,7 @@ body:not(.overlay-mode) #root {
 .hw-wt-chassis > .hw-wt-repeat-silkscreen--dim {
   color: #5b6570;
   opacity: 0.7;
+  cursor: default;
 }
 
 .hw-wt-repeat-silk-icon {
@@ -1512,9 +1523,9 @@ body:not(.overlay-mode) #root {
 /* Subtle DND silkscreen etched onto the right front edge of the chassis */
 .hw-wt-chassis > .hw-wt-dnd-silkscreen {
   position: absolute;
-  right: 1px;
+  right: 0;
   top: 79px;
-  z-index: 2;
+  z-index: 5;
   writing-mode: vertical-rl;
   font-family: var(--hw-font-mono);
   font-size: 7px;
@@ -1523,7 +1534,12 @@ body:not(.overlay-mode) #root {
   line-height: 1;
   color: #6b737d;
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.85);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 4px 2px;
   user-select: none;
   transition: color 110ms ease;
 }
@@ -1913,18 +1929,18 @@ body:not(.overlay-mode) #root {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   box-sizing: border-box;
-  min-height: 24px;
-  padding: 3px 7px;
+  min-height: 19px;
+  padding: 1px 6px;
   border-radius: 3px;
   border: 1px solid rgba(245, 166, 35, 0.16);
   background-color: rgba(5, 8, 6, 0.62);
-  font-size: 10px;
-  line-height: 1.2;
+  font-size: 9.5px;
+  line-height: 1.15;
   color: var(--hw-amber-dim);
   flex-shrink: 0;
 }
@@ -1948,10 +1964,105 @@ body:not(.overlay-mode) #root {
 }
 
 .hw-provider-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+
+/* Hardware-styled range faders (clip trim, image duration, HUD scale) */
+.hw-fader-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  accent-color: #f5a623;
+}
+
+.hw-fader-input:focus {
+  outline: none;
+}
+
+.hw-fader-input:focus-visible::-webkit-slider-thumb {
+  outline: 1px solid #ffd27d;
+  outline-offset: 2px;
+}
+
+.hw-fader-input:focus-visible::-moz-range-thumb {
+  outline: 1px solid #ffd27d;
+  outline-offset: 2px;
+}
+
+.hw-fader-input::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: #0a0d0c;
+  border: 1px solid rgba(245, 166, 35, 0.34);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.hw-fader-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 14px;
+  margin-top: -6px;
+  border-radius: 2px;
+  border: 1px solid #07090b;
+  background: linear-gradient(180deg, #ffd27d 0%, #f5a623 55%, #b87410 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 220, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.65);
+  transition: filter 100ms ease, transform 80ms ease;
+}
+
+.hw-fader-input:hover:not(:disabled)::-webkit-slider-thumb {
+  filter: brightness(1.12);
+}
+
+.hw-fader-input:active:not(:disabled)::-webkit-slider-thumb {
+  filter: brightness(0.96);
+  transform: scale(0.96);
+}
+
+.hw-fader-input::-moz-range-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: #0a0d0c;
+  border: 1px solid rgba(245, 166, 35, 0.34);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.hw-fader-input::-moz-range-thumb {
+  width: 12px;
+  height: 14px;
+  border-radius: 2px;
+  border: 1px solid #07090b;
+  background: linear-gradient(180deg, #ffd27d 0%, #f5a623 55%, #b87410 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 220, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.65);
+  transition: filter 100ms ease, transform 80ms ease;
+}
+
+.hw-fader-input:hover:not(:disabled)::-moz-range-thumb {
+  filter: brightness(1.12);
+}
+
+.hw-fader-input:active:not(:disabled)::-moz-range-thumb {
+  filter: brightness(0.96);
+  transform: scale(0.96);
+}
+
+.hw-fader-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ==========================================================================

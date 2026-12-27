@@ -4,12 +4,14 @@ import type { PlaybackPayload, VoteSkipState } from "@media-share/shared";
 import { nativeBridge } from "../services/nativeBridge";
 import type { OverlayCommandEvent } from "../services/nativeBridge";
 import { isAndroidOverlayWebview } from "../services/platform";
+import { soundEffects } from "../services/soundEffects";
 import {
   loadAudioSettings,
   loadAudioTone,
   loadAuthToken,
   loadPersonalMaxVideoDurationSec,
   loadServerUrl,
+  loadSfxVolume,
   loadVideoVolume,
 } from "../services/storage";
 import {
@@ -147,6 +149,8 @@ export function resolveDisplayMediaSource(params: {
   return { src, preload, shouldSkipLoad: false };
 }
 
+const HOLOGRAM_EXIT_ANIM_MS = 220;
+
 const LIVE_URL_PREFIX = "live://";
 
 function parseLiveUrl(rawMediaUrl: string): { mimeType: string; forceMuted: boolean } | null {
@@ -222,10 +226,8 @@ export function MediaOverlayWindow() {
   }));
   const [localMutedEntryId, setLocalMutedEntryId] = useState<string | null>(null);
   const [isMiniMode, setIsMiniMode] = useState<boolean>(false);
+  const [isExiting, setIsExiting] = useState<boolean>(false);
   const [activeVoteSkip, setActiveVoteSkip] = useState<VoteSkipState | null>(null);
-  const [dismissedVoteSkipEntryId, setDismissedVoteSkipEntryId] = useState<
-    string | null
-  >(null);
   const [localVotedEntryId, setLocalVotedEntryId] = useState<string | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioFocusYielded, setAudioFocusYielded] = useState(false);
@@ -251,6 +253,14 @@ export function MediaOverlayWindow() {
   localMutedEntryIdRef.current = localMutedEntryId;
   const isMiniModeRef = useRef<boolean>(isMiniMode);
   isMiniModeRef.current = isMiniMode;
+  const isExitingRef = useRef<boolean>(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const lastTouchToggleMsRef = useRef<number>(0);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastLongPressMsRef = useRef<number>(0);
+  const lastPlayRetryMsRef = useRef<number>(0);
   const lastExtraHeightRef = useRef<number>(0);
   const autoplayBlockedRef = useRef(false);
   const audioFocusYieldedRef = useRef(false);
@@ -440,8 +450,49 @@ export function MediaOverlayWindow() {
     video.load();
   }
 
+  function clearExitAnimation() {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+    if (isExitingRef.current) {
+      isExitingRef.current = false;
+      setIsExiting(false);
+    }
+  }
+
+  function closeWithHologramExit(playSound: boolean, hideWindow = true) {
+    if (isExitingRef.current) {
+      return;
+    }
+    if (!clipRef.current) {
+      stopAndReset(hideWindow);
+      return;
+    }
+    isExitingRef.current = true;
+    setIsExiting(true);
+    clearPlaybackTimers();
+    const video = videoRef.current;
+    if (video) {
+      video.pause();
+      video.muted = true;
+    }
+    if (livePlayerRef.current) {
+      livePlayerRef.current.setAudio(0, true);
+    }
+    if (playSound) {
+      soundEffects.setSfxVolume(loadSfxVolume());
+      soundEffects.playHologramOut();
+    }
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      stopAndReset(hideWindow);
+    }, HOLOGRAM_EXIT_ANIM_MS);
+  }
+
   function stopAndReset(hideWindow: boolean) {
     const endedEntryId = clipRef.current?.payload.queueEntryId;
+    clearExitAnimation();
     activeRunIdRef.current += 1;
     clearPlaybackTimers();
     if (livePlayerRef.current) {
@@ -453,6 +504,12 @@ export function MediaOverlayWindow() {
     startedEntryIdRef.current = null;
     presentedEntryIdRef.current = null;
     lastReportedAspectRef.current = null;
+    lastPlayRetryMsRef.current = 0;
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartPosRef.current = null;
     autoplayBlockedRef.current = false;
     audioFocusYieldedRef.current = false;
     if (isMiniModeRef.current) {
@@ -467,7 +524,6 @@ export function MediaOverlayWindow() {
     localMutedEntryIdRef.current = null;
     setLocalMutedEntryId(null);
     setActiveVoteSkip(null);
-    setDismissedVoteSkipEntryId(null);
     setLocalVotedEntryId(null);
     setActiveClip(null);
     setPhase("idle");
@@ -487,6 +543,7 @@ export function MediaOverlayWindow() {
   function handleUnlockAudio() {
     const video = videoRef.current;
     autoplayBlockedRef.current = false;
+    lastPlayRetryMsRef.current = 0;
     setAutoplayBlocked(false);
     setPlaybackNotice(null);
     updateSyncLockState("none");
@@ -520,6 +577,7 @@ export function MediaOverlayWindow() {
       triggerSyncLockRelease(runId);
     }
     autoplayBlockedRef.current = false;
+    lastPlayRetryMsRef.current = 0;
     setAutoplayBlocked(false);
 
     const { payload, clockOffsetMs } = clip;
@@ -534,7 +592,8 @@ export function MediaOverlayWindow() {
     );
 
     if (elapsedNowMs >= effectiveDurationMs) {
-      stopAndReset(true);
+      const isPreviewClip = payload.queueEntryId.startsWith("preview:");
+      closeWithHologramExit(isPreviewClip);
       return;
     }
 
@@ -598,6 +657,10 @@ export function MediaOverlayWindow() {
             });
             return;
           }
+          if (err instanceof DOMException && err.name === "AbortError") {
+            // Fast src reload aborted this play(); onCanPlay / drift loop will resume cleanly.
+            return;
+          }
           setPlaybackNotice("Nie udało się uruchomić wideo");
         });
       };
@@ -625,20 +688,47 @@ export function MediaOverlayWindow() {
           audioRef.current.personalMaxVideoDurationSec !== null &&
           capDurationMs < payload.durationMs;
         if (expectedMs >= capDurationMs + (isPersonalCapped ? 0 : 250)) {
-          stopAndReset(true);
+          const isPreviewClip = payload.queueEntryId.startsWith("preview:");
+          closeWithHologramExit(isPreviewClip);
           return;
         }
 
         const video = videoRef.current;
-        if (!video || video.readyState < 2 || expectedMs < 0) {
+        if (!video || video.readyState < 2 || video.seeking || expectedMs < 0) {
           return;
         }
-        if (isAndroidOverlay && video.paused && !video.ended) {
-          if (!clipRef.current?.isLive) {
-            video.muted = true;
-            void video.play().catch(() => undefined);
-          } else {
-            yieldAudioFocusAndResume(video);
+        if (
+          video.paused &&
+          !video.ended &&
+          !autoplayBlockedRef.current &&
+          !isExitingRef.current
+        ) {
+          if (isAndroidOverlay) {
+            if (!clipRef.current?.isLive) {
+              video.muted = true;
+              void video.play().catch(() => undefined);
+            } else {
+              yieldAudioFocusAndResume(video);
+            }
+          } else if (Date.now() - lastPlayRetryMsRef.current >= 300) {
+            lastPlayRetryMsRef.current = Date.now();
+            const effectiveAudio = getEffectiveMediaAudio(
+              audioRef.current,
+              clipRef.current,
+              autoplayBlockedRef.current,
+              localMutedEntryIdRef.current,
+              isMiniModeRef.current,
+            );
+            applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
+            void video.play().catch((err: unknown) => {
+              if (activeRunIdRef.current !== runId) {
+                return;
+              }
+              if (isAutoplayNotAllowedError(err)) {
+                autoplayBlockedRef.current = true;
+                setAutoplayBlocked(true);
+              }
+            });
           }
           return;
         }
@@ -676,7 +766,8 @@ export function MediaOverlayWindow() {
       updateRemainingMsIfChanged(rem);
 
       if (elapsedMs >= payload.durationMs) {
-        stopAndReset(true);
+        const isPreviewClip = payload.queueEntryId.startsWith("preview:");
+        closeWithHologramExit(isPreviewClip);
       }
     }, COUNTDOWN_TICK_MS);
   }
@@ -742,7 +833,8 @@ export function MediaOverlayWindow() {
                 )
               : 0;
             if (isStarted && elapsedMs >= nextCapMs) {
-              stopAndReset(true);
+              const isPreviewClip = currentClip.payload.queueEntryId.startsWith("preview:");
+              closeWithHologramExit(isPreviewClip);
               break;
             }
             updateRemainingMsIfChanged(Math.max(0, nextCapMs - Math.max(0, elapsedMs)));
@@ -770,6 +862,7 @@ export function MediaOverlayWindow() {
         }
 
         case "prepare": {
+          clearExitAnimation();
           if (
             clipRef.current?.payload.queueEntryId === command.payload.queueEntryId
           ) {
@@ -792,7 +885,6 @@ export function MediaOverlayWindow() {
           }
           localMutedEntryIdRef.current = null;
           setLocalMutedEntryId(null);
-          setDismissedVoteSkipEntryId(null);
           setLocalVotedEntryId(null);
           setActiveVoteSkip((prev) =>
             prev?.queueEntryId === command.payload.queueEntryId ? prev : null,
@@ -943,6 +1035,7 @@ export function MediaOverlayWindow() {
         }
 
         case "start": {
+          clearExitAnimation();
           if (startedEntryIdRef.current === command.payload.queueEntryId) {
             break;
           }
@@ -966,7 +1059,6 @@ export function MediaOverlayWindow() {
             }
             localMutedEntryIdRef.current = null;
             setLocalMutedEntryId(null);
-            setDismissedVoteSkipEntryId(null);
             setLocalVotedEntryId(null);
             setActiveVoteSkip((prev) =>
               prev?.queueEntryId === command.payload.queueEntryId ? prev : null,
@@ -1078,7 +1170,13 @@ export function MediaOverlayWindow() {
         }
 
         case "stop": {
-          stopAndReset(false);
+          if (clipRef.current) {
+            const isPreviewClip =
+              clipRef.current.payload.queueEntryId.startsWith("preview:");
+            closeWithHologramExit(isPreviewClip, false);
+          } else {
+            stopAndReset(false);
+          }
           break;
         }
 
@@ -1101,7 +1199,7 @@ export function MediaOverlayWindow() {
             if (livePlayerRef.current) {
               livePlayerRef.current.finish();
             }
-            stopAndReset(true);
+            closeWithHologramExit(false);
           }
           break;
         }
@@ -1461,21 +1559,24 @@ export function MediaOverlayWindow() {
   const isLocalPreview = Boolean(
     activeClip?.payload.queueEntryId.startsWith("preview:"),
   );
+  const isOwnLiveStream = Boolean(activeClip?.isLive && activeClip.forceMuted);
   const activeClipMuted = Boolean(
     activeClip && localMutedEntryId === activeClip.payload.queueEntryId,
   );
   const matchingVoteSkip =
     activeClip &&
     !isLocalPreview &&
-    activeVoteSkip?.queueEntryId === activeClip.payload.queueEntryId
+    !activeClip.isLive &&
+    activeVoteSkip &&
+    activeVoteSkip.votes > 0 &&
+    activeVoteSkip.queueEntryId === activeClip.payload.queueEntryId
       ? activeVoteSkip
       : null;
   const showVoteSkipPopup = Boolean(
     matchingVoteSkip &&
       !isMiniMode &&
       activeClip &&
-      localVotedEntryId !== activeClip.payload.queueEntryId &&
-      dismissedVoteSkipEntryId !== activeClip.payload.queueEntryId,
+      localVotedEntryId !== activeClip.payload.queueEntryId,
   );
 
   // Expand overlay window downward by 40px (36px dock + 4px gap) when the Vote
@@ -1527,16 +1628,58 @@ export function MediaOverlayWindow() {
     ? ` is-optic${activeClip?.isLive ? " is-optic-live" : ""}`
     : "";
 
-  const handleToggleMiniMode = (event: ReactMouseEvent<HTMLElement>) => {
-    if (!activeClip) {
-      return;
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
     }
+    touchStartPosRef.current = null;
+  };
+
+  const toggleLocalClipMute = () => {
+    const currentClip = clipRef.current;
     if (
-      event.target instanceof Element &&
-      event.target.closest("button, a, input, textarea, select")
+      !currentClip ||
+      currentClip.payload.mediaType !== "video" ||
+      currentClip.isLive
     ) {
       return;
     }
+    const entryId = currentClip.payload.queueEntryId;
+    const nextMutedEntryId =
+      localMutedEntryIdRef.current === entryId ? null : entryId;
+    localMutedEntryIdRef.current = nextMutedEntryId;
+    setLocalMutedEntryId(nextMutedEntryId);
+    const effectiveAudio = getEffectiveMediaAudio(
+      audioRef.current,
+      currentClip,
+      autoplayBlockedRef.current,
+      nextMutedEntryId,
+      isMiniModeRef.current,
+    );
+    applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
+    if (livePlayerRef.current) {
+      livePlayerRef.current.setAudio(
+        effectiveAudio.volume,
+        effectiveAudio.muted,
+      );
+    }
+    if (isAndroidOverlay) {
+      void nativeBridge.notifyClipMuteToggle(currentClip.payload.clipId);
+    }
+  };
+
+  const toggleMiniMode = () => {
+    if (!activeClip) {
+      return;
+    }
+    const prevEffective = getEffectiveMediaAudio(
+      audioRef.current,
+      clipRef.current,
+      autoplayBlockedRef.current,
+      localMutedEntryIdRef.current,
+      isMiniModeRef.current,
+    );
     const nextMini = !isMiniModeRef.current;
     isMiniModeRef.current = nextMini;
     setIsMiniMode(nextMini);
@@ -1555,6 +1698,94 @@ export function MediaOverlayWindow() {
         effectiveAudio.muted,
       );
     }
+    if (
+      isAndroidOverlay &&
+      activeClip.payload.mediaType === "video" &&
+      !activeClip.isLive &&
+      prevEffective.muted !== effectiveAudio.muted
+    ) {
+      void nativeBridge.notifyClipMuteToggle(activeClip.payload.clipId);
+    }
+  };
+
+  const handleToggleMiniMode = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!activeClip) {
+      return;
+    }
+    if (
+      Date.now() - lastTouchToggleMsRef.current < 400 ||
+      Date.now() - lastLongPressMsRef.current < 600
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select")
+    ) {
+      return;
+    }
+    toggleMiniMode();
+  };
+
+  const handleStagePointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!activeClip || event.pointerType !== "touch") {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select")
+    ) {
+      return;
+    }
+    cancelLongPress();
+    touchStartPosRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      touchStartPosRef.current = null;
+      lastLongPressMsRef.current = Date.now();
+      lastTapRef.current = null;
+      toggleLocalClipMute();
+      void nativeBridge.triggerHaptic("tick");
+    }, 420);
+  };
+
+  const handleStagePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const start = touchStartPosRef.current;
+    if (!start || event.pointerType !== "touch") {
+      return;
+    }
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) {
+      cancelLongPress();
+    }
+  };
+
+  const handleStagePointerUp = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!activeClip || event.pointerType !== "touch") {
+      return;
+    }
+    cancelLongPress();
+    if (Date.now() - lastLongPressMsRef.current < 600) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select")
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const prev = lastTapRef.current;
+    if (
+      prev &&
+      now - prev.time <= 320 &&
+      Math.hypot(event.clientX - prev.x, event.clientY - prev.y) < 16
+    ) {
+      lastTapRef.current = null;
+      lastTouchToggleMsRef.current = now;
+      toggleMiniMode();
+    } else {
+      lastTapRef.current = { time: now, x: event.clientX, y: event.clientY };
+    }
   };
 
   const handleOverlayVoteSkipClick = (entryId: string) => {
@@ -1565,7 +1796,7 @@ export function MediaOverlayWindow() {
   return (
     <main
       key={playInstanceKey}
-      className={`hud-media-frame${isMiniMode ? " is-mini" : ""}`}
+      className={`hud-media-frame${isMiniMode ? " is-mini" : ""}${isExiting ? " is-exiting" : ""}`}
       data-window="overlay"
     >
       <div
@@ -1668,14 +1899,27 @@ export function MediaOverlayWindow() {
                 <button
                   type="button"
                   className="hud-preview-close-btn"
-                  onClick={() => stopAndReset(true)}
+                  onClick={() => closeWithHologramExit(true)}
                   aria-label="Zamknij podgląd"
                   title="Zamknij podgląd"
                 >
                   ×
                 </button>
               )}
-              {activeClip && !isLocalPreview && (
+              {activeClip && !isLocalPreview && isOwnLiveStream && (
+                <button
+                  type="button"
+                  className="hud-preview-close-btn"
+                  onClick={() =>
+                    handleOverlayVoteSkipClick(activeClip.payload.queueEntryId)
+                  }
+                  aria-label="Zakończ transmisję na żywo"
+                  title="Zakończ transmisję na żywo"
+                >
+                  ×
+                </button>
+              )}
+              {activeClip && !isLocalPreview && !activeClip.isLive && (
                 <>
                   {matchingVoteSkip && (
                     <span className="hud-voteskip-count" data-tauri-drag-region>
@@ -1702,6 +1946,10 @@ export function MediaOverlayWindow() {
             className="hud-media-stage"
             aria-label="Odtwarzacz overlay"
             onDoubleClick={handleToggleMiniMode}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            onPointerCancel={cancelLongPress}
             onContextMenu={(e) => {
               if (
                 activeClip &&
@@ -1709,25 +1957,10 @@ export function MediaOverlayWindow() {
                 !activeClip.isLive
               ) {
                 e.preventDefault();
-                const entryId = activeClip.payload.queueEntryId;
-                const nextMutedEntryId =
-                  localMutedEntryIdRef.current === entryId ? null : entryId;
-                localMutedEntryIdRef.current = nextMutedEntryId;
-                setLocalMutedEntryId(nextMutedEntryId);
-                const effectiveAudio = getEffectiveMediaAudio(
-                  audioRef.current,
-                  clipRef.current,
-                  autoplayBlockedRef.current,
-                  nextMutedEntryId,
-                  isMiniModeRef.current,
-                );
-                applyAudioToVideo(effectiveAudio.volume, effectiveAudio.muted);
-                if (livePlayerRef.current) {
-                  livePlayerRef.current.setAudio(
-                    effectiveAudio.volume,
-                    effectiveAudio.muted,
-                  );
+                if (Date.now() - lastLongPressMsRef.current < 600) {
+                  return;
                 }
+                toggleLocalClipMute();
               }
             }}
           >
@@ -1751,13 +1984,14 @@ export function MediaOverlayWindow() {
                     style={
                       isLiveHologram && liveGlitch && liveGlitch.kind !== "slice"
                         ? {
+                            objectFit: "contain",
                             transform:
                               liveGlitch.kind === "shear"
                                 ? `translate3d(${liveGlitch.shiftPx}px, 0, 0) skewX(${liveGlitch.skewDeg}deg)`
                                 : `translate3d(${liveGlitch.shiftPx}px, 0, 0)`,
                             opacity: liveGlitch.opacity,
                           }
-                        : undefined
+                        : { objectFit: "contain" }
                     }
                   />
                 ) : (
@@ -1801,13 +2035,40 @@ export function MediaOverlayWindow() {
                       void e.currentTarget.play().catch(() => undefined);
                     }
                   }}
+                  onCanPlay={(e) => {
+                    if (
+                      phase === "playing" &&
+                      !isExitingRef.current &&
+                      !autoplayBlockedRef.current &&
+                      e.currentTarget.paused &&
+                      !e.currentTarget.ended
+                    ) {
+                      const effectiveAudio = getEffectiveMediaAudio(
+                        audioRef.current,
+                        clipRef.current,
+                        false,
+                        localMutedEntryIdRef.current,
+                        isMiniModeRef.current,
+                      );
+                      applyAudioToVideo(
+                        effectiveAudio.volume,
+                        effectiveAudio.muted,
+                      );
+                      void e.currentTarget.play().catch((err: unknown) => {
+                        if (isAutoplayNotAllowedError(err)) {
+                          autoplayBlockedRef.current = true;
+                          setAutoplayBlocked(true);
+                        }
+                      });
+                    }
+                  }}
                   onLoadedMetadata={(e) => {
                     notifyAspectRatio(
                       e.currentTarget.videoWidth,
                       e.currentTarget.videoHeight,
                     );
                   }}
-                  onEnded={() => stopAndReset(true)}
+                  onEnded={() => closeWithHologramExit(isLocalPreview)}
                   onError={() => {
                     if (!activeClip.isLive) {
                       if (useCorsForVideo) {
@@ -1964,15 +2225,6 @@ export function MediaOverlayWindow() {
               }
             >
               TAK
-            </button>
-            <button
-              type="button"
-              className="hud-voteskip-btn hud-voteskip-btn--no"
-              onClick={() =>
-                setDismissedVoteSkipEntryId(activeClip.payload.queueEntryId)
-              }
-            >
-              NIE
             </button>
           </div>
         </div>

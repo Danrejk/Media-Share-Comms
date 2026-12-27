@@ -50,7 +50,7 @@ class RadioServiceStateTest {
     @Test
     fun clampsHudScaleSafely() {
         assertEquals(0.5f, OverlayBounds.clampHudScale(Float.NaN))
-        assertEquals(0.3f, OverlayBounds.clampHudScale(0.05f))
+        assertEquals(0.25f, OverlayBounds.clampHudScale(0.05f))
         assertEquals(1.1f, OverlayBounds.clampHudScale(2.5f))
     }
 
@@ -237,5 +237,31 @@ class RadioServiceStateTest {
                 currentValidated = true,
             ),
         )
+    }
+
+    @Test
+    fun miniModeIsStrictlySmallerAcrossAspectRatiosAtHalfHudScale() {
+        val screenW = 1080
+        val screenH = 2400
+        val density = 2.75f
+        val cases = listOf(16 to 9, 1 to 1, 9 to 16)
+        for ((aw, ah) in cases) {
+            val (fitW, fitH) = OverlayBounds.computeFittedSize(aw, ah, screenW, screenH, 0.5f)
+            val fullH = fitH + (32 * density).toInt()
+            val aspect = aw.toDouble() / ah.toDouble()
+            val (miniW, miniH) = MediaOverlayPool.computeMiniDimensionsPxFromCurrent(
+                preMiniWidthPx = fitW,
+                preMiniHeightPx = fullH,
+                aspectRatio = aspect,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                marginX = (8 * density).toInt(),
+                marginTop = (28 * density).toInt(),
+                marginBottom = (24 * density).toInt(),
+            )
+            assertEquals("mini width must be smaller for $aw:$ah", true, miniW < fitW)
+            assertEquals("mini height must be smaller for $aw:$ah", true, miniH < fullH)
+        }
     }
 }

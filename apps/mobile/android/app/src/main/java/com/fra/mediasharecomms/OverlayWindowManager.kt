@@ -36,7 +36,10 @@ class OverlayWindowManager(private val context: Context) {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-    private fun chatHeightPx(): Int = dp((340 * hudScale).toInt().coerceIn(140, 460))
+    private fun chatHeightPx(): Int {
+        val screenH = context.resources.displayMetrics.heightPixels
+        return (screenH * 0.70f).toInt().coerceAtLeast(dp(380))
+    }
     private fun toastHeightPx(): Int = dp((180 * hudScale).toInt().coerceIn(90, 260))
 
     fun setHudScale(scale: Float) = runOnMain {
@@ -116,7 +119,7 @@ class OverlayWindowManager(private val context: Context) {
     fun pushChatOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
         val wasAttached = chatSlot.isAttached()
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.BOTTOM or Gravity.END, dp(4), dp(24)))
         if (!wasAttached) {
             chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         }
@@ -126,7 +129,7 @@ class OverlayWindowManager(private val context: Context) {
     fun pushChatLiveVoice(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
         val wasAttached = chatSlot.isAttached()
-        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
+        chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.BOTTOM or Gravity.END, dp(4), dp(24)))
         if (!wasAttached) {
             chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
         }

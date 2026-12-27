@@ -95,6 +95,7 @@ export interface WsHubOptions {
   logger?: WsLoggerLike;
   now?: () => number;
   authTimeoutMs?: number;
+  offlineGraceMs?: number;
   mediaStorageDir?: string;
   mediaRetentionHours?: number;
 }
@@ -236,6 +237,7 @@ export class WsHub implements WsHubCoordinator {
   private readonly logger: WsLoggerLike | undefined;
   private readonly now: () => number;
   private readonly authTimeoutMs: number;
+  private readonly offlineGraceMs: number;
   private readonly mediaStorageDir: string | undefined;
   private readonly mediaRetentionHours: number;
   private publishedAtIso: string;
@@ -245,6 +247,10 @@ export class WsHub implements WsHubCoordinator {
   private readonly allConnections = new Set<ClientConnection>();
   private readonly userConnections = new Map<string, Set<ClientConnection>>();
   private readonly userPresence = new Map<string, ActivePresenceStatus>();
+  private readonly pendingOfflineTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
   private readonly userLastNudgeAtMs = new Map<string, number>();
   private readonly userLastSignalAtMs = new Map<string, number>();
   private readonly userSubscribeSendTimes = new Map<string, number[]>();
@@ -278,6 +284,7 @@ export class WsHub implements WsHubCoordinator {
     this.now = options.now ?? (() => Date.now());
     this.presenceFlapGuard = new PresenceFlapGuard({ now: this.now });
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+    this.offlineGraceMs = Math.max(0, options.offlineGraceMs ?? 0);
     this.mediaStorageDir = options.mediaStorageDir;
     this.mediaRetentionHours = options.mediaRetentionHours ?? 24;
     this.publishedAtIso = new Date(this.now()).toISOString();
@@ -479,7 +486,7 @@ export class WsHub implements WsHubCoordinator {
 
   getRoomVoteSkipState(roomId: string): VoteSkipState | null {
     const active = this.getLatestRoomPlayback(roomId);
-    if (!active) {
+    if (!active || active.voteSkipVoters.size === 0) {
       return null;
     }
     return {
@@ -1225,6 +1232,11 @@ export class WsHub implements WsHubCoordinator {
     this.events.off("media:enqueued", this.onMediaEnqueuedListener);
     this.events.off("media:deleted", this.onMediaDeletedListener);
 
+    for (const timer of this.pendingOfflineTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingOfflineTimers.clear();
+
     for (const roomMap of this.roomPlayback.values()) {
       for (const active of roomMap.values()) {
         this.clearRoomPlaybackTimers(active);
@@ -1433,6 +1445,12 @@ export class WsHub implements WsHubCoordinator {
 
     const existingConns = this.userConnections.get(user.id);
     const wasOffline = !existingConns || existingConns.size === 0;
+    const pendingOfflineTimer = this.pendingOfflineTimers.get(user.id);
+    const reconnectedWithinGrace = pendingOfflineTimer !== undefined;
+    if (pendingOfflineTimer !== undefined) {
+      clearTimeout(pendingOfflineTimer);
+      this.pendingOfflineTimers.delete(user.id);
+    }
 
     conn.user = user;
     conn.sessionId = session.sessionId;
@@ -1445,7 +1463,9 @@ export class WsHub implements WsHubCoordinator {
       this.userConnections.set(user.id, new Set([conn]));
     }
 
-    if (wasOffline) {
+    if (wasOffline && !reconnectedWithinGrace) {
+      this.userPresence.set(user.id, "online");
+    } else if (wasOffline && !this.userPresence.has(user.id)) {
       this.userPresence.set(user.id, "online");
     }
 
@@ -1495,7 +1515,8 @@ export class WsHub implements WsHubCoordinator {
       }
     }
 
-    const audioDecision = wasOffline
+    const notifyOnlineToast = wasOffline && !reconnectedWithinGrace;
+    const audioDecision = notifyOnlineToast
       ? this.presenceFlapGuard.evaluate(user.id)
       : { muteSound: false, muteTts: false };
 
@@ -1507,11 +1528,11 @@ export class WsHub implements WsHubCoordinator {
         status: this.getUserPresence(user.id),
         roomId: joinedRoomIds[0] ?? null,
         roomIds: joinedRoomIds,
-        notifyToast: wasOffline,
+        notifyToast: notifyOnlineToast,
         muteSound: audioDecision.muteSound,
         muteTts: audioDecision.muteTts,
       },
-      wasOffline ? user.id : undefined,
+      notifyOnlineToast ? user.id : undefined,
     );
   }
 
@@ -2672,33 +2693,27 @@ export class WsHub implements WsHubCoordinator {
       userSet.delete(conn);
       if (userSet.size === 0) {
         this.userConnections.delete(user.id);
-        this.userPresence.delete(user.id);
-        this.pruneRateLimitStateForUser(user.id);
-        if (!this.shuttingDown) {
-          for (const previousRoomId of previousRoomIds) {
-            void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(
-              () => {
-                // Ignore secondary cleanup errors
-              },
-            );
-            void this.broadcastRoomState(previousRoomId).catch(() => {
-              // Ignore secondary room state refresh errors
-            });
+        if (this.shuttingDown) {
+          this.userPresence.delete(user.id);
+          this.pruneRateLimitStateForUser(user.id);
+        } else if (this.offlineGraceMs > 0) {
+          const existingTimer = this.pendingOfflineTimers.get(user.id);
+          if (existingTimer !== undefined) {
+            clearTimeout(existingTimer);
           }
-          const audioDecision = this.presenceFlapGuard.evaluate(user.id);
-          this.broadcastPresenceUpdate(
-            {
-              userId: user.id,
-              username: user.username,
-              status: "offline",
-              roomId: null,
-              roomIds: [],
-              notifyToast: true,
-              muteSound: audioDecision.muteSound,
-              muteTts: audioDecision.muteTts,
-            },
-            user.id,
-          );
+          const timer = setTimeout(() => {
+            this.pendingOfflineTimers.delete(user.id);
+            if (
+              this.shuttingDown ||
+              (this.userConnections.get(user.id)?.size ?? 0) > 0
+            ) {
+              return;
+            }
+            this.finalizeUserOffline(user, previousRoomIds);
+          }, this.offlineGraceMs);
+          this.pendingOfflineTimers.set(user.id, timer);
+        } else {
+          this.finalizeUserOffline(user, previousRoomIds);
         }
       } else if (previousRoomIds.length > 0 && !this.shuttingDown) {
         let leftAnyRoomCompletely = false;
@@ -2757,6 +2772,33 @@ export class WsHub implements WsHubCoordinator {
       clearTimeout(active.endTimer);
       active.endTimer = null;
     }
+  }
+
+  private finalizeUserOffline(user: UserPublic, previousRoomIds: string[]): void {
+    this.userPresence.delete(user.id);
+    this.pruneRateLimitStateForUser(user.id);
+    for (const previousRoomId of previousRoomIds) {
+      void this.reconcileVoteSkipForRoom(previousRoomId, user.id).catch(() => {
+        // Ignore secondary cleanup errors
+      });
+      void this.broadcastRoomState(previousRoomId).catch(() => {
+        // Ignore secondary room state refresh errors
+      });
+    }
+    const audioDecision = this.presenceFlapGuard.evaluate(user.id);
+    this.broadcastPresenceUpdate(
+      {
+        userId: user.id,
+        username: user.username,
+        status: "offline",
+        roomId: null,
+        roomIds: [],
+        notifyToast: true,
+        muteSound: audioDecision.muteSound,
+        muteTts: audioDecision.muteTts,
+      },
+      user.id,
+    );
   }
 
   private broadcastPresenceUpdate(
@@ -3313,14 +3355,22 @@ export class WsHub implements WsHubCoordinator {
     roomId: string,
     message: ServerWsMessage,
     excludeConn?: ClientConnection,
+    options?: { maxBufferedBytes?: number },
   ): void {
     const conns = this.roomConnections.get(roomId);
     if (!conns || conns.size === 0) {
       return;
     }
+    const maxBufferedBytes = options?.maxBufferedBytes;
     const encoded = JSON.stringify(message);
     for (const conn of conns) {
       if (excludeConn !== undefined && conn === excludeConn) {
+        continue;
+      }
+      if (
+        maxBufferedBytes !== undefined &&
+        (conn.socket.bufferedAmount ?? 0) > maxBufferedBytes
+      ) {
         continue;
       }
       this.sendRaw(conn, encoded);

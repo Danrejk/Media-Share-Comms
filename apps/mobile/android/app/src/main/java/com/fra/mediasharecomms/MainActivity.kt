@@ -2,9 +2,12 @@ package com.fra.mediasharecomms
 
 import android.app.Activity
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -43,20 +46,36 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        isActivityAlive = true
         registerPlugin(RadioBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_NOTIFICATION
         activityRef = WeakReference(this)
         configureWebView()
         handleShareIntent(intent)
         handlePreviewIntent(intent)
+        // Make-before-break handoff: keep HeadlessRadioHost connected until
+        // MainActivity's JS reports ready via updateRadioService (with a 6s fallback).
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (isActivityAlive) {
+                RadioForegroundService.stopHeadlessHost()
+            }
+        }, 6_000L)
     }
 
     override fun onDestroy() {
         isActivityResumed = false
+        isActivityAlive = false
         if (activityRef?.get() === this) {
             activityRef = null
         }
+        val shouldKeepHeadless =
+            RadioForegroundService.isRunning &&
+                RadioForegroundService.currentState.mode != RadioMode.OFF
         super.onDestroy()
+        if (shouldKeepHeadless) {
+            RadioForegroundService.startHeadlessHostIfNeeded(applicationContext)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -204,6 +223,10 @@ class MainActivity : BridgeActivity() {
 
         @Volatile
         var isActivityResumed: Boolean = false
+            private set
+
+        @Volatile
+        var isActivityAlive: Boolean = false
             private set
 
         fun ensureWebViewTimersActive() {

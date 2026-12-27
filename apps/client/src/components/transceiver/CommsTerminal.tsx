@@ -61,6 +61,8 @@ export const CommsTerminal = memo(function CommsTerminal({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const prevRoomIdRef = useRef<string | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [progressRatio, setProgressRatio] = useState(0);
 
@@ -75,38 +77,26 @@ export const CommsTerminal = memo(function CommsTerminal({
     container.scrollTop = container.scrollHeight;
   }, []);
 
-  // Depend on the last message id as well as length: once the room history hits
-  // CHAT_ROOM_HISTORY_LIMIT, a new message shifts the array but keeps the same
-  // length. Scroll after layout and again on the next frames because WebKitGTK
-  // may relayout new messages/avatars asynchronously.
+  // Scroll to bottom strictly on room switch or when a new message arrives.
+  // Never re-scroll on resize/re-render so manual scrolling is never interrupted.
   useLayoutEffect(() => {
-    scrollToBottom();
-    let secondRaf = 0;
-    const firstRaf = window.requestAnimationFrame(() => {
-      scrollToBottom();
-      secondRaf = window.requestAnimationFrame(scrollToBottom);
-    });
-    return () => {
-      window.cancelAnimationFrame(firstRaf);
-      if (secondRaf !== 0) {
-        window.cancelAnimationFrame(secondRaf);
-      }
-    };
-  }, [lastMessageId, messages.length, activeRoom?.id, scrollToBottom]);
+    const currentRoomId = activeRoom?.id ?? null;
+    const roomChanged = prevRoomIdRef.current !== currentRoomId;
+    const newMessageArrived =
+      lastMessageId !== null && lastMessageId !== prevLastMessageIdRef.current;
 
-  // Catch late layout growth (loaded avatars, wrapped text) while new content
-  // is appended so the newest message stays visible at the bottom.
-  useEffect(() => {
-    const content = contentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") {
+    prevRoomIdRef.current = currentRoomId;
+    prevLastMessageIdRef.current = lastMessageId;
+
+    if (!roomChanged && !newMessageArrived) {
       return;
     }
-    const observer = new ResizeObserver(() => {
-      scrollToBottom();
-    });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [scrollToBottom]);
+    scrollToBottom();
+    const rafId = window.requestAnimationFrame(scrollToBottom);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [lastMessageId, activeRoom?.id, scrollToBottom]);
 
   useEffect(() => {
     return () => {

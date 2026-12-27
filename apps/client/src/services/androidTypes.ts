@@ -83,6 +83,24 @@ export interface RadioBridgeNativePlugin {
   pushSubscribeOverlay(options: { payload: unknown }): Promise<void>;
   hideSubscribeOverlay(): Promise<void>;
   setOverlayScale?(options: { scale: number }): Promise<void>;
+  playNotificationEffect?(options: { assetPath: string; volume: number }): Promise<void>;
+  playNotificationTrack?(options: {
+    trackId: string;
+    url: string;
+    volume: number;
+    muted: boolean;
+    startMs?: number;
+    clipId?: string;
+  }): Promise<void>;
+  updateNotificationTrack?(options: {
+    trackId: string;
+    volume?: number;
+    muted?: boolean;
+    seekMs?: number;
+    playbackRate?: number;
+  }): Promise<void>;
+  stopNotificationTrack?(options: { trackId: string }): Promise<void>;
+  stopAllNotificationTracks?(): Promise<void>;
   checkPlayUpdate?(): Promise<AndroidPlayUpdateStatus>;
   startPlayUpdate?(options: { immediate?: boolean }): Promise<{ started: boolean; reason?: string }>;
   openPlayStoreListing?(): Promise<{ opened: boolean }>;
@@ -106,6 +124,28 @@ declare global {
       notifyClipMuteToggle?: (mediaId: string) => void;
       notifyOverlayVoteSkip?: (queueEntryId: string) => void;
       resizeOverlay?: (width: number, height: number) => void;
+      setOverlayMiniMode?: (enabled: boolean, widthDp: number, heightDp: number) => void;
+    };
+    __MSC_BG_RADIO__?: {
+      checkOverlayPermission: () => boolean;
+      updateRadioService: (json: string) => void;
+      postNotification: (json: string) => void;
+      triggerHaptic: (style: string) => void;
+      showOverlay: (json: string) => void;
+      hideOverlay: (expectedQueueEntryId: string) => void;
+      sendOverlayCommand: (json: string) => void;
+      pushChatOverlay: (json: string) => void;
+      hideChatOverlay: () => void;
+      pushChatLiveVoice: (json: string) => void;
+      pushToastOverlay: (json: string) => void;
+      hideToastOverlay: () => void;
+      pushSubscribeOverlay: (json: string) => void;
+      hideSubscribeOverlay: () => void;
+      playNotificationEffect: (assetPath: string, volume: number) => void;
+      playNotificationTrack: (trackId: string, url: string, volume: number, muted: boolean, startMs: number, clipId: string) => void;
+      updateNotificationTrack: (json: string) => void;
+      stopNotificationTrack: (trackId: string) => void;
+      stopAllNotificationTracks: () => void;
     };
   }
 }

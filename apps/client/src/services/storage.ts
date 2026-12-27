@@ -35,6 +35,7 @@ const STORAGE_KEYS = {
   androidHudScale: "msc:androidHudScale",
   androidShareAutoSend: "msc:android-share-auto-send",
   personalMaxVideoDurationSec: "msc:personalMaxVideoDurationSec",
+  systemOnlineAnnouncedUser: "msc_system_online_announced_user",
 } as const;
 
 export const MIN_PERSONAL_VIDEO_DURATION_SEC = 5;
@@ -47,7 +48,7 @@ export const DEFAULT_UI_SCALE = 1.0;
 export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
 export const DEFAULT_ANDROID_HUD_SCALE = 0.5;
-export const MIN_ANDROID_HUD_SCALE = 0.3;
+export const MIN_ANDROID_HUD_SCALE = 0.25;
 export const MAX_ANDROID_HUD_SCALE = 1.1;
 
 export interface SavedCredentials {
@@ -672,4 +673,17 @@ export function savePersonalMaxVideoDurationSec(sec: number | null): void {
     STORAGE_KEYS.personalMaxVideoDurationSec,
     String(clampPersonalMaxVideoDurationSec(sec)),
   );
+}
+
+export function loadSystemOnlineAnnouncedUser(): string | null {
+  const raw = safeGetItem(STORAGE_KEYS.systemOnlineAnnouncedUser);
+  return raw && raw.trim().length > 0 ? raw : null;
+}
+
+export function saveSystemOnlineAnnouncedUser(userId: string | null): void {
+  if (!userId) {
+    safeRemoveItem(STORAGE_KEYS.systemOnlineAnnouncedUser);
+    return;
+  }
+  safeSetItem(STORAGE_KEYS.systemOnlineAnnouncedUser, userId);
 }

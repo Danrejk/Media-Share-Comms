@@ -354,3 +354,25 @@ export class LiveMsePlayer {
     }
   }
 }
+
+export function handleOverlayCloseOrVoteSkip(params: {
+  queueEntryId: string;
+  isOwnLiveVideo: boolean;
+  isActiveLiveVideo: boolean;
+  stopOwnLiveVideo: (streamId: string) => boolean;
+  fallbackLiveStop: (streamId: string) => void;
+  voteSkip: (queueEntryId: string) => void;
+}): "stopped_own_live" | "ignored_remote_live" | "vote_skip" {
+  if (params.isOwnLiveVideo) {
+    const stopped = params.stopOwnLiveVideo(params.queueEntryId);
+    if (!stopped) {
+      params.fallbackLiveStop(params.queueEntryId);
+    }
+    return "stopped_own_live";
+  }
+  if (params.isActiveLiveVideo) {
+    return "ignored_remote_live";
+  }
+  params.voteSkip(params.queueEntryId);
+  return "vote_skip";
+}

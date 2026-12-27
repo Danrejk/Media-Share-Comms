@@ -34,6 +34,7 @@ class RadioForegroundService : Service() {
         override fun run() {
             if (!isRunning) return
             MainActivity.ensureWebViewTimersActive()
+            headlessHost?.ensureActive()
             heartbeatHandler.postDelayed(this, WEBVIEW_HEARTBEAT_INTERVAL_MS)
         }
     }
@@ -90,6 +91,15 @@ class RadioForegroundService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Android calls onTaskRemoved BEFORE MainActivity.onDestroy() flips
+        // isActivityAlive = false, so force-start the headless WebView host.
+        if (isRunning && currentState.mode != RadioMode.OFF) {
+            startHeadlessHostIfNeeded(applicationContext, force = true)
+        }
+    }
+
     override fun onDestroy() {
         isRunning = false
         currentState = RadioServiceState(active = false, mode = RadioMode.OFF)
@@ -97,6 +107,8 @@ class RadioForegroundService : Service() {
         stopHeartbeat()
         unregisterNetworkCallback()
         unregisterScreenReceiver()
+        stopHeadlessHost()
+        AndroidNotificationAudioPlayer.stopAll()
         overlays?.destroyAll()
         overlays = null
         releaseLocks()
@@ -324,6 +336,28 @@ class RadioForegroundService : Service() {
             private set
 
         @Volatile
+        private var headlessHost: HeadlessRadioHost? = null
+
+        fun activeHeadlessWebView(): android.webkit.WebView? = headlessHost?.webView
+
+        @Synchronized
+        fun startHeadlessHostIfNeeded(context: Context, force: Boolean = false) {
+            if (!isRunning || currentState.mode == RadioMode.OFF || (!force && MainActivity.isActivityAlive)) {
+                return
+            }
+            val host = headlessHost ?: HeadlessRadioHost(context.applicationContext).also {
+                headlessHost = it
+            }
+            host.start()
+        }
+
+        @Synchronized
+        fun stopHeadlessHost() {
+            headlessHost?.stop()
+            headlessHost = null
+        }
+
+        @Volatile
         private var lastNotifiedState: RadioServiceState? = null
 
         internal fun shouldUpdateForegroundNotification(
@@ -372,6 +406,7 @@ class RadioForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            stopHeadlessHost()
             overlays?.destroyAll()
             context.stopService(Intent(context, RadioForegroundService::class.java))
         }

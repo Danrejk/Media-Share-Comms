@@ -14,6 +14,8 @@ import call3Url from "../assets/sounds/fnaf-3-phone-call.mp3";
 import subscribeUrl from "../assets/sounds/subscribe.mp3";
 import volumeClickUrl from "../assets/sounds/volume-click.mp3";
 import { loadDefaultAudioOutputId } from "./storage";
+import { isAndroidRuntime } from "./platform";
+import { androidBridge } from "./androidBridge";
 
 // TODO: gdy dodasz plik ptt.mp3 do apps/client/src/assets/sounds/, odkomentuj poniższą linię i usuń fallback:
 // import pttUrl from "../assets/sounds/ptt.mp3";
@@ -343,6 +345,11 @@ export class SoundEffectsEngine {
       return Promise.resolve();
     }
 
+    if (isAndroidRuntime() && androidBridge.hasNotificationEffect()) {
+      const vol = clamp01(this.sfxVolume * gainScale);
+      return androidBridge.playNotificationEffect(SOUND_EFFECT_ASSETS[id], vol);
+    }
+
     const ctx = this.getContext();
     if (!ctx) {
       return this.playHtmlAudio(id, gainScale);
@@ -434,6 +441,14 @@ export class SoundEffectsEngine {
       this.sfxVolume <= 0.001
         ? 0.28
         : clamp01(Math.max(0.28, this.sfxVolume * 0.7));
+
+    if (isAndroidRuntime() && androidBridge.hasNotificationEffect()) {
+      void androidBridge.playNotificationEffect(
+        SOUND_EFFECT_ASSETS.volumeClick,
+        effectiveGain,
+      );
+      return;
+    }
 
     const ctx = this.getContext(true);
     if (!ctx) {

@@ -1,5 +1,6 @@
 import type { PlaybackPayload } from "@media-share/shared";
 import { isAndroidOverlayWebview, isAndroidRuntime } from "./platform";
+import { androidBridge } from "./androidBridge";
 import {
   loadAudioSettings,
   loadAuthToken,
@@ -62,7 +63,7 @@ export interface MixerAudioContext {
 
 export interface AndroidOverlayAudioMixerDeps {
   isEnabled?: () => boolean;
-  createAudioElement?: () => MixerAudioElement | null;
+  createAudioElement?: (clipId?: string) => MixerAudioElement | null;
   getAudioContext?: () => MixerAudioContext | null;
   resolveUrl?: (rawMediaUrl: string) => string;
   loadInitialAudio?: () => MixerAudioState;
@@ -125,11 +126,150 @@ const getEffectiveTrackDurationMs = (
  * the single Main WebView so Chromium mixes them polyphonically under one
  * AudioFocusDelegate while muted overlay WebViews render smoothly at 60 FPS.
  */
+let nativeMixerTrackSeq = 0;
+
+function createNativeNotificationMixerElement(clipId?: string): MixerAudioElement {
+  nativeMixerTrackSeq += 1;
+  const trackId = `overlay_mix_${nativeMixerTrackSeq}`;
+  let src = "";
+  let preload = "none";
+  let volume = 1;
+  let muted = false;
+  let currentTime = 0;
+  let playbackRate = 1;
+  let paused = true;
+  let startedNative = false;
+  let lastSyncMs = 0;
+
+  const syncTime = () => {
+    if (!paused && startedNative) {
+      const nowMs = Date.now();
+      const deltaSec = Math.max(0, (nowMs - lastSyncMs) / 1000) * playbackRate;
+      currentTime += deltaSec;
+      lastSyncMs = nowMs;
+    }
+  };
+
+  return {
+    get src() {
+      return src;
+    },
+    set src(value: string) {
+      src = value;
+    },
+    get preload() {
+      return preload;
+    },
+    set preload(value: string) {
+      preload = value;
+    },
+    get volume() {
+      return volume;
+    },
+    set volume(value: number) {
+      volume = Math.max(0, Math.min(1, value));
+      if (startedNative) {
+        void androidBridge.updateNotificationTrack({ trackId, volume, muted });
+      }
+    },
+    get muted() {
+      return muted;
+    },
+    set muted(value: boolean) {
+      muted = Boolean(value);
+      if (startedNative) {
+        void androidBridge.updateNotificationTrack({ trackId, volume, muted });
+      }
+    },
+    get currentTime() {
+      syncTime();
+      return currentTime;
+    },
+    set currentTime(value: number) {
+      currentTime = Math.max(0, Number.isFinite(value) ? value : 0);
+      lastSyncMs = Date.now();
+      if (startedNative) {
+        void androidBridge.updateNotificationTrack({
+          trackId,
+          seekMs: Math.round(currentTime * 1000),
+        });
+      }
+    },
+    get playbackRate() {
+      return playbackRate;
+    },
+    set playbackRate(value: number) {
+      syncTime();
+      playbackRate = value;
+      if (startedNative) {
+        void androidBridge.updateNotificationTrack({ trackId, playbackRate: value });
+      }
+    },
+    readyState: 2,
+    get paused() {
+      return paused;
+    },
+    ended: false,
+    onended: null,
+    async play() {
+      if (!src) return;
+      paused = false;
+      lastSyncMs = Date.now();
+      if (!startedNative) {
+        startedNative = true;
+        await androidBridge.playNotificationTrack({
+          trackId,
+          url: src,
+          volume,
+          muted,
+          startMs: Math.round(currentTime * 1000),
+          ...(clipId ? { clipId } : {}),
+        });
+      } else {
+        await androidBridge.updateNotificationTrack({
+          trackId,
+          volume,
+          muted,
+          seekMs: Math.round(currentTime * 1000),
+          playbackRate,
+        });
+      }
+    },
+    pause() {
+      syncTime();
+      paused = true;
+      if (startedNative) {
+        startedNative = false;
+        void androidBridge.stopNotificationTrack(trackId);
+      }
+    },
+    removeAttribute(name: string) {
+      if (name === "src") {
+        src = "";
+      }
+    },
+    load() {
+      if (startedNative) {
+        startedNative = false;
+        paused = true;
+        void androidBridge.stopNotificationTrack(trackId);
+      }
+    },
+  };
+}
+
 export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDeps = {}) {
   const isEnabled = deps.isEnabled ?? (() => isAndroidRuntime() && !isAndroidOverlayWebview());
   const createAudioElement =
     deps.createAudioElement ??
-    (() => (typeof Audio === "function" ? (new Audio() as unknown as MixerAudioElement) : null));
+    (() => {
+      return (clipId?: string) => {
+        if (isAndroidRuntime() && androidBridge.hasNotificationAudio()) {
+          return createNativeNotificationMixerElement(clipId);
+        }
+        return typeof Audio === "function" ? (new Audio() as unknown as MixerAudioElement) : null;
+      };
+    })();
   const getAudioContext = deps.getAudioContext ?? (() => null);
   const resolveUrl = deps.resolveUrl ?? defaultResolveUrl;
   const loadInitialAudio = deps.loadInitialAudio ?? defaultLoadInitialAudio;
@@ -213,7 +353,7 @@ export function createAndroidOverlayAudioMixer(deps: AndroidOverlayAudioMixerDep
       if (oldestKey === undefined) break;
       stop(oldestKey);
     }
-    const audio = createAudioElement();
+    const audio = createAudioElement(payload.clipId);
     if (!audio) return null;
     const state = getAudioState();
     audio.preload = isTrackMuted(payload, state) ? "none" : "auto";

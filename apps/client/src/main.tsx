@@ -148,6 +148,17 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "bg-radio") {
+    document.documentElement.classList.add("msc-window-hidden");
+    const { App } = await import("./App");
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    return;
+  }
+
   void setupMainWindowVisibilityClass();
 
   const [, , , , , { App }] = await Promise.all([

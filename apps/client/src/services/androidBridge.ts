@@ -25,11 +25,99 @@ export type {
 };
 export { computeAndroidRadioMode, subscribeAndroidEvent };
 
+function getHeadlessPluginAdapter(): RadioBridgeNativePlugin | null {
+  const host = typeof window !== "undefined" ? window.__MSC_BG_RADIO__ : undefined;
+  if (!host) {
+    return null;
+  }
+  const noop = async () => undefined;
+  return {
+    async checkOverlayPermission() {
+      return { granted: Boolean(host.checkOverlayPermission()) };
+    },
+    requestOverlayPermission: noop,
+    requestRuntimePermissions: noop,
+    openBatterySettings: noop,
+    async startRadioService(state) {
+      host.updateRadioService(JSON.stringify(state));
+    },
+    async updateRadioService(state) {
+      host.updateRadioService(JSON.stringify(state));
+    },
+    stopRadioService: noop,
+    async postNotification(payload) {
+      host.postNotification(JSON.stringify(payload));
+    },
+    async triggerHaptic(options) {
+      host.triggerHaptic(options.style);
+    },
+    async consumePendingShare() {
+      return { share: null };
+    },
+    async showOverlay(options) {
+      host.showOverlay(JSON.stringify(options.payload));
+    },
+    async hideOverlay(options) {
+      host.hideOverlay(options.expectedQueueEntryId ?? "");
+    },
+    moveOverlayBy: noop,
+    resizeOverlay: noop,
+    async sendOverlayCommand(options) {
+      host.sendOverlayCommand(JSON.stringify(options.command));
+    },
+    notifyOverlayPresented: noop,
+    notifyClipMuteToggle: noop,
+    async pushChatOverlay(options) {
+      host.pushChatOverlay(JSON.stringify(options.payload));
+    },
+    async hideChatOverlay() {
+      host.hideChatOverlay();
+    },
+    async pushChatLiveVoice(options) {
+      host.pushChatLiveVoice(JSON.stringify(options.payload));
+    },
+    async pushToastOverlay(options) {
+      host.pushToastOverlay(JSON.stringify(options.payload));
+    },
+    async hideToastOverlay() {
+      host.hideToastOverlay();
+    },
+    async pushSubscribeOverlay(options) {
+      host.pushSubscribeOverlay(JSON.stringify(options.payload));
+    },
+    async hideSubscribeOverlay() {
+      host.hideSubscribeOverlay();
+    },
+    async playNotificationEffect(options) {
+      host.playNotificationEffect(options.assetPath, options.volume);
+    },
+    async playNotificationTrack(options) {
+      host.playNotificationTrack(
+        options.trackId,
+        options.url,
+        options.volume,
+        options.muted,
+        options.startMs ?? 0,
+        options.clipId ?? "",
+      );
+    },
+    async updateNotificationTrack(options) {
+      host.updateNotificationTrack(JSON.stringify(options));
+    },
+    async stopNotificationTrack(options) {
+      host.stopNotificationTrack(options.trackId);
+    },
+    async stopAllNotificationTracks() {
+      host.stopAllNotificationTracks();
+    },
+  };
+}
+
 function getPlugin(): RadioBridgeNativePlugin | null {
   if (typeof window === "undefined") {
     return null;
   }
-  return window.Capacitor?.Plugins?.RadioBridge ?? null;
+  return window.Capacitor?.Plugins?.RadioBridge ?? getHeadlessPluginAdapter();
 }
 
 export const androidBridge = {
@@ -189,6 +277,11 @@ export const androidBridge = {
   },
 
   async setOverlayMiniMode(enabled: boolean, width?: number, height?: number): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.setOverlayMiniMode) {
+      host.setOverlayMiniMode(Boolean(enabled), width ?? -1, height ?? -1);
+      return;
+    }
     await getPlugin()?.setOverlayMiniMode?.({
       enabled,
       ...(width !== undefined ? { width } : {}),
@@ -226,6 +319,47 @@ export const androidBridge = {
 
   async setOverlayScale(scale: number): Promise<void> {
     await getPlugin()?.setOverlayScale?.({ scale });
+  },
+
+  hasNotificationAudio(): boolean {
+    return typeof getPlugin()?.playNotificationTrack === "function";
+  },
+
+  hasNotificationEffect(): boolean {
+    return typeof getPlugin()?.playNotificationEffect === "function";
+  },
+
+  async playNotificationEffect(assetPath: string, volume: number): Promise<void> {
+    await getPlugin()?.playNotificationEffect?.({ assetPath, volume });
+  },
+
+  async playNotificationTrack(params: {
+    trackId: string;
+    url: string;
+    volume: number;
+    muted: boolean;
+    startMs?: number;
+    clipId?: string;
+  }): Promise<void> {
+    await getPlugin()?.playNotificationTrack?.(params);
+  },
+
+  async updateNotificationTrack(params: {
+    trackId: string;
+    volume?: number;
+    muted?: boolean;
+    seekMs?: number;
+    playbackRate?: number;
+  }): Promise<void> {
+    await getPlugin()?.updateNotificationTrack?.(params);
+  },
+
+  async stopNotificationTrack(trackId: string): Promise<void> {
+    await getPlugin()?.stopNotificationTrack?.({ trackId });
+  },
+
+  async stopAllNotificationTracks(): Promise<void> {
+    await getPlugin()?.stopAllNotificationTracks?.();
   },
 
   async checkPlayUpdate(): Promise<AndroidPlayUpdateStatus> {

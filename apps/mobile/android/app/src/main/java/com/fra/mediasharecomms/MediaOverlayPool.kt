@@ -23,6 +23,8 @@ class MediaOverlayPool(
         val slot: OverlaySlot,
         var lastAspect: Pair<Int, Int>,
         val slotIndex: Int,
+        var clipId: String = "",
+        var userMuted: Boolean = false,
         var userMoved: Boolean = false,
         var miniMode: Boolean = false,
         var preMiniSize: Pair<Int, Int>? = null,
@@ -62,8 +64,12 @@ class MediaOverlayPool(
         if (!canDraw()) return@runOnMain
         val parsed = runCatching { JSONObject(payloadJson) }.getOrNull()
         val entryId = parsed?.optString("queueEntryId").orEmpty().ifBlank { "default" }
+        val clipId = parsed?.optString("clipId").orEmpty()
         val wasAttached = entries.containsKey(entryId)
         val entry = ensureEntry(entryId, hudScale)
+        if (clipId.isNotBlank()) {
+            entry.clipId = clipId
+        }
         val command = JSONObject()
             .put("type", "prepare")
             .put("payload", parsed ?: JSONObject())
@@ -105,6 +111,9 @@ class MediaOverlayPool(
         }
         val removed = entries.remove(expectedQueueEntryId)
         if (removed != null) {
+            if (removed.clipId.isNotBlank()) {
+                AndroidNotificationAudioPlayer.clearClipMuted(removed.clipId)
+            }
             val stopCmd = JSONObject().put("type", "stop").toString()
             removed.slot.dispatchIfReady("overlay:command", stopCmd)
             removed.slot.destroy()
@@ -178,17 +187,33 @@ class MediaOverlayPool(
                 entry.preMiniSize = params.width to params.height
                 entry.miniMode = true
             }
+            val (preW, preH) = entry.preMiniSize ?: (params.width to params.height)
             val density = context.resources.displayMetrics.density
-            val (miniW, miniH) = computeMiniDimensionsPx(
-                widthDp = widthDp,
-                heightDp = heightDp,
-                density = density,
-                screenW = screenW,
-                screenH = screenH,
-                marginX = marginX(),
-                marginTop = marginTop(),
-                marginBottom = marginBottom(),
-            )
+            val (miniW, miniH) = if (widthDp != null && widthDp > 0 && heightDp != null && heightDp > 0) {
+                computeMiniDimensionsPx(
+                    widthDp = widthDp,
+                    heightDp = heightDp,
+                    density = density,
+                    screenW = screenW,
+                    screenH = screenH,
+                    marginX = marginX(),
+                    marginTop = marginTop(),
+                    marginBottom = marginBottom(),
+                )
+            } else {
+                val aspect = entry.lastAspect.first.toDouble() / entry.lastAspect.second.coerceAtLeast(1).toDouble()
+                computeMiniDimensionsPxFromCurrent(
+                    preMiniWidthPx = preW,
+                    preMiniHeightPx = preH,
+                    aspectRatio = aspect,
+                    density = density,
+                    screenW = screenW,
+                    screenH = screenH,
+                    marginX = marginX(),
+                    marginTop = marginTop(),
+                    marginBottom = marginBottom(),
+                )
+            }
             params.width = miniW
             params.height = miniH
         } else {
@@ -206,6 +231,9 @@ class MediaOverlayPool(
 
         params.x = OverlayBounds.clampRange(params.x, params.width, screenW, marginX(), marginX())
         params.y = OverlayBounds.clampRange(params.y, params.height, screenH, marginTop(), marginBottom())
+        if (entry.clipId.isNotBlank()) {
+            AndroidNotificationAudioPlayer.setClipMuted(entry.clipId, entry.userMuted || entry.miniMode)
+        }
         // Intentionally do NOT persist mini-mode size or adjusted position in OverlayPrefs.
         try {
             windowManager.updateViewLayout(view, params)
@@ -251,6 +279,9 @@ class MediaOverlayPool(
 
     fun destroyAll() = runOnMain {
         for (entry in entries.values) {
+            if (entry.clipId.isNotBlank()) {
+                AndroidNotificationAudioPlayer.clearClipMuted(entry.clipId)
+            }
             entry.slot.destroy()
         }
         entries.clear()
@@ -310,7 +341,20 @@ class MediaOverlayPool(
                 RadioBridgePlugin.emitRawEvent("overlay:presented", JSONObject().put("queueEntryId", queueEntryId).toString())
             }
             override fun onClipMuteToggle(mediaId: String) {
-                RadioBridgePlugin.emitRawEvent("overlay:clip_mute_toggle", JSONObject().put("mediaId", mediaId).toString())
+                mainHandler.post {
+                    val entry = entries[entryId]
+                    if (entry != null) {
+                        entry.userMuted = !entry.userMuted
+                        val targetClipId = mediaId.ifBlank { entry.clipId }
+                        if (targetClipId.isNotBlank()) {
+                            AndroidNotificationAudioPlayer.setClipMuted(
+                                targetClipId,
+                                entry.userMuted || entry.miniMode,
+                            )
+                        }
+                    }
+                    RadioBridgePlugin.emitRawEvent("overlay:clip_mute_toggle", JSONObject().put("mediaId", mediaId).toString())
+                }
             }
             override fun onOverlayVoteSkip(queueEntryId: String) {
                 if (queueEntryId.isNotBlank()) {
@@ -318,6 +362,8 @@ class MediaOverlayPool(
                 }
             }
             override fun onResizeOverlay(width: Int, height: Int) = resize(width, height, hudScale, entryId)
+            override fun onSetMiniMode(enabled: Boolean, widthDp: Int?, heightDp: Int?) =
+                setMiniMode(enabled, widthDp, heightDp, hudScale, entryId)
         }
         val webView = slot.ensureAttached(params, callbacks)
         val created = MediaEntry(entryId = entryId, slot = slot, lastAspect = aspect, slotIndex = slotIndex)
@@ -387,6 +433,58 @@ class MediaOverlayPool(
         const val DEFAULT_MINI_HEIGHT_DP = 126
         const val MIN_MINI_WIDTH_DP = 100
         const val MIN_MINI_HEIGHT_DP = 64
+
+        fun computeMiniDimensionsPxFromCurrent(
+            preMiniWidthPx: Int,
+            preMiniHeightPx: Int,
+            aspectRatio: Double,
+            density: Float,
+            screenW: Int,
+            screenH: Int,
+            marginX: Int,
+            marginTop: Int,
+            marginBottom: Int,
+        ): Pair<Int, Int> {
+            val safeDensity = if (density > 0f && density.isFinite()) density else 1f
+            val r = (if (aspectRatio.isFinite() && aspectRatio > 0.0) aspectRatio else 16.0 / 9.0)
+                .coerceIn(0.35, 3.0)
+            val miniChromePx = (24 * safeDensity).toInt()
+            val normalChromePx = (32 * safeDensity).toInt()
+            val preStageW = preMiniWidthPx.coerceAtLeast(1)
+            val preStageH = (preMiniHeightPx - normalChromePx).coerceAtLeast(1)
+            // Always scale strictly smaller than the current window (~42% of current stage),
+            // clamped between 56dp..108dp per axis while preserving exact video aspect ratio.
+            val minStagePx = (56 * safeDensity).toInt().coerceAtLeast(1)
+            val maxStagePx = (108 * safeDensity).toInt().coerceAtLeast(minStagePx)
+            val capW = (preStageW * 0.55).toInt().coerceAtLeast(minStagePx).coerceAtMost(maxStagePx)
+            val capH = (preStageH * 0.55).toInt().coerceAtLeast(minStagePx).coerceAtMost(maxStagePx)
+            var stageW = (preStageW * 0.42).coerceAtLeast(minStagePx.toDouble()).coerceAtMost(capW.toDouble())
+            var stageH = stageW / r
+            if (stageH > capH) {
+                stageH = capH.toDouble()
+                stageW = stageH * r
+            }
+            if (stageW < minStagePx && stageH < capH) {
+                stageW = minStagePx.toDouble().coerceAtMost(capW.toDouble())
+                stageH = (stageW / r).coerceAtMost(capH.toDouble())
+            }
+            val maxScreenW = (screenW - marginX * 2).coerceAtLeast(1)
+            val maxScreenH = (screenH - marginTop - marginBottom).coerceAtLeast(1)
+            val finalW = kotlin.math.round(stageW).toInt().coerceIn(1, maxScreenW)
+            val finalH = (kotlin.math.round(stageH).toInt() + miniChromePx).coerceIn(1, maxScreenH)
+            return finalW to finalH
+        }
+
+        fun computeMiniDimensionsDpForAspect(aspectRatio: Double): Pair<Int, Int> {
+            val targetStageArea = 20_000.0
+            val miniChromeDp = 26.0
+            val r = (if (aspectRatio.isFinite() && aspectRatio > 0.0) aspectRatio else 16.0 / 9.0)
+                .coerceIn(0.35, 3.0)
+            var stageW = kotlin.math.sqrt(targetStageArea * r).coerceIn(110.0, 260.0)
+            val stageH = (stageW / r).coerceIn(80.0, 260.0)
+            stageW = (stageH * r).coerceIn(110.0, 260.0)
+            return kotlin.math.round(stageW).toInt() to kotlin.math.round(stageH + miniChromeDp).toInt()
+        }
 
         fun computeMiniDimensionsPx(
             widthDp: Int?,

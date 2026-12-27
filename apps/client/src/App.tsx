@@ -111,7 +111,7 @@ import {
   extractShareUrl,
   sharedFileToBrowserFile,
 } from "./services/androidShareHelper";
-import { isAndroidMobile } from "./services/platform";
+import { isAndroidHeadlessRadio, isAndroidMobile } from "./services/platform";
 import { soundEffects } from "./services/soundEffects";
 import { ServerWaiter } from "./services/serverWaiter";
 import { ttsPlayer } from "./services/ttsPlayer";
@@ -140,6 +140,7 @@ import {
   loadSavedCredentials,
   loadServerUrl,
   loadSfxVolume,
+  loadSystemOnlineAnnouncedUser,
   loadTtsEnabled,
   loadTtsVolume,
   loadUiScale,
@@ -166,6 +167,7 @@ import {
   savePresenceStatus,
   saveServerUrl,
   saveSfxVolume,
+  saveSystemOnlineAnnouncedUser,
   saveTtsEnabled,
   saveTtsVolume,
   saveUiScale,
@@ -181,7 +183,10 @@ import {
   shouldPlayOverlayForEvent,
 } from "./utils/mediaLimits";
 import { computeTargetPositionMs } from "./utils/playbackSync";
-import { LiveMsePlayer } from "./utils/liveStreamPlayer";
+import {
+  handleOverlayCloseOrVoteSkip,
+  LiveMsePlayer,
+} from "./utils/liveStreamPlayer";
 
 const CHAT_OVERLAY_TTL_MS = 7000;
 const CHAT_OVERLAY_EXIT_LEAD_MS = 320;
@@ -445,6 +450,8 @@ function MainApp() {
   const overlayHologramOutTimersRef = useRef<Map<string, number>>(new Map());
   const hologramInPlayedEntryIdsRef = useRef<Set<string>>(new Set());
   const activeLocalPreviewEntryIdsRef = useRef<Set<string>>(new Set());
+  const lastPreviewOpenMsRef = useRef<number>(0);
+  const mutedOverlayClipIdsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef<RoomSummary | null>(null);
   const historyRef = useRef<QueueEntry[]>([]);
   const handlePreviewHistoryItemRef = useRef<((entry: QueueEntry) => void) | null>(null);
@@ -483,6 +490,8 @@ function MainApp() {
   >(new Map());
   const ownLiveVoiceStreamIdsRef = useRef<Set<string>>(new Set());
   const ownLiveVideoStreamIdsRef = useRef<Set<string>>(new Set());
+  const stopLiveVideoRef = useRef<((streamId?: string) => boolean) | null>(null);
+  const handleLiveStopRef = useRef<(streamId: string) => boolean>(() => false);
 
   const activeRoom = useMemo<RoomSummary | null>(() => {
     if (!focusedRoomId) {
@@ -898,6 +907,10 @@ function MainApp() {
 
   const stopSingleOverlay = useCallback(
     (queueEntryId: string) => {
+      const removedClip = activePlaybacksRef.current.get(queueEntryId);
+      if (removedClip) {
+        mutedOverlayClipIdsRef.current.delete(removedClip.clipId);
+      }
       clearOverlayTimersForEntry(queueEntryId);
       activePlaybacksRef.current.delete(queueEntryId);
       hologramInPlayedEntryIdsRef.current.delete(queueEntryId);
@@ -1191,7 +1204,7 @@ function MainApp() {
       if (!canPlayOverlay) {
         return;
       }
-      if (isAndroid && !canRenderAndroidOverlay()) {
+      if (isAndroid && androidRadioActiveRef.current) {
         const authedPayload = buildAuthenticatedPayload(payload);
         void nativeBridge.postMobileNotification({
           id: `media:${entryId}`,
@@ -1204,7 +1217,9 @@ function MainApp() {
             : {}),
           previewPayload: authedPayload,
         });
-        return;
+        if (!canRenderAndroidOverlay()) {
+          return;
+        }
       }
       if (!alreadyPrepared) {
         hologramInPlayedEntryIdsRef.current.delete(entryId);
@@ -1346,8 +1361,7 @@ function MainApp() {
     const clamped = Math.max(0, Math.min(1, nextSfxVolume));
     setSfxVolume(clamped);
     saveSfxVolume(clamped);
-    const master = audioRef.current.muted ? 0 : audioRef.current.volume;
-    soundEffects.setSfxVolume(clamped * master);
+    soundEffects.setSfxVolume(clamped);
   }, []);
 
   const applyTtsVolume = useCallback((nextTtsVolume: number) => {
@@ -1611,6 +1625,7 @@ function MainApp() {
     },
     [isAndroid, isTauri],
   );
+  handleLiveStopRef.current = handleLiveStop;
 
   const applyPresence = useCallback(
     (nextPresence: ActivePresenceStatus) => {
@@ -1686,9 +1701,8 @@ function MainApp() {
 
   // --- Initial SFX, theme, UI scale, tray & autostart sync on mount ---
   useEffect(() => {
-    const master = muted ? 0 : volume;
-    soundEffects.setSfxVolume(sfxVolume * master);
-  }, [sfxVolume, volume, muted]);
+    soundEffects.setSfxVolume(sfxVolume);
+  }, [sfxVolume]);
 
   useEffect(() => {
     const master = muted ? 0 : volume;
@@ -1928,10 +1942,41 @@ function MainApp() {
     });
   }, [voteSkip]);
 
-  // Trigger Vote Skip from the overlay dragbar `×` button or HUD popup.
+  // Trigger live stop (for broadcaster's own stream) or Vote Skip from the overlay dragbar `×` button or HUD popup.
   useEffect(() => {
     return nativeBridge.onOverlayVoteSkip((queueEntryId) => {
-      void handleVoteSkipRef.current?.(queueEntryId);
+      handleOverlayCloseOrVoteSkip({
+        queueEntryId,
+        isOwnLiveVideo: ownLiveVideoStreamIdsRef.current.has(queueEntryId),
+        isActiveLiveVideo: liveVideoRoomIdsRef.current.has(queueEntryId),
+        stopOwnLiveVideo: (streamId) =>
+          stopLiveVideoRef.current?.(streamId) ?? false,
+        fallbackLiveStop: (streamId) => {
+          handleLiveStopRef.current(streamId);
+        },
+        voteSkip: (entryId) => {
+          void handleVoteSkipRef.current?.(entryId);
+        },
+      });
+    });
+  }, []);
+
+  // Forward per-clip mute toggles from overlay WebViews (Android long-press / double-tap mini).
+  useEffect(() => {
+    return nativeBridge.onClipMuteToggle((clipId) => {
+      if (mutedOverlayClipIdsRef.current.has(clipId)) {
+        mutedOverlayClipIdsRef.current.delete(clipId);
+      } else {
+        mutedOverlayClipIdsRef.current.add(clipId);
+      }
+      androidOverlayAudioMixer.setAudio({
+        volume: audioRef.current.volume,
+        muted: audioRef.current.muted,
+        videoVolume: videoVolumeRef.current,
+        tone: audioToneRef.current,
+        mutedClipIds: Array.from(mutedOverlayClipIdsRef.current),
+        personalMaxVideoDurationSec: personalMaxVideoDurationSecRef.current,
+      });
     });
   }, []);
 
@@ -2338,7 +2383,16 @@ function MainApp() {
           if (systemOnlineAnnouncedForUserRef.current !== msg.user.id) {
             systemOnlineAnnouncedForUserRef.current = msg.user.id;
             ttsPlayer.setCredentials(serverBaseUrlRef.current, tokenRef.current);
-            ttsPlayer.enqueue("system_online");
+            const suppressSystemOnline =
+              isAndroid &&
+              (isAndroidHeadlessRadio() ||
+                loadSystemOnlineAnnouncedUser() === msg.user.id);
+            if (!suppressSystemOnline) {
+              ttsPlayer.enqueue("system_online");
+              if (isAndroid) {
+                saveSystemOnlineAnnouncedUser(msg.user.id);
+              }
+            }
             ttsPlayer.preload("system_offline");
           }
           if (activeRoomIdRef.current) {
@@ -2596,9 +2650,7 @@ function MainApp() {
         case "playback:start": {
           if (joinedRoomIdsRef.current.has(msg.roomId)) {
             dispatchOverlayStart(msg);
-            if (historyErrorRef.current) {
-              void fetchRoomHistory(msg.roomId);
-            }
+            void fetchRoomHistory(msg.roomId);
           }
           break;
         }
@@ -2716,9 +2768,7 @@ function MainApp() {
                 msg.message.id,
                 computeChatOverlayTtlMs(msg.message),
               );
-              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
-                void nativeBridge.pushChatOverlayMessage(msg.message);
-              } else if (isAndroid) {
+              if (isAndroid && androidRadioActiveRef.current) {
                 void nativeBridge.postMobileNotification({
                   id: `chat:${msg.message.id}`,
                   channel: "chat",
@@ -2728,6 +2778,10 @@ function MainApp() {
                     : msg.message.text,
                   silent: true,
                 });
+              }
+              if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
+                void nativeBridge.pushChatOverlayMessage(msg.message);
+              } else if (isAndroid) {
                 if (msg.message.audio?.mediaUrl) {
                   playBackgroundVoiceNote({
                     serverBaseUrl: serverBaseUrlRef.current,
@@ -2759,7 +2813,7 @@ function MainApp() {
             if (isAndroid && isOwnLocalStream) {
               break;
             }
-            if (isAndroid && !canRenderAndroidOverlay()) {
+            if (isAndroid && androidRadioActiveRef.current) {
               void nativeBridge.postMobileNotification({
                 id: `live-video:${msg.streamId}`,
                 channel: "media",
@@ -2767,7 +2821,9 @@ function MainApp() {
                 body: msg.title ?? "Transmisja wideo na żywo",
                 silent: true,
               });
-              break;
+              if (!canRenderAndroidOverlay()) {
+                break;
+              }
             }
             const roomName =
               joinedRoomIdsRef.current.size > 1
@@ -2840,6 +2896,15 @@ function MainApp() {
                 attached?.setNoiseActive(true);
               },
             );
+            if (isAndroid && androidRadioActiveRef.current) {
+              void nativeBridge.postMobileNotification({
+                id: `live-voice:${msg.streamId}`,
+                channel: "chat",
+                title: msg.sender.username,
+                body: "Nadaje na żywo (PTT)...",
+                silent: true,
+              });
+            }
             if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
               void nativeBridge.pushChatOverlayLiveVoice({
                 action: "start",
@@ -2851,13 +2916,7 @@ function MainApp() {
                 micLevel: 0,
               });
             } else if (isAndroid) {
-              void nativeBridge.postMobileNotification({
-                id: `live-voice:${msg.streamId}`,
-                channel: "chat",
-                title: msg.sender.username,
-                body: "Nadaje na żywo (PTT)...",
-                silent: true,
-              });
+              // Silent notification already posted above.
             } else {
               setBrowserLiveVoices((prev) => [
                 ...prev.filter((item) => item.streamId !== msg.streamId),
@@ -3241,6 +3300,7 @@ function MainApp() {
 
     startupUpdateCheckedForUserRef.current = null;
     systemOnlineAnnouncedForUserRef.current = null;
+    saveSystemOnlineAnnouncedUser(null);
     if (currentToken) {
       void ttsPlayer.playShutdownAndWait();
     }
@@ -3457,7 +3517,16 @@ function MainApp() {
   }
 
   function handlePreviewHistoryItem(entry: QueueEntry) {
-    const previewEntryId = `preview:${entry.id}:${Date.now()}`;
+    const nowMs = Date.now();
+    if (nowMs - lastPreviewOpenMsRef.current < 200) {
+      return;
+    }
+    lastPreviewOpenMsRef.current = nowMs;
+
+    const previousPreviewIds = Array.from(activeLocalPreviewEntryIdsRef.current);
+    activeLocalPreviewEntryIdsRef.current.clear();
+
+    const previewEntryId = `preview:${entry.id}:${nowMs}`;
     activeLocalPreviewEntryIdsRef.current.add(previewEntryId);
 
     const mediaType: PlaybackPayload["mediaType"] =
@@ -3467,7 +3536,6 @@ function MainApp() {
           ? "gif"
           : "image";
     const durationMs = Math.max(1500, Math.round(entry.media.durationMs || 5000));
-    const nowMs = Date.now();
     const payload: PlaybackPayload = {
       queueEntryId: previewEntryId,
       clipId: entry.media.id,
@@ -3490,6 +3558,12 @@ function MainApp() {
     }
 
     enqueueOverlayTask(async () => {
+      if (previousPreviewIds.length > 0) {
+        soundEffects.playHologramOut();
+        for (const prevId of previousPreviewIds) {
+          await nativeBridge.hideOverlay(prevId);
+        }
+      }
       await nativeBridge.showOverlay(authedPayload);
       await nativeBridge.sendOverlayCommand({
         type: "set_audio",
@@ -3929,6 +4003,8 @@ function MainApp() {
     androidRadioActiveRef.current = nextActive;
     saveAndroidRadioActive(nextActive);
     if (!nextActive) {
+      systemOnlineAnnouncedForUserRef.current = null;
+      saveSystemOnlineAnnouncedUser(null);
       stopOverlayNow();
       clearAllChatOverlays();
       clearAllLiveReceivers();
@@ -4014,13 +4090,6 @@ function MainApp() {
       const actionType = (action as { type: string }).type;
       if (actionType === "network_available") {
         wsClientRef.current?.checkLiveness();
-        return;
-      }
-      if (actionType === "overlay_vote_skip") {
-        const entryId = (action as { queueEntryId?: unknown }).queueEntryId;
-        if (typeof entryId === "string" && entryId.length > 0) {
-          void handleVoteSkipRef.current?.(entryId);
-        }
         return;
       }
       switch (action.type) {
@@ -5524,6 +5593,7 @@ function MainApp() {
           onLiveStart={handleLiveStart}
           onLiveChunk={handleLiveChunk}
           onLiveStop={handleLiveStop}
+          stopLiveVideoRef={stopLiveVideoRef}
         />
       </WalkieTalkieShell>
 

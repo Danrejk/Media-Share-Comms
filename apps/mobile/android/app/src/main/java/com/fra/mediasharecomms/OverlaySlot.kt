@@ -61,6 +61,10 @@ class OverlaySlot(
             override fun onResizeOverlay(width: Int, height: Int) {
                 mainHandler.post { hostCallbacks?.onResizeOverlay(width, height) }
             }
+
+            override fun onSetMiniMode(enabled: Boolean, widthDp: Int?, heightDp: Int?) {
+                mainHandler.post { hostCallbacks?.onSetMiniMode(enabled, widthDp, heightDp) }
+            }
         }
 
         val wv = OverlayWebViewFactory.create(context, windowParam, wrappedCallbacks) {
