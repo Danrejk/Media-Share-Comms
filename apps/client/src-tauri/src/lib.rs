@@ -206,7 +206,7 @@ pub fn run() {
                     overlay::handle_overlay_window_moved_or_resized(window);
                 }
                 WindowEvent::Destroyed => {
-                    overlay::handle_overlay_window_destroyed(window);
+                    overlay::handle_overlay_window_destroyed(window.app_handle(), label);
                 }
                 _ => {}
             },

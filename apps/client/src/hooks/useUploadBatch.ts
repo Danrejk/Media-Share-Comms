@@ -221,7 +221,7 @@ export function useUploadBatch({ serverBaseUrl, token }: UseUploadBatchArgs) {
             item.id === candidateId
               ? {
                   ...item,
-                  file: materializedFile,
+                  file: undefined,
                   kind: effectiveKind,
                   size: materializedFile.size,
                   status: "done",

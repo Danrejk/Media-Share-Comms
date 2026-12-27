@@ -1,4 +1,9 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
+import { registerAuthRoutes } from "../src/modules/auth/index.js";
 import {
   buildUserAvatarUrls,
   detectAvatarFormatFromMagicBytes,
@@ -8,6 +13,7 @@ import type {
   AuthRepository,
   AuthUserRecord,
 } from "../src/modules/auth/repository.js";
+import type { ServerModuleContext } from "../src/types.js";
 
 function createInMemoryAuthRepo(initialUsers: AuthUserRecord[]): AuthRepository {
   const users = new Map<string, AuthUserRecord>(
@@ -186,5 +192,115 @@ describe("Account profile & avatar helpers", () => {
     );
     expect(replaced.previousPath).toBe("avatars/u1-closed-1.webp");
     expect(replaced.user.avatarClosedUrl).toBeNull();
+  });
+
+  it("serves /api/avatars/:userId/:phase with ETag, 304, HEAD, Content-Length, and immutable Cache-Control", async () => {
+    const storageDir = await mkdtemp(path.join(os.tmpdir(), "msc-avatar-route-"));
+    const userId = "11111111-1111-4111-8111-111111111111";
+    const relPath = "avatars/u1-closed-abc123.webp";
+    const payload = Buffer.from("RIFFxxxxWEBP-fake-avatar-bytes");
+    await mkdir(path.join(storageDir, "avatars"), { recursive: true });
+    await writeFile(path.join(storageDir, relPath), payload);
+
+    const repo = createInMemoryAuthRepo([
+      {
+        id: userId,
+        username: "Wiktor",
+        passwordHash: "hash",
+        role: "admin",
+        avatarClosedPath: relPath,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    ]);
+    const service = createAuthService(repo, {
+      sessionTtlDays: 7,
+      latestClientVersion: "1.0.0",
+      now: () => 1_797_800_000_000,
+    });
+    const authBridge = {
+      authenticateRequest: async () => null,
+    };
+    const ctx = {
+      env: { MEDIA_STORAGE_DIR: storageDir },
+    } as unknown as ServerModuleContext;
+
+    const app = Fastify();
+    registerAuthRoutes(app, service, authBridge, ctx);
+    authBridge.authenticateRequest = async (request) =>
+      request.headers.authorization === "Bearer valid-token"
+        ? {
+            sessionId: "sess-1",
+            user: {
+              id: userId,
+              username: "Wiktor",
+              role: "admin",
+              createdAt: new Date("2026-01-01T00:00:00.000Z").toISOString(),
+            },
+          }
+        : null;
+
+    try {
+      const expectedEtag = `"u1-closed-abc123.webp-${payload.byteLength}"`;
+
+      const unversioned = await app.inject({
+        method: "GET",
+        url: `/api/avatars/${userId}/closed`,
+        headers: { authorization: "Bearer valid-token" },
+      });
+      expect(unversioned.statusCode).toBe(200);
+      expect(unversioned.headers.etag).toBe(expectedEtag);
+      expect(unversioned.headers["cache-control"]).toBe("private, max-age=60");
+      expect(unversioned.headers["content-length"]).toBe(String(payload.byteLength));
+      expect(unversioned.headers["content-type"]).toBe("image/webp");
+      expect(unversioned.headers["x-content-type-options"]).toBe("nosniff");
+      expect(unversioned.rawPayload.equals(payload)).toBe(true);
+
+      const versioned = await app.inject({
+        method: "GET",
+        url: `/api/avatars/${userId}/closed?v=1797800000000`,
+        headers: { authorization: "Bearer valid-token" },
+      });
+      expect(versioned.statusCode).toBe(200);
+      expect(versioned.headers.etag).toBe(expectedEtag);
+      expect(versioned.headers["cache-control"]).toBe(
+        "private, max-age=31536000, immutable",
+      );
+      expect(versioned.headers["content-length"]).toBe(String(payload.byteLength));
+      expect(versioned.rawPayload.equals(payload)).toBe(true);
+
+      const notModified = await app.inject({
+        method: "GET",
+        url: `/api/avatars/${userId}/closed?v=1797800000000`,
+        headers: {
+          authorization: "Bearer valid-token",
+          "if-none-match": expectedEtag,
+        },
+      });
+      expect(notModified.statusCode).toBe(304);
+      expect(notModified.headers.etag).toBe(expectedEtag);
+      expect(notModified.headers["cache-control"]).toBe(
+        "private, max-age=31536000, immutable",
+      );
+      expect(notModified.headers["x-content-type-options"]).toBe("nosniff");
+      expect(notModified.rawPayload.byteLength).toBe(0);
+
+      const head = await app.inject({
+        method: "HEAD",
+        url: `/api/avatars/${userId}/closed?v=1797800000000`,
+        headers: { authorization: "Bearer valid-token" },
+      });
+      expect(head.statusCode).toBe(200);
+      expect(head.headers.etag).toBe(expectedEtag);
+      expect(head.headers["cache-control"]).toBe(
+        "private, max-age=31536000, immutable",
+      );
+      expect(head.headers["content-type"]).toBe("image/webp");
+      expect(head.headers["content-length"]).toBe(String(payload.byteLength));
+      expect(head.headers["x-content-type-options"]).toBe("nosniff");
+      expect(head.rawPayload.byteLength).toBe(0);
+    } finally {
+      await app.close();
+      await rm(storageDir, { recursive: true, force: true });
+    }
   });
 });

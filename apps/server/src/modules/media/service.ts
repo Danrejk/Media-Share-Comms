@@ -87,10 +87,38 @@ const PREVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
 const PROCESSED_LINK_CACHE_MAX_ENTRIES = 48;
 const PROCESSED_LINK_CACHE_TTL_MS = 30 * 60 * 1000;
 
+/**
+ * Computes a timestamp-stripped canonical cache key for preview metadata and
+ * in-flight coalescing so links differing only by `?t=`, `?start=`,
+ * `?time_continue=`, or `#t=...` share one yt-dlp fetch while preserving each
+ * caller's own requested start offset.
+ */
+export function buildPreviewCacheKey(safeHref: string): string {
+  try {
+    const parsed = new URL(safeHref);
+    parsed.searchParams.delete("t");
+    parsed.searchParams.delete("start");
+    parsed.searchParams.delete("time_continue");
+    if (parsed.hash) {
+      const hashRaw = parsed.hash.replace(/^#/, "");
+      if (/(?:^|&)t=/i.test(hashRaw)) {
+        const hashParams = new URLSearchParams(hashRaw);
+        hashParams.delete("t");
+        const nextHash = hashParams.toString();
+        parsed.hash = nextHash ? `#${nextHash}` : "";
+      }
+    }
+    return parsed.href;
+  } catch {
+    return safeHref;
+  }
+}
+
 interface PreviewCacheEntry {
   safeHref: string;
   provider: SafeMediaUrl["provider"];
   metadata: LinkMetadataResult;
+  redirectedStartSec: number;
   cachedAtMs: number;
 }
 
@@ -180,9 +208,13 @@ export class MediaPipelineService {
   private readonly backgroundJobs = new Set<Promise<void>>();
   private readonly inFlightPreviews = new Map<
     string,
-    Promise<LinkPreviewResponse>
+    Promise<PreviewCacheEntry>
   >();
   private readonly previewCache = new Map<string, PreviewCacheEntry>();
+  private readonly inFlightLinkJobs = new Map<
+    string,
+    Promise<ProcessedLinkCacheEntry>
+  >();
   private readonly processedLinkCache = new Map<
     string,
     ProcessedLinkCacheEntry
@@ -382,44 +414,57 @@ export class MediaPipelineService {
     }
   }
 
+  private buildPreviewResponse(
+    rawUrl: string,
+    entry: PreviewCacheEntry,
+  ): LinkPreviewResponse {
+    const urlStartSec =
+      parseTimestampSecFromUrl(rawUrl) || entry.redirectedStartSec;
+    const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
+      entry.metadata.durationSec,
+      urlStartSec,
+    );
+    return linkPreviewResponseSchema.parse({
+      url: entry.safeHref,
+      provider: entry.provider,
+      title: entry.metadata.title,
+      durationSec: entry.metadata.durationSec,
+      thumbnailUrl: entry.metadata.thumbnailUrl,
+      previewStreamUrl: null,
+      defaultStartSec,
+      defaultEndSec,
+    });
+  }
+
   async previewLink(rawUrl: string): Promise<LinkPreviewResponse> {
     // Always re-verify the initial URL via live DNS before consulting any cache
-    // so DNS rebinding or private-IP changes are blocked on every call.
+    // or in-flight request so DNS rebinding or private-IP changes are blocked on every call.
     const initialSafe = await assertSafeMediaUrl(rawUrl, this.dnsLookup);
+    const previewCacheKey = buildPreviewCacheKey(initialSafe.href);
 
-    const cached = this.getPreviewCacheEntry(initialSafe.href);
+    const cached = this.getPreviewCacheEntry(previewCacheKey);
     if (cached) {
       if (cached.safeHref !== initialSafe.href) {
         await assertSafeMediaUrl(cached.safeHref, this.dnsLookup);
       }
-      const urlStartSec =
-        parseTimestampSecFromUrl(rawUrl) ||
-        parseTimestampSecFromUrl(cached.safeHref);
-      const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
-        cached.metadata.durationSec,
-        urlStartSec,
-      );
-      return linkPreviewResponseSchema.parse({
-        url: cached.safeHref,
-        provider: cached.provider,
-        title: cached.metadata.title,
-        durationSec: cached.metadata.durationSec,
-        thumbnailUrl: cached.metadata.thumbnailUrl,
-        previewStreamUrl: null,
-        defaultStartSec,
-        defaultEndSec,
-      });
+      return this.buildPreviewResponse(rawUrl, cached);
     }
 
-    const existingInFlight = this.inFlightPreviews.get(initialSafe.href);
+    const existingInFlight = this.inFlightPreviews.get(previewCacheKey);
     if (existingInFlight) {
-      return existingInFlight;
+      const entry = await existingInFlight;
+      if (entry.safeHref !== initialSafe.href) {
+        await assertSafeMediaUrl(entry.safeHref, this.dnsLookup);
+      }
+      return this.buildPreviewResponse(rawUrl, entry);
     }
 
-    const previewPromise = (async () => {
+    const rawStartSec = parseTimestampSecFromUrl(rawUrl);
+    const previewPromise = (async (): Promise<PreviewCacheEntry> => {
       const safeUrl = await resolveSafeMediaRedirects(rawUrl, {
         dnsLookup: this.dnsLookup,
         fetchFn: this.fetchFn,
+        initialSafe,
       });
 
       let activeSafeUrl = safeUrl;
@@ -503,37 +548,26 @@ export class MediaPipelineService {
         safeHref: activeSafeUrl.href,
         provider: activeSafeUrl.provider,
         metadata,
+        redirectedStartSec:
+          rawStartSec === 0 ? parseTimestampSecFromUrl(activeSafeUrl.href) : 0,
         cachedAtMs: this.now().getTime(),
       };
-      this.setPreviewCacheEntry(initialSafe.href, cacheEntry);
-      if (activeSafeUrl.href !== initialSafe.href) {
-        this.setPreviewCacheEntry(activeSafeUrl.href, cacheEntry);
+      this.setPreviewCacheEntry(previewCacheKey, cacheEntry);
+      const activeCacheKey = buildPreviewCacheKey(activeSafeUrl.href);
+      if (activeCacheKey !== previewCacheKey) {
+        this.setPreviewCacheEntry(activeCacheKey, cacheEntry);
       }
 
-      const urlStartSec =
-        parseTimestampSecFromUrl(rawUrl) ||
-        parseTimestampSecFromUrl(activeSafeUrl.href);
-      const { defaultStartSec, defaultEndSec } = computePreviewDefaultRange(
-        metadata.durationSec,
-        urlStartSec,
-      );
-
-      return linkPreviewResponseSchema.parse({
-        url: activeSafeUrl.href,
-        provider: activeSafeUrl.provider,
-        title: metadata.title,
-        durationSec: metadata.durationSec,
-        thumbnailUrl: metadata.thumbnailUrl,
-        previewStreamUrl: null,
-        defaultStartSec,
-        defaultEndSec,
-      });
+      return cacheEntry;
     })().finally(() => {
-      this.inFlightPreviews.delete(initialSafe.href);
+      if (this.inFlightPreviews.get(previewCacheKey) === previewPromise) {
+        this.inFlightPreviews.delete(previewCacheKey);
+      }
     });
 
-    this.inFlightPreviews.set(initialSafe.href, previewPromise);
-    return previewPromise;
+    this.inFlightPreviews.set(previewCacheKey, previewPromise);
+    const entry = await previewPromise;
+    return this.buildPreviewResponse(rawUrl, entry);
   }
 
   async processUploadedFile(
@@ -1011,7 +1045,8 @@ export class MediaPipelineService {
   async enqueueLink(input: EnqueueLinkInput): Promise<EnqueueJobResponse> {
     // Always re-verify the input URL via live DNS before consulting previewCache.
     const initialSafe = await assertSafeMediaUrl(input.url, this.dnsLookup);
-    const cachedPreview = this.getPreviewCacheEntry(initialSafe.href);
+    const previewCacheKey = buildPreviewCacheKey(initialSafe.href);
+    const cachedPreview = this.getPreviewCacheEntry(previewCacheKey);
 
     let safeUrl: SafeMediaUrl;
     let knownDurationSec: number | null = null;
@@ -1025,10 +1060,15 @@ export class MediaPipelineService {
       safeUrl = await resolveSafeMediaRedirects(input.url, {
         dnsLookup: this.dnsLookup,
         fetchFn: this.fetchFn,
+        initialSafe,
       });
       if (safeUrl.href !== initialSafe.href) {
-        const redirectedCache = this.getPreviewCacheEntry(safeUrl.href);
-        if (redirectedCache && redirectedCache.safeHref === safeUrl.href) {
+        const safeCacheKey = buildPreviewCacheKey(safeUrl.href);
+        const redirectedCache = this.getPreviewCacheEntry(safeCacheKey);
+        if (
+          redirectedCache &&
+          buildPreviewCacheKey(redirectedCache.safeHref) === safeCacheKey
+        ) {
           knownDurationSec = redirectedCache.metadata.durationSec;
         }
       }
@@ -1083,6 +1123,112 @@ export class MediaPipelineService {
     });
   }
 
+  private async tryReuseProcessedLinkFile(
+    entry: ProcessedLinkCacheEntry,
+  ): Promise<{ filename: string; fullPath: string; sizeBytes: number } | null> {
+    let candidateOutputPath: string | null = null;
+    try {
+      const cachedFullPath = resolveSafeStoragePath(
+        this.storageDir,
+        entry.filePath,
+      );
+      const cachedStat = await stat(cachedFullPath);
+      if (
+        !cachedStat.isFile() ||
+        cachedStat.size <= 0 ||
+        cachedStat.size > MAX_FILE_SIZE_BYTES
+      ) {
+        return null;
+      }
+      await ensureStorageDirectories(this.storageDir);
+      const outputFilename = generateSafeMediaFilename("webm");
+      candidateOutputPath = resolveSafeStoragePath(
+        this.storageDir,
+        outputFilename,
+      );
+      await copyFile(cachedFullPath, candidateOutputPath);
+      const copiedStat = await stat(candidateOutputPath);
+      if (copiedStat.size > 0 && copiedStat.size <= MAX_FILE_SIZE_BYTES) {
+        return {
+          filename: outputFilename,
+          fullPath: candidateOutputPath,
+          sizeBytes: copiedStat.size,
+        };
+      }
+      await safeUnlink(candidateOutputPath).catch(() => undefined);
+      return null;
+    } catch {
+      if (candidateOutputPath) {
+        await safeUnlink(candidateOutputPath).catch(() => undefined);
+      }
+      return null;
+    }
+  }
+
+  private async publishReusedLinkClip(
+    params: {
+      jobId: string;
+      roomId: string;
+      roomMaxClipSec: number;
+      safeUrl: SafeMediaUrl;
+      title: string;
+      user: MediaSender;
+    },
+    reusedOutput: { filename: string; sizeBytes: number },
+    cachedDurationMs: number,
+  ): Promise<void> {
+    this.emitMediaStatus({
+      jobId: params.jobId,
+      roomId: params.roomId,
+      submittedByUserId: params.user.id,
+      status: "processing",
+      stage: "transcoding",
+      title: params.title,
+    });
+
+    const durationMs = clampVideoDurationMs(
+      cachedDurationMs / 1000,
+      params.roomMaxClipSec,
+    );
+    const now = this.now();
+    const expiresAt = new Date(
+      now.getTime() + this.retentionHours * 60 * 60 * 1000,
+    );
+
+    const { mediaItem, queueEntry } =
+      await this.repository.createMediaAndEnqueue({
+        roomId: params.roomId,
+        userId: params.user.id,
+        kind: "video",
+        source: "link",
+        sourceUrl: params.safeUrl.href,
+        title: params.title,
+        filePath: reusedOutput.filename,
+        mimeType: "video/webm",
+        sizeBytes: reusedOutput.sizeBytes,
+        durationMs,
+        expiresAt,
+      });
+
+    this.emitMediaStatus({
+      jobId: params.jobId,
+      roomId: params.roomId,
+      submittedByUserId: params.user.id,
+      status: "ready",
+      stage: "enqueued",
+      title: params.title,
+      mediaItemId: mediaItem.id,
+      queueEntryId: queueEntry.id,
+    });
+
+    this.events.emit("media:enqueued", {
+      roomId: params.roomId,
+      queueEntryId: queueEntry.id,
+    });
+
+    await this.pruneRoomMediaLimit(params.roomId, now);
+  }
+
   private async runLinkProcessingJob(params: {
     jobId: string;
     roomId: string;
@@ -1096,69 +1242,221 @@ export class MediaPipelineService {
     title: string;
     user: MediaSender;
   }): Promise<void> {
-    let jobTmpDir: string | null = null;
     let outputFullPath: string | null = null;
     const linkCacheKey = `${params.safeUrl.href}|${params.startSec}|${params.endSec}`;
 
     try {
       const cachedClip = this.getProcessedLinkCacheEntry(linkCacheKey);
       if (cachedClip) {
-        let reusedOutput: { filename: string; sizeBytes: number } | null = null;
-        try {
-          const cachedFullPath = resolveSafeStoragePath(
-            this.storageDir,
-            cachedClip.filePath,
+        const reusedOutput = await this.tryReuseProcessedLinkFile(cachedClip);
+        if (reusedOutput) {
+          outputFullPath = reusedOutput.fullPath;
+          await this.publishReusedLinkClip(
+            params,
+            reusedOutput,
+            cachedClip.durationMs,
           );
-          const cachedStat = await stat(cachedFullPath);
-          if (
-            cachedStat.isFile() &&
-            cachedStat.size > 0 &&
-            cachedStat.size <= MAX_FILE_SIZE_BYTES
-          ) {
-            await ensureStorageDirectories(this.storageDir);
-            const outputFilename = generateSafeMediaFilename("webm");
-            const candidateOutputPath = resolveSafeStoragePath(
-              this.storageDir,
-              outputFilename,
+          return;
+        }
+        this.processedLinkCache.delete(linkCacheKey);
+      }
+
+      const existingInFlight = this.inFlightLinkJobs.get(linkCacheKey);
+      if (existingInFlight) {
+        try {
+          const inFlightEntry = await existingInFlight;
+          const reusedOutput =
+            await this.tryReuseProcessedLinkFile(inFlightEntry);
+          if (reusedOutput) {
+            outputFullPath = reusedOutput.fullPath;
+            await this.publishReusedLinkClip(
+              params,
+              reusedOutput,
+              inFlightEntry.durationMs,
             );
-            outputFullPath = candidateOutputPath;
-            await copyFile(cachedFullPath, candidateOutputPath);
-            const copiedStat = await stat(candidateOutputPath);
-            if (
-              copiedStat.size > 0 &&
-              copiedStat.size <= MAX_FILE_SIZE_BYTES
-            ) {
-              reusedOutput = {
-                filename: outputFilename,
-                sizeBytes: copiedStat.size,
-              };
-            } else {
-              await safeUnlink(candidateOutputPath).catch(() => undefined);
-              outputFullPath = null;
-            }
+            return;
           }
         } catch {
+          // Leader failed or its output vanished; fall through to own download+transcode.
           if (outputFullPath) {
             await safeUnlink(outputFullPath).catch(() => undefined);
             outputFullPath = null;
           }
-          reusedOutput = null;
         }
+      }
 
-        if (reusedOutput) {
-          this.emitMediaStatus({
-            jobId: params.jobId,
-            roomId: params.roomId,
-            submittedByUserId: params.user.id,
-            status: "processing",
-            stage: "transcoding",
-            title: params.title,
+      let leaderJobTmpDir: string | null = null;
+      let leaderOutputFullPath: string | null = null;
+      let leaderResultMeta: {
+        mediaItemId: string;
+        queueEntryId: string;
+        now: Date;
+      } | null = null;
+
+      const leaderPromise = (async (): Promise<ProcessedLinkCacheEntry> => {
+        try {
+          const processed = await this.withHeavyJobSlot(async () => {
+            const { tmpRoot } = await ensureStorageDirectories(this.storageDir);
+            leaderJobTmpDir = path.join(tmpRoot, `job-${params.jobId}`);
+            await mkdir(leaderJobTmpDir, { recursive: true });
+
+            let sourceUrlForDb = params.safeUrl.href;
+            let downloadedPath: string;
+            try {
+              downloadedPath = await downloadLinkSection(
+                this.runner,
+                params.safeUrl,
+                params.startSec,
+                params.endSec,
+                leaderJobTmpDir,
+                {
+                  ...this.getYtDlpOptions(),
+                  knownDurationSec: params.knownDurationSec,
+                },
+              );
+            } catch (downloadErr) {
+              const vReddId =
+                params.safeUrl.provider === "reddit"
+                  ? (extractVReddItVideoId(params.safeUrl.href) ??
+                    extractVReddItVideoId(params.originalUrl))
+                  : null;
+
+              if (!vReddId) {
+                throw downloadErr;
+              }
+
+              if (downloadErr instanceof ProcessExecutionError) {
+                this.logger?.warn(
+                  {
+                    binary: downloadErr.binary,
+                    exitCode: downloadErr.exitCode,
+                    killed: downloadErr.killed,
+                    stderrSummary: sanitizeStderrForLog(downloadErr.stderr),
+                    jobId: params.jobId,
+                    roomId: params.roomId,
+                    provider: params.safeUrl.provider,
+                  },
+                  "Reddit link download failed; attempting v.redd.it playlist fallback",
+                );
+              }
+
+              let fallbackDownloadedPath: string | null = null;
+              for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
+                if (fallbackHref === params.safeUrl.href) {
+                  continue;
+                }
+                try {
+                  await rm(leaderJobTmpDir, { recursive: true, force: true });
+                  await mkdir(leaderJobTmpDir, { recursive: true });
+                  const fallbackSafe = await assertSafeMediaUrl(
+                    fallbackHref,
+                    this.dnsLookup,
+                  );
+                  fallbackDownloadedPath = await downloadLinkSection(
+                    this.runner,
+                    fallbackSafe,
+                    params.startSec,
+                    params.endSec,
+                    leaderJobTmpDir,
+                    this.getYtDlpOptions(),
+                  );
+                  sourceUrlForDb = fallbackSafe.href;
+                  break;
+                } catch {
+                  // Try next fallback playlist URL
+                }
+              }
+
+              if (!fallbackDownloadedPath) {
+                throw downloadErr;
+              }
+
+              downloadedPath = fallbackDownloadedPath;
+            }
+
+            const dlStat = await stat(downloadedPath);
+            if (dlStat.size <= 0) {
+              throw new MediaHttpError(
+                502,
+                "MEDIA_PROCESSING_FAILED",
+                "Downloaded media file is empty",
+              );
+            }
+            if (dlStat.size > MAX_FILE_SIZE_BYTES) {
+              throw new MediaHttpError(
+                413,
+                "FILE_TOO_LARGE",
+                `Remote media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
+              );
+            }
+
+            const downloadedInfo = await probeMediaInfo(
+              this.runner,
+              downloadedPath,
+            );
+
+            this.emitMediaStatus({
+              jobId: params.jobId,
+              roomId: params.roomId,
+              submittedByUserId: params.user.id,
+              status: "processing",
+              stage: "transcoding",
+              title: params.title,
+            });
+
+            const outputFilename = generateSafeMediaFilename("webm");
+            leaderOutputFullPath = resolveSafeStoragePath(
+              this.storageDir,
+              outputFilename,
+            );
+
+            await transcodeVideoToWebm(
+              this.runner,
+              downloadedPath,
+              leaderOutputFullPath,
+              {
+                durationSec: params.durationSec,
+                hasAudio: downloadedInfo.hasAudio,
+                video: downloadedInfo.video,
+              },
+            );
+
+            const outStat = await stat(leaderOutputFullPath);
+            if (outStat.size <= 0) {
+              throw new MediaHttpError(
+                502,
+                "MEDIA_PROCESSING_FAILED",
+                "Transcoded media file is empty",
+              );
+            }
+            if (outStat.size > MAX_FILE_SIZE_BYTES) {
+              throw new MediaHttpError(
+                413,
+                "FILE_TOO_LARGE",
+                `Transcoded media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
+              );
+            }
+
+            const probedDurationSec =
+              downloadedInfo.durationSec !== null
+                ? Math.min(downloadedInfo.durationSec, params.durationSec)
+                : await probeMediaDurationSec(
+                    this.runner,
+                    leaderOutputFullPath,
+                  );
+            const durationMs = clampVideoDurationMs(
+              probedDurationSec ?? params.durationSec,
+              params.roomMaxClipSec,
+            );
+
+            return {
+              sourceUrlForDb,
+              outputFilename,
+              sizeBytes: outStat.size,
+              durationMs,
+            };
           });
 
-          const durationMs = clampVideoDurationMs(
-            cachedClip.durationMs / 1000,
-            params.roomMaxClipSec,
-          );
           const now = this.now();
           const expiresAt = new Date(
             now.getTime() + this.retentionHours * 60 * 60 * 1000,
@@ -1170,241 +1468,76 @@ export class MediaPipelineService {
               userId: params.user.id,
               kind: "video",
               source: "link",
-              sourceUrl: params.safeUrl.href,
+              sourceUrl: processed.sourceUrlForDb,
               title: params.title,
-              filePath: reusedOutput.filename,
+              filePath: processed.outputFilename,
               mimeType: "video/webm",
-              sizeBytes: reusedOutput.sizeBytes,
-              durationMs,
+              sizeBytes: processed.sizeBytes,
+              durationMs: processed.durationMs,
               expiresAt,
             });
 
-          this.emitMediaStatus({
-            jobId: params.jobId,
-            roomId: params.roomId,
-            submittedByUserId: params.user.id,
-            status: "ready",
-            stage: "enqueued",
-            title: params.title,
+          const cacheEntry: ProcessedLinkCacheEntry = {
+            filePath: processed.outputFilename,
+            sizeBytes: processed.sizeBytes,
+            durationMs: processed.durationMs,
+            cachedAtMs: now.getTime(),
+          };
+          this.setProcessedLinkCacheEntry(linkCacheKey, cacheEntry);
+          leaderResultMeta = {
             mediaItemId: mediaItem.id,
             queueEntryId: queueEntry.id,
-          });
-
-          this.events.emit("media:enqueued", {
-            roomId: params.roomId,
-            queueEntryId: queueEntry.id,
-          });
-
-          await this.pruneRoomMediaLimit(params.roomId, now);
-          return;
-        }
-
-        this.processedLinkCache.delete(linkCacheKey);
-      }
-
-      const processed = await this.withHeavyJobSlot(async () => {
-        const { tmpRoot } = await ensureStorageDirectories(this.storageDir);
-        jobTmpDir = path.join(tmpRoot, `job-${params.jobId}`);
-        await mkdir(jobTmpDir, { recursive: true });
-
-        let sourceUrlForDb = params.safeUrl.href;
-        let downloadedPath: string;
-        try {
-          downloadedPath = await downloadLinkSection(
-            this.runner,
-            params.safeUrl,
-            params.startSec,
-            params.endSec,
-            jobTmpDir,
-            {
-              ...this.getYtDlpOptions(),
-              knownDurationSec: params.knownDurationSec,
-            },
-          );
-        } catch (downloadErr) {
-          const vReddId =
-            params.safeUrl.provider === "reddit"
-              ? (extractVReddItVideoId(params.safeUrl.href) ??
-                extractVReddItVideoId(params.originalUrl))
-              : null;
-
-          if (!vReddId) {
-            throw downloadErr;
+            now,
+          };
+          return cacheEntry;
+        } catch (leaderErr) {
+          if (leaderOutputFullPath) {
+            await safeUnlink(leaderOutputFullPath).catch(() => undefined);
+            leaderOutputFullPath = null;
           }
-
-          if (downloadErr instanceof ProcessExecutionError) {
-            this.logger?.warn(
-              {
-                binary: downloadErr.binary,
-                exitCode: downloadErr.exitCode,
-                killed: downloadErr.killed,
-                stderrSummary: sanitizeStderrForLog(downloadErr.stderr),
-                jobId: params.jobId,
-                roomId: params.roomId,
-                provider: params.safeUrl.provider,
-              },
-              "Reddit link download failed; attempting v.redd.it playlist fallback",
+          throw leaderErr;
+        } finally {
+          if (leaderJobTmpDir) {
+            await rm(leaderJobTmpDir, { recursive: true, force: true }).catch(
+              () => undefined,
             );
           }
-
-          let fallbackDownloadedPath: string | null = null;
-          for (const fallbackHref of buildVReddItFallbackUrls(vReddId)) {
-            if (fallbackHref === params.safeUrl.href) {
-              continue;
-            }
-            try {
-              await rm(jobTmpDir, { recursive: true, force: true });
-              await mkdir(jobTmpDir, { recursive: true });
-              const fallbackSafe = await assertSafeMediaUrl(
-                fallbackHref,
-                this.dnsLookup,
-              );
-              fallbackDownloadedPath = await downloadLinkSection(
-                this.runner,
-                fallbackSafe,
-                params.startSec,
-                params.endSec,
-                jobTmpDir,
-                this.getYtDlpOptions(),
-              );
-              sourceUrlForDb = fallbackSafe.href;
-              break;
-            } catch {
-              // Try next fallback playlist URL
-            }
-          }
-
-          if (!fallbackDownloadedPath) {
-            throw downloadErr;
-          }
-
-          downloadedPath = fallbackDownloadedPath;
         }
-
-        const dlStat = await stat(downloadedPath);
-        if (dlStat.size <= 0) {
-          throw new MediaHttpError(
-            502,
-            "MEDIA_PROCESSING_FAILED",
-            "Downloaded media file is empty",
-          );
+      })().finally(() => {
+        if (this.inFlightLinkJobs.get(linkCacheKey) === leaderPromise) {
+          this.inFlightLinkJobs.delete(linkCacheKey);
         }
-        if (dlStat.size > MAX_FILE_SIZE_BYTES) {
-          throw new MediaHttpError(
-            413,
-            "FILE_TOO_LARGE",
-            `Remote media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
-          );
-        }
+      });
 
-        const downloadedInfo = await probeMediaInfo(
-          this.runner,
-          downloadedPath,
-        );
+      if (!this.inFlightLinkJobs.has(linkCacheKey)) {
+        this.inFlightLinkJobs.set(linkCacheKey, leaderPromise);
+      }
 
+      await leaderPromise;
+      if (leaderResultMeta) {
+        const meta: {
+          mediaItemId: string;
+          queueEntryId: string;
+          now: Date;
+        } = leaderResultMeta;
         this.emitMediaStatus({
           jobId: params.jobId,
           roomId: params.roomId,
           submittedByUserId: params.user.id,
-          status: "processing",
-          stage: "transcoding",
+          status: "ready",
+          stage: "enqueued",
           title: params.title,
+          mediaItemId: meta.mediaItemId,
+          queueEntryId: meta.queueEntryId,
         });
 
-        const outputFilename = generateSafeMediaFilename("webm");
-        outputFullPath = resolveSafeStoragePath(
-          this.storageDir,
-          outputFilename,
-        );
-
-        await transcodeVideoToWebm(
-          this.runner,
-          downloadedPath,
-          outputFullPath,
-          {
-            durationSec: params.durationSec,
-            hasAudio: downloadedInfo.hasAudio,
-            video: downloadedInfo.video,
-          },
-        );
-
-        const outStat = await stat(outputFullPath);
-        if (outStat.size <= 0) {
-          throw new MediaHttpError(
-            502,
-            "MEDIA_PROCESSING_FAILED",
-            "Transcoded media file is empty",
-          );
-        }
-        if (outStat.size > MAX_FILE_SIZE_BYTES) {
-          throw new MediaHttpError(
-            413,
-            "FILE_TOO_LARGE",
-            `Transcoded media exceeds the ${MAX_FILE_SIZE_MB} MB file size limit`,
-          );
-        }
-
-        const probedDurationSec =
-          downloadedInfo.durationSec !== null
-            ? Math.min(downloadedInfo.durationSec, params.durationSec)
-            : await probeMediaDurationSec(this.runner, outputFullPath);
-        const durationMs = clampVideoDurationMs(
-          probedDurationSec ?? params.durationSec,
-          params.roomMaxClipSec,
-        );
-
-        return {
-          sourceUrlForDb,
-          outputFilename,
-          sizeBytes: outStat.size,
-          durationMs,
-        };
-      });
-
-      const now = this.now();
-      const expiresAt = new Date(
-        now.getTime() + this.retentionHours * 60 * 60 * 1000,
-      );
-
-      const { mediaItem, queueEntry } =
-        await this.repository.createMediaAndEnqueue({
+        this.events.emit("media:enqueued", {
           roomId: params.roomId,
-          userId: params.user.id,
-          kind: "video",
-          source: "link",
-          sourceUrl: processed.sourceUrlForDb,
-          title: params.title,
-          filePath: processed.outputFilename,
-          mimeType: "video/webm",
-          sizeBytes: processed.sizeBytes,
-          durationMs: processed.durationMs,
-          expiresAt,
+          queueEntryId: meta.queueEntryId,
         });
 
-      this.setProcessedLinkCacheEntry(linkCacheKey, {
-        filePath: processed.outputFilename,
-        sizeBytes: processed.sizeBytes,
-        durationMs: processed.durationMs,
-        cachedAtMs: now.getTime(),
-      });
-
-      this.emitMediaStatus({
-        jobId: params.jobId,
-        roomId: params.roomId,
-        submittedByUserId: params.user.id,
-        status: "ready",
-        stage: "enqueued",
-        title: params.title,
-        mediaItemId: mediaItem.id,
-        queueEntryId: queueEntry.id,
-      });
-
-      this.events.emit("media:enqueued", {
-        roomId: params.roomId,
-        queueEntryId: queueEntry.id,
-      });
-
-      await this.pruneRoomMediaLimit(params.roomId, now);
+        await this.pruneRoomMediaLimit(params.roomId, meta.now);
+      }
     } catch (err) {
       if (err instanceof ProcessExecutionError) {
         this.logger?.warn(
@@ -1436,12 +1569,6 @@ export class MediaPipelineService {
         title: params.title,
         errorMessage: sanitizePublicErrorMessage(err),
       });
-    } finally {
-      if (jobTmpDir) {
-        await rm(jobTmpDir, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-      }
     }
   }
 

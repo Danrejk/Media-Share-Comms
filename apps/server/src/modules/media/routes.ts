@@ -186,6 +186,7 @@ async function streamUploadPartToTempFile(
   let totalBytes = 0;
 
   const sizeGuard = new Transform({
+    highWaterMark: 64 * 1024,
     transform(chunk: Buffer, _encoding, callback) {
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
@@ -196,7 +197,10 @@ async function streamUploadPartToTempFile(
     },
   });
 
-  const writeStream = createWriteStream(tempFilePath, { flags: "wx" });
+  const writeStream = createWriteStream(tempFilePath, {
+    flags: "wx",
+    highWaterMark: 64 * 1024,
+  });
 
   try {
     await pipeline(fileStream, sizeGuard, writeStream);

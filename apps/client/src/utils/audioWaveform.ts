@@ -122,6 +122,103 @@ export interface SpeechEnvelopeData {
 const SPEECH_ENVELOPE_CACHE_MAX = 8;
 const speechEnvelopeCache = new Map<string, SpeechEnvelopeData>();
 
+function setSpeechEnvelopeCache(cacheKey: string, value: SpeechEnvelopeData): void {
+  if (speechEnvelopeCache.has(cacheKey)) {
+    speechEnvelopeCache.delete(cacheKey);
+  } else if (speechEnvelopeCache.size >= SPEECH_ENVELOPE_CACHE_MAX) {
+    const oldestKey = speechEnvelopeCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      speechEnvelopeCache.delete(oldestKey);
+    }
+  }
+  speechEnvelopeCache.set(cacheKey, value);
+}
+
+/**
+ * Extracts a high-resolution (default 30ms) voice-focused RMS speech envelope
+ * in `[0..1]` directly from an already-decoded `AudioBuffer` for 1:1 lip-sync.
+ */
+export function extractSpeechEnvelopeFromAudioBuffer(
+  audioBuffer: AudioBuffer,
+  frameMs = 30,
+  cacheKey?: string,
+): SpeechEnvelopeData | null {
+  if (cacheKey) {
+    const cached = speechEnvelopeCache.get(cacheKey);
+    if (cached && cached.frameMs === frameMs) {
+      setSpeechEnvelopeCache(cacheKey, cached);
+      return cached;
+    }
+  }
+
+  const channelCount = audioBuffer.numberOfChannels;
+  if (channelCount === 0 || audioBuffer.length === 0) {
+    return null;
+  }
+
+  const sampleRate = audioBuffer.sampleRate;
+  const samplesPerFrame = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
+  const totalSamples = audioBuffer.length;
+  const frameCount = Math.max(1, Math.ceil(totalSamples / samplesPerFrame));
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = channelCount > 1 ? audioBuffer.getChannelData(1) : null;
+
+  const rawRms = new Float32Array(frameCount);
+  const nonZeroVals: number[] = [];
+
+  // Voice-band pre-emphasis (rejects low-frequency rumble/bumps, highlights speech formants)
+  let prevSample = 0;
+  for (let f = 0; f < frameCount; f += 1) {
+    const start = f * samplesPerFrame;
+    const end = Math.min(totalSamples, start + samplesPerFrame);
+    let sumSq = 0;
+    let count = 0;
+    for (let i = start; i < end; i += 2) {
+      const s0 = ch0[i] ?? 0;
+      const s1 = ch1 ? (ch1[i] ?? 0) : s0;
+      const mono = (s0 + s1) * 0.5;
+      const emphasized = mono - 0.92 * prevSample;
+      prevSample = mono;
+      sumSq += emphasized * emphasized;
+      count += 1;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    rawRms[f] = rms;
+    if (rms > 0.002) {
+      nonZeroVals.push(rms);
+    }
+  }
+
+  // Normalize against 95th percentile so a single loud pop doesn't crush quiet speech
+  let refPeak = 0.05;
+  if (nonZeroVals.length > 0) {
+    nonZeroVals.sort((a, b) => a - b);
+    const p95Idx = Math.min(
+      nonZeroVals.length - 1,
+      Math.floor(nonZeroVals.length * 0.95),
+    );
+    refPeak = Math.max(0.015, nonZeroVals[p95Idx] ?? 0.05);
+  }
+
+  const frames = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f += 1) {
+    const norm = Math.min(1, (rawRms[f] ?? 0) / refPeak);
+    // Slight gamma compression for natural dynamic range without boosting silence
+    frames[f] = norm < 0.04 ? 0 : Math.pow(norm, 0.78);
+  }
+
+  const result: SpeechEnvelopeData = {
+    frames,
+    frameMs,
+    durationSec: audioBuffer.duration,
+  };
+
+  if (cacheKey) {
+    setSpeechEnvelopeCache(cacheKey, result);
+  }
+  return result;
+}
+
 /**
  * Decodes an audio URL via Web Audio API and extracts a high-resolution (default 30ms)
  * voice-focused RMS speech envelope in `[0..1]` for accurate 1:1 lip-sync.
@@ -136,6 +233,7 @@ export async function extractSpeechEnvelopeFromUrl(
 
   const cached = speechEnvelopeCache.get(url);
   if (cached && cached.frameMs === frameMs) {
+    setSpeechEnvelopeCache(url, cached);
     return cached;
   }
 
@@ -156,76 +254,7 @@ export async function extractSpeechEnvelopeFromUrl(
     const arrayBuffer = await response.arrayBuffer();
     audioCtx = new AudioCtx();
     const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-    const channelCount = audioBuffer.numberOfChannels;
-    if (channelCount === 0 || audioBuffer.length === 0) {
-      return null;
-    }
-
-    const sampleRate = audioBuffer.sampleRate;
-    const samplesPerFrame = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
-    const totalSamples = audioBuffer.length;
-    const frameCount = Math.max(1, Math.ceil(totalSamples / samplesPerFrame));
-    const ch0 = audioBuffer.getChannelData(0);
-    const ch1 = channelCount > 1 ? audioBuffer.getChannelData(1) : null;
-
-    const rawRms = new Float32Array(frameCount);
-    const nonZeroVals: number[] = [];
-
-    // Voice-band pre-emphasis (rejects low-frequency rumble/bumps, highlights speech formants)
-    let prevSample = 0;
-    for (let f = 0; f < frameCount; f += 1) {
-      const start = f * samplesPerFrame;
-      const end = Math.min(totalSamples, start + samplesPerFrame);
-      let sumSq = 0;
-      let count = 0;
-      for (let i = start; i < end; i += 2) {
-        const s0 = ch0[i] ?? 0;
-        const s1 = ch1 ? (ch1[i] ?? 0) : s0;
-        const mono = (s0 + s1) * 0.5;
-        const emphasized = mono - 0.92 * prevSample;
-        prevSample = mono;
-        sumSq += emphasized * emphasized;
-        count += 1;
-      }
-      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
-      rawRms[f] = rms;
-      if (rms > 0.002) {
-        nonZeroVals.push(rms);
-      }
-    }
-
-    // Normalize against 95th percentile so a single loud pop doesn't crush quiet speech
-    let refPeak = 0.05;
-    if (nonZeroVals.length > 0) {
-      nonZeroVals.sort((a, b) => a - b);
-      const p95Idx = Math.min(
-        nonZeroVals.length - 1,
-        Math.floor(nonZeroVals.length * 0.95),
-      );
-      refPeak = Math.max(0.015, nonZeroVals[p95Idx] ?? 0.05);
-    }
-
-    const frames = new Float32Array(frameCount);
-    for (let f = 0; f < frameCount; f += 1) {
-      const norm = Math.min(1, (rawRms[f] ?? 0) / refPeak);
-      // Slight gamma compression for natural dynamic range without boosting silence
-      frames[f] = norm < 0.04 ? 0 : Math.pow(norm, 0.78);
-    }
-
-    const result: SpeechEnvelopeData = {
-      frames,
-      frameMs,
-      durationSec: audioBuffer.duration,
-    };
-
-    if (speechEnvelopeCache.size >= SPEECH_ENVELOPE_CACHE_MAX) {
-      const oldestKey = speechEnvelopeCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        speechEnvelopeCache.delete(oldestKey);
-      }
-    }
-    speechEnvelopeCache.set(url, result);
-    return result;
+    return extractSpeechEnvelopeFromAudioBuffer(audioBuffer, frameMs, url);
   } catch {
     return null;
   } finally {

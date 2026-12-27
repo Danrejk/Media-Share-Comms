@@ -17,6 +17,7 @@ import {
   loadServerUrl,
 } from "../services/storage";
 import {
+  extractSpeechEnvelopeFromAudioBuffer,
   extractSpeechEnvelopeFromUrl,
   sampleSpeechEnvelopeAtTime,
   type SpeechEnvelopeData,
@@ -413,6 +414,25 @@ function TypewriterPacketText({
   );
 }
 
+export function resolveVoiceOverlayAudioAttrs(params: {
+  isFileSource: boolean;
+  shouldPlay: boolean;
+  useRawAudioFallback: boolean;
+  resolvedUrl: string;
+}): { src: string | undefined; preload: "none" | "metadata" | "auto" } {
+  return {
+    src:
+      params.isFileSource || params.useRawAudioFallback
+        ? params.resolvedUrl
+        : undefined,
+    preload: params.isFileSource
+      ? params.shouldPlay
+        ? "auto"
+        : "metadata"
+      : "none",
+  };
+}
+
 interface TacticalVoicePacketBodyProps {
   message: ChatMessage;
   shouldPlay: boolean;
@@ -440,6 +460,7 @@ function TacticalVoicePacketBody({
   const [playState, setPlayState] = useState<"queued" | "playing" | "ended">(
     shouldPlay ? "playing" : "queued",
   );
+  const [useRawAudioFallback, setUseRawAudioFallback] = useState(false);
   const [pulsePhase, setPulsePhase] = useState(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -468,23 +489,6 @@ function TacticalVoicePacketBody({
   onSpeechFrameRef.current = onSpeechFrame;
 
   const resolvedUrl = resolveVoiceMediaUrl(audio.mediaUrl);
-
-  // Decode real PCM audio into a 30ms speech envelope for accurate 1:1 lip-sync
-  useEffect(() => {
-    if (isFileSource || !onSpeechFrameRef.current) {
-      return;
-    }
-    let cancelled = false;
-    speechEnvelopeRef.current = null;
-    void extractSpeechEnvelopeFromUrl(resolvedUrl, 30).then((env) => {
-      if (!cancelled && env) {
-        speechEnvelopeRef.current = env;
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [resolvedUrl, isFileSource]);
 
   const reportEnded = useCallback(() => {
     if (endedReportedRef.current) {
@@ -537,18 +541,32 @@ function TacticalVoicePacketBody({
     let cancelled = false;
 
     const startRawElementFallback = () => {
-      if (cancelled || endedReportedRef.current || !audioRef.current) {
+      const elRef = audioRef.current;
+      if (cancelled || endedReportedRef.current || !elRef) {
         return;
+      }
+      if (!isFileSource) {
+        setUseRawAudioFallback(true);
+        if (elRef.getAttribute("src") !== resolvedUrl) {
+          elRef.src = resolvedUrl;
+        }
+        if (!speechEnvelopeRef.current && onSpeechFrameRef.current) {
+          void extractSpeechEnvelopeFromUrl(resolvedUrl, 30).then((env) => {
+            if (!cancelled && env) {
+              speechEnvelopeRef.current = env;
+            }
+          });
+        }
       }
       const settings = loadAudioSettings();
       const baseVol = Math.max(0, Math.min(1, settings.volume));
-      audioRef.current.muted = settings.muted;
-      audioRef.current.volume =
+      elRef.muted = settings.muted;
+      elRef.volume =
         isFileSource && duckedRef.current
           ? baseVol * FILE_DUCK_VOLUME_MULTIPLIER
           : baseVol;
       setPlayState("playing");
-      void audioRef.current.play().catch(() => {
+      void elRef.play().catch(() => {
         // Retry once audio is ready if initial play raced with loading
       });
     };
@@ -593,8 +611,18 @@ function TacticalVoicePacketBody({
           return;
         }
         const arrayBuf = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-        if (cancelled || endedReportedRef.current || ctx.state !== "running") {
+        const decoded = await ctx.decodeAudioData(arrayBuf);
+        if (cancelled || endedReportedRef.current) {
+          return;
+        }
+        if (onSpeechFrameRef.current) {
+          speechEnvelopeRef.current = extractSpeechEnvelopeFromAudioBuffer(
+            decoded,
+            30,
+            resolvedUrl,
+          );
+        }
+        if (ctx.state !== "running") {
           startRawElementFallback();
           return;
         }
@@ -691,9 +719,11 @@ function TacticalVoicePacketBody({
         ? audio.waveform
         : waveformBars.current;
     animatorRef.current.reset(performance.now());
+    let lastPulseAt = 0;
 
     const tick = (now: number) => {
-      if (!reduced) {
+      if (!reduced && now - lastPulseAt >= 50) {
+        lastPulseAt = now;
         setPulsePhase(now / 260);
       }
       const el = audioRef.current;
@@ -751,11 +781,25 @@ function TacticalVoicePacketBody({
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.onloadedmetadata = null;
+        el.ontimeupdate = null;
+        el.onended = null;
+        el.onerror = null;
+        el.removeAttribute("src");
+        el.load();
       }
     };
   }, []);
+
+  const audioAttrs = resolveVoiceOverlayAudioAttrs({
+    isFileSource,
+    shouldPlay,
+    useRawAudioFallback,
+    resolvedUrl,
+  });
 
   const progressRatio =
     playState === "ended"
@@ -780,8 +824,8 @@ function TacticalVoicePacketBody({
     <div className="hud-vox-body">
       <audio
         ref={audioRef}
-        src={resolvedUrl}
-        preload="auto"
+        src={audioAttrs.src}
+        preload={audioAttrs.preload}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
@@ -1228,10 +1272,20 @@ function LiveVoicePacketCard({ item }: { item: ActiveLiveVoiceCard }) {
 
   useEffect(() => {
     let rafId: number | null = null;
+    let prevFrame: SpeechAvatarFrame = IDLE_SPEECH_FRAME;
     animatorRef.current.reset(performance.now());
     const tick = (now: number) => {
       const frame = animatorRef.current.step(micLevelRef.current, now, true, true);
-      setSpeechFrame(frame);
+      if (
+        prevFrame.isOpen !== frame.isOpen ||
+        Math.round(prevFrame.energy * 100) !== Math.round(frame.energy * 100) ||
+        Math.round(prevFrame.translateY * 100) !== Math.round(frame.translateY * 100) ||
+        Math.round(prevFrame.scale * 1000) !== Math.round(frame.scale * 1000) ||
+        Math.round(prevFrame.rotateDeg * 100) !== Math.round(frame.rotateDeg * 100)
+      ) {
+        prevFrame = frame;
+        setSpeechFrame(frame);
+      }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);

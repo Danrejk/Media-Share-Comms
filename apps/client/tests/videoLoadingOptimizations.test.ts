@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveDisplayMediaSource } from "../src/components/MediaOverlayWindow";
+import { playBackgroundVoiceNote } from "../src/services/androidBackgroundAudio";
+import {
+  extractSpeechEnvelopeFromAudioBuffer,
+  extractSpeechEnvelopeFromUrl,
+} from "../src/utils/audioWaveform";
 import { LiveFramePlayer, wrapFramePacket } from "../src/utils/liveFrameStream";
 import { LiveMsePlayer, blobToBase64 } from "../src/utils/liveStreamPlayer";
 
@@ -415,5 +420,154 @@ describe("LiveMsePlayer pending chunk cap and buffer trimming", () => {
     expect(mse.removed).toEqual([[0, 3.5]]);
 
     player.destroy();
+  });
+});
+
+describe("extractSpeechEnvelopeFromAudioBuffer & cache reuse", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns null for empty AudioBuffer and shares LRU cache with extractSpeechEnvelopeFromUrl", async () => {
+    const emptyBuf = {
+      numberOfChannels: 0,
+      length: 0,
+      sampleRate: 16_000,
+      duration: 0,
+      getChannelData: () => new Float32Array(0),
+    } as unknown as AudioBuffer;
+    expect(extractSpeechEnvelopeFromAudioBuffer(emptyBuf, 30, "empty-key")).toBeNull();
+
+    const samples = new Float32Array(1600);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = i < 800 ? Math.sin(i * 0.2) * 0.5 : 0;
+    }
+    const getChannelData = vi.fn(() => samples);
+    const validBuf = {
+      numberOfChannels: 1,
+      length: samples.length,
+      sampleRate: 16_000,
+      duration: samples.length / 16_000,
+      getChannelData,
+    } as unknown as AudioBuffer;
+
+    const cacheKey = "https://media.example.com/api/media/vox-cache-hit?token=1";
+    const first = extractSpeechEnvelopeFromAudioBuffer(validBuf, 30, cacheKey);
+    expect(first).not.toBeNull();
+    expect(first!.frameMs).toBe(30);
+    expect(first!.durationSec).toBeCloseTo(0.1, 5);
+    expect(first!.frames.length).toBeGreaterThan(0);
+    expect(first!.frames[0]).toBeGreaterThan(0);
+    expect(getChannelData).toHaveBeenCalledTimes(1);
+
+    // Calling again with the same cacheKey returns cached envelope without re-reading channels.
+    const second = extractSpeechEnvelopeFromAudioBuffer(validBuf, 30, cacheKey);
+    expect(second).toBe(first);
+    expect(getChannelData).toHaveBeenCalledTimes(1);
+
+    // extractSpeechEnvelopeFromUrl hits the same cache without fetching.
+    const fetchMock = vi.fn();
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", fetchMock);
+    const fromUrl = await extractSpeechEnvelopeFromUrl(cacheKey, 30);
+    expect(fromUrl).toBe(first);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("playBackgroundVoiceNote cleanup and 120s safety timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function setupDomAudio() {
+    const created: Array<{
+      src: string;
+      volume: number;
+      autoplay: boolean;
+      style: { display: string };
+      onended: (() => void) | null;
+      onerror: (() => void) | null;
+      play: ReturnType<typeof vi.fn>;
+      pause: ReturnType<typeof vi.fn>;
+      removeAttribute: ReturnType<typeof vi.fn>;
+      load: ReturnType<typeof vi.fn>;
+      remove: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.stubGlobal("document", {
+      createElement: () => {
+        const el = {
+          src: "",
+          volume: 1,
+          autoplay: false,
+          style: { display: "" },
+          onended: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          play: vi.fn(async () => undefined),
+          pause: vi.fn(),
+          removeAttribute: vi.fn((name: string) => {
+            if (name === "src") el.src = "";
+          }),
+          load: vi.fn(),
+          remove: vi.fn(),
+        };
+        created.push(el);
+        return el;
+      },
+      body: {
+        appendChild: vi.fn(),
+      },
+    });
+    return created;
+  }
+
+  it("calls load() on ended cleanup and clears the safety timeout idempotently", () => {
+    vi.useFakeTimers();
+    const created = setupDomAudio();
+
+    playBackgroundVoiceNote({
+      serverBaseUrl: "https://media.example.com",
+      mediaUrl: "/api/media/v1",
+      token: "tok",
+      volume: 0.7,
+      muted: false,
+    });
+
+    expect(created).toHaveLength(1);
+    const el = created[0];
+    el.onended?.();
+    expect(el.pause).toHaveBeenCalledTimes(1);
+    expect(el.removeAttribute).toHaveBeenCalledWith("src");
+    expect(el.load).toHaveBeenCalledTimes(1);
+    expect(el.remove).toHaveBeenCalledTimes(1);
+
+    // Advancing past 120s must not clean up a second time.
+    vi.advanceTimersByTime(125_000);
+    expect(el.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("cleans up stalled background audio elements after 120s safety timeout", () => {
+    vi.useFakeTimers();
+    const created = setupDomAudio();
+
+    playBackgroundVoiceNote({
+      serverBaseUrl: "https://media.example.com",
+      mediaUrl: "/api/media/v-stalled",
+      token: "tok",
+      volume: 0.8,
+      muted: false,
+    });
+
+    const el = created[0];
+    vi.advanceTimersByTime(119_999);
+    expect(el.load).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(el.pause).toHaveBeenCalledTimes(1);
+    expect(el.removeAttribute).toHaveBeenCalledWith("src");
+    expect(el.load).toHaveBeenCalledTimes(1);
+    expect(el.remove).toHaveBeenCalledTimes(1);
   });
 });

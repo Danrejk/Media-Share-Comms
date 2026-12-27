@@ -1782,20 +1782,25 @@ pub fn compute_extra_height_rect(
     })
 }
 
-/// Clears mini-mode state and removes any closed/destroyed overlay window from
-/// `active_slots` so the next clip starts at the normal saved geometry.
-pub fn handle_overlay_window_destroyed(window: &Window) {
-    let Some(state) = window.app_handle().try_state::<OverlayState>() else {
-        return;
-    };
-    let label = window.label();
+fn remove_active_slot_from_state(state: &OverlayState, label: &str) -> bool {
     if let Ok(mut slots) = state.active_slots.lock() {
         if let Some(mut slot) = slots.remove(label) {
             slot.mini_mode = false;
             slot.pre_mini_rect = None;
             slot.extra_height_logical = 0;
+            return true;
         }
+    }
+    false
+}
+
+/// Clears mini-mode state and removes any closed/destroyed overlay window from
+/// `active_slots` so the next clip starts at the normal saved geometry.
+pub fn handle_overlay_window_destroyed(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return;
     };
+    let _ = remove_active_slot_from_state(&state, label);
 }
 
 /// Adjusts the calling overlay window's transient extra bottom height (used by
@@ -2486,12 +2491,12 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
         }
     };
 
-    let (target_label, target_window, final_rect) = match selection {
+    let (target_label, target_window, final_rect, was_newly_created) = match selection {
         TargetSelection::ReuseExisting { label, rect } => {
             let win = app
                 .get_webview_window(&label)
                 .ok_or_else(|| format!("Overlay window '{label}' is not available"))?;
-            (label, win, rect)
+            (label, win, rect, false)
         }
         TargetSelection::SpawnNew {
             label,
@@ -2526,7 +2531,7 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
 
             let is_overflow = slot_index >= MAX_REMEMBERED_SLOTS;
             match create_overlay_window(app, &label, placed, is_overflow) {
-                Ok(win) => (label, win, placed),
+                Ok(win) => (label, win, placed, true),
                 Err(err) => {
                     if let Ok(mut slots) = state.active_slots.lock() {
                         slots.remove(&label);
@@ -2543,9 +2548,11 @@ pub fn show_overlay(app: &AppHandle, payload: serde_json::Value) -> Result<(), S
         }
     }
 
-    apply_position_best_effort(&target_window, final_rect);
-    let _ = target_window.set_always_on_top(true);
-    let _ = target_window.set_skip_taskbar(true);
+    if !was_newly_created {
+        apply_position_best_effort(&target_window, final_rect);
+        let _ = target_window.set_always_on_top(true);
+        let _ = target_window.set_skip_taskbar(true);
+    }
 
     show_overlay_without_focus(&target_window)?;
 
@@ -3059,5 +3066,44 @@ mod tests {
         assert_eq!(grown_hidpi.height, 320);
         let stripped = strip_extra_height_from_rect(grown_hidpi, 40, 1.5);
         assert_eq!(stripped, current);
+    }
+
+    #[test]
+    fn remove_active_slot_clears_slot_and_is_idempotent() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "msc_overlay_destroy_test_{}",
+            std::process::id()
+        ));
+        let state = OverlayState::new(
+            tmp_dir.join("overlay_position.json"),
+            tmp_dir.join("overlay_slots.json"),
+            None,
+            HashMap::new(),
+        );
+        let rect = OverlayPosition {
+            x: 100,
+            y: 100,
+            width: 420,
+            height: 260,
+            target_area_logical: Some(100_000.0),
+        };
+        state.active_slots.lock().unwrap().insert(
+            "overlay_s0_1".to_string(),
+            ActiveOverlaySlot {
+                window_label: "overlay_s0_1".to_string(),
+                slot_index: 0,
+                queue_entry_id: "entry-1".to_string(),
+                rect,
+                last_programmatic_rect: None,
+                pending_prepare: None,
+                pending_start: None,
+                mini_mode: true,
+                pre_mini_rect: Some(rect),
+                extra_height_logical: 40,
+            },
+        );
+        assert!(remove_active_slot_from_state(&state, "overlay_s0_1"));
+        assert!(state.active_slots.lock().unwrap().is_empty());
+        assert!(!remove_active_slot_from_state(&state, "overlay_s0_1"));
     }
 }

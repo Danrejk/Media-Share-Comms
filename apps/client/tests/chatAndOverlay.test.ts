@@ -5,7 +5,9 @@ import {
   isVoiceFileSource,
   MAX_CHAT_OVERLAY_ITEMS,
   pushWalkieTalkieOverlayItem,
+  resolveVoiceOverlayAudioAttrs,
   selectActiveOverlayAudioIds,
+  WalkieTalkieOverlayStack,
 } from "../src/components/ChatOverlayWindow";
 import { isHologramVideoClip } from "../src/components/MediaOverlayWindow";
 import { createElement } from "react";
@@ -416,5 +418,89 @@ describe("selectActiveOverlayAudioIds (independent file & voice lanes)", () => {
       activeVoxId: null,
       activeFileId: file2.id,
     });
+  });
+});
+
+describe("voice overlay preload & raw fallback behavior", () => {
+  it("defers <audio> src and preload for voice packets until raw fallback, and scopes file preload by queue state", () => {
+    const url = "https://media.example.com/api/media/vox-1?token=tok";
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: false,
+        shouldPlay: true,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: undefined, preload: "none" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: false,
+        shouldPlay: true,
+        useRawAudioFallback: true,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "none" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: true,
+        shouldPlay: true,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "auto" });
+
+    expect(
+      resolveVoiceOverlayAudioAttrs({
+        isFileSource: true,
+        shouldPlay: false,
+        useRawAudioFallback: false,
+        resolvedUrl: url,
+      }),
+    ).toEqual({ src: url, preload: "metadata" });
+
+    const voiceMsg: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000301", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/vox-1",
+        durationMs: 4000,
+        source: "voice",
+        title: "Głosówka",
+      },
+    };
+    const fileActive: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000302", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/file-1",
+        durationMs: 12000,
+        source: "file",
+        title: "song.mp3",
+      },
+    };
+    const fileQueued: ChatMessage = {
+      ...makeChatMessage("00000000-0000-4000-8000-000000000303", ""),
+      audio: {
+        mediaUrl: "https://media.example.com/api/media/file-2",
+        durationMs: 10000,
+        source: "file",
+        title: "song2.mp3",
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(WalkieTalkieOverlayStack, {
+        messages: [voiceMsg, fileActive, fileQueued],
+      }),
+    );
+    const audioTags = html.match(/<audio[^>]*>/g) ?? [];
+    expect(audioTags).toHaveLength(3);
+    expect(audioTags[0]).toContain('preload="none"');
+    expect(audioTags[0]).not.toContain("src=");
+    expect(audioTags[1]).toContain('preload="auto"');
+    expect(audioTags[1]).toContain("file-1");
+    expect(audioTags[2]).toContain('preload="metadata"');
+    expect(audioTags[2]).toContain("file-2");
   });
 });

@@ -843,6 +843,8 @@ function buildTranscodeArgs(
   );
 
   args.push(
+    "-threads",
+    String(FFMPEG_THREADS),
     "-i",
     inputPath,
     "-t",
@@ -891,6 +893,10 @@ function buildTranscodeArgs(
       "-g",
       "60",
       "-lag-in-frames",
+      "0",
+      "-frame-parallel",
+      "1",
+      "-auto-alt-ref",
       "0",
     );
   }
@@ -978,6 +984,8 @@ function buildTranscodeAudioArgs(
   }
 
   args.push(
+    "-threads",
+    "1",
     "-i",
     inputPath,
     "-t",
@@ -995,6 +1003,10 @@ function buildTranscodeAudioArgs(
     "48000",
     "-b:a",
     "64k",
+    "-reserve_index_space",
+    "4096",
+    "-cluster_time_limit",
+    "1500",
     "-f",
     "webm",
     outputPath,
@@ -1049,6 +1061,7 @@ export async function sanitizeImageOrGif(
     (kind === "gif" ? MAX_GIF_DIMENSION : MAX_IMAGE_DIMENSION);
   const quality = options.quality ?? 85;
   const scaleFilter = `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease`;
+  const imageThreads = String(Math.min(2, FFMPEG_THREADS));
 
   const args: string[] =
     kind === "gif"
@@ -1057,6 +1070,8 @@ export async function sanitizeImageOrGif(
           "-y",
           "-loglevel",
           "error",
+          "-threads",
+          imageThreads,
           "-i",
           inputPath,
           "-map",
@@ -1064,7 +1079,7 @@ export async function sanitizeImageOrGif(
           "-map_metadata",
           "-1",
           "-vf",
-          `${scaleFilter},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`,
+          `${scaleFilter},split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`,
           "-loop",
           "0",
           "-f",
@@ -1076,6 +1091,8 @@ export async function sanitizeImageOrGif(
           "-y",
           "-loglevel",
           "error",
+          "-threads",
+          imageThreads,
           "-i",
           inputPath,
           "-map",

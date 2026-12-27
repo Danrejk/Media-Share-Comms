@@ -501,5 +501,45 @@ describe("SSRF Protection (ssrf.ts)", () => {
         ),
       ).rejects.toBeInstanceOf(SsrfError);
     });
+
+    it("reuses initialSafe without repeating the initial DNS lookup while still validating redirect hops", async () => {
+      const dnsSpy = vi.fn(publicDns);
+      const initialSafe = await assertSafeMediaUrl(
+        "https://youtu.be/abc123XYZ89",
+        dnsSpy,
+      );
+      expect(dnsSpy).toHaveBeenCalledTimes(1);
+      dnsSpy.mockClear();
+
+      const redirectFetch: RedirectFetchFn = async (url) =>
+        url === "https://youtu.be/abc123XYZ89"
+          ? {
+              status: 302,
+              location: "https://www.youtube.com/watch?v=abc123XYZ89",
+            }
+          : { status: 200, location: null };
+
+      const resolved = await resolveSafeMediaRedirects(
+        "https://youtu.be/abc123XYZ89",
+        { dnsLookup: dnsSpy, fetchFn: redirectFetch, initialSafe },
+      );
+      expect(resolved.href).toBe("https://www.youtube.com/watch?v=abc123XYZ89");
+      expect(dnsSpy).toHaveBeenCalledTimes(1);
+      expect(dnsSpy).toHaveBeenCalledWith("www.youtube.com");
+
+      // Unsafe redirect target is still blocked even when initialSafe is reused
+      const unsafeDnsSpy = vi.fn<DnsLookupFn>(async () => [
+        { address: "169.254.169.254", family: 4 },
+      ]);
+      await expect(
+        resolveSafeMediaRedirects("https://youtu.be/abc123XYZ89", {
+          dnsLookup: unsafeDnsSpy,
+          fetchFn: redirectFetch,
+          initialSafe,
+        }),
+      ).rejects.toBeInstanceOf(SsrfError);
+      expect(unsafeDnsSpy).toHaveBeenCalledTimes(1);
+      expect(unsafeDnsSpy).toHaveBeenCalledWith("www.youtube.com");
+    });
   });
 });

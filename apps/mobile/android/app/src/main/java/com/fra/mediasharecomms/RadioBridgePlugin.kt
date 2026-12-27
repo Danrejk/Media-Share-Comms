@@ -257,7 +257,7 @@ class RadioBridgePlugin : Plugin() {
                 ),
             )
         }
-        return RadioForegroundService.overlays ?: OverlayWindowManager(context.applicationContext)
+        return RadioForegroundService.getOrCreateOverlays(context)
     }
 
     companion object {

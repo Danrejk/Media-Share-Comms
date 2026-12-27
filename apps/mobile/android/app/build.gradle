@@ -31,7 +31,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions {
-        jvmTarget = '17'
+        jvmTarget = JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_21) ? '21' : '17'
     }
     signingConfigs {
         release {

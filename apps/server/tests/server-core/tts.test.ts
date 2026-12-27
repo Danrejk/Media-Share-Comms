@@ -116,7 +116,50 @@ describe("TTS module", () => {
       });
       expect(ok.statusCode).toBe(200);
       expect(ok.headers["content-type"]).toContain("audio/mpeg");
+      expect(ok.headers["cache-control"]).toBe("private, max-age=86400, immutable");
+      expect(ok.headers["content-length"]).toBe(String(fakeAudio.byteLength));
+      const etag = ok.headers.etag;
+      expect(typeof etag).toBe("string");
+      expect(etag).toMatch(/^"tts-[0-9a-f]+-\d+"$/);
       expect(ok.rawPayload.equals(fakeAudio)).toBe(true);
+
+      const notModified = await app.inject({
+        method: "GET",
+        url: "/api/tts/announcement?kind=ptt&username=Chaineek",
+        headers: {
+          authorization: "Bearer valid-token",
+          "if-none-match": String(etag),
+        },
+      });
+      expect(notModified.statusCode).toBe(304);
+      expect(notModified.headers.etag).toBe(etag);
+      expect(notModified.headers["cache-control"]).toBe(
+        "private, max-age=86400, immutable",
+      );
+      expect(notModified.rawPayload.byteLength).toBe(0);
+
+      const mismatch = await app.inject({
+        method: "GET",
+        url: "/api/tts/announcement?kind=ptt&username=Chaineek",
+        headers: {
+          authorization: "Bearer valid-token",
+          "if-none-match": '"tts-stale-0"',
+        },
+      });
+      expect(mismatch.statusCode).toBe(200);
+      expect(mismatch.rawPayload.equals(fakeAudio)).toBe(true);
+
+      const head = await app.inject({
+        method: "HEAD",
+        url: "/api/tts/announcement?kind=ptt&username=Chaineek",
+        headers: { authorization: "Bearer valid-token" },
+      });
+      expect(head.statusCode).toBe(200);
+      expect(head.headers.etag).toBe(etag);
+      expect(head.headers["cache-control"]).toBe("private, max-age=86400, immutable");
+      expect(head.headers["content-type"]).toContain("audio/mpeg");
+      expect(head.headers["content-length"]).toBe(String(fakeAudio.byteLength));
+      expect(head.rawPayload.byteLength).toBe(0);
 
       const sysOnline = await app.inject({
         method: "GET",

@@ -3,6 +3,7 @@ package com.fra.mediasharecomms
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -41,7 +42,7 @@ class RadioForegroundService : Service() {
         super.onCreate()
         isRunning = true
         instance = this
-        overlays = OverlayWindowManager(applicationContext)
+        overlays = getOrCreateOverlays(applicationContext)
         updateLocksForState(currentState)
         registerScreenReceiver()
         registerNetworkCallback()
@@ -188,6 +189,10 @@ class RadioForegroundService : Service() {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    NotificationThumbnailLoader.clearCache()
+                    overlays?.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                }
                 emitScreenState()
             }
         }
@@ -315,6 +320,12 @@ class RadioForegroundService : Service() {
         @Volatile
         var overlays: OverlayWindowManager? = null
             private set
+
+        @Synchronized
+        fun getOrCreateOverlays(context: Context): OverlayWindowManager {
+            overlays?.let { return it }
+            return OverlayWindowManager(context.applicationContext).also { overlays = it }
+        }
 
         fun startOrUpdate(context: Context, state: RadioServiceState) {
             currentState = state

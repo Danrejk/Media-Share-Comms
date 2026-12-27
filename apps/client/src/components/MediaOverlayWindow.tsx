@@ -258,12 +258,34 @@ export function MediaOverlayWindow() {
   const startedEntryIdRef = useRef<string | null>(null);
   const presentedEntryIdRef = useRef<string | null>(null);
   const lastReportedAspectRef = useRef<string | null>(null);
+  const lastDisplayedRemainingSecRef = useRef<string>("");
+  const lastLiveElapsedSecRef = useRef<number>(-1);
   const rafIdRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
   const driftIntervalRef = useRef<number | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
   const lockTimerRef = useRef<number | null>(null);
   const preLockTimerRef = useRef<number | null>(null);
+
+  function updateRemainingMsIfChanged(nextMs: number, force = false) {
+    const safeMs = Math.max(0, nextMs);
+    const label = formatCountdownMs(safeMs);
+    if (!force && safeMs !== 0 && lastDisplayedRemainingSecRef.current === label) {
+      return;
+    }
+    lastDisplayedRemainingSecRef.current = label;
+    setRemainingMs(safeMs);
+  }
+
+  function updateLiveElapsedMsIfChanged(nextMs: number, force = false) {
+    const safeMs = Math.max(0, nextMs);
+    const sec = Math.floor(safeMs / 1000);
+    if (!force && lastLiveElapsedSecRef.current === sec) {
+      return;
+    }
+    lastLiveElapsedSecRef.current = sec;
+    setLiveElapsedMs(safeMs);
+  }
   const syncLockStateRef = useRef<SyncLockState>("none");
   const activeRunIdRef = useRef(0);
   const dragStateRef = useRef<{
@@ -445,8 +467,8 @@ export function MediaOverlayWindow() {
     setLocalVotedEntryId(null);
     setActiveClip(null);
     setPhase("idle");
-    setRemainingMs(0);
-    setLiveElapsedMs(0);
+    updateRemainingMsIfChanged(0, true);
+    updateLiveElapsedMsIfChanged(0, true);
     setWaitingToStartMs(0);
     setAutoplayBlocked(false);
     setAudioFocusYielded(false);
@@ -516,7 +538,7 @@ export function MediaOverlayWindow() {
       0,
       effectiveDurationMs - Math.max(0, elapsedNowMs),
     );
-    setRemainingMs(startRemaining);
+    updateRemainingMsIfChanged(startRemaining, true);
 
     if (payload.mediaType === "video") {
       const beginVideo = () => {
@@ -593,7 +615,7 @@ export function MediaOverlayWindow() {
           audioRef.current.personalMaxVideoDurationSec,
         );
         const rem = Math.max(0, capDurationMs - Math.max(0, expectedMs));
-        setRemainingMs(rem);
+        updateRemainingMsIfChanged(rem);
 
         const isPersonalCapped =
           audioRef.current.personalMaxVideoDurationSec !== null &&
@@ -647,7 +669,7 @@ export function MediaOverlayWindow() {
         Date.now(),
       );
       const rem = Math.max(0, payload.durationMs - Math.max(0, elapsedMs));
-      setRemainingMs(rem);
+      updateRemainingMsIfChanged(rem);
 
       if (elapsedMs >= payload.durationMs) {
         stopAndReset(true);
@@ -719,7 +741,7 @@ export function MediaOverlayWindow() {
               stopAndReset(true);
               break;
             }
-            setRemainingMs(Math.max(0, nextCapMs - Math.max(0, elapsedMs)));
+            updateRemainingMsIfChanged(Math.max(0, nextCapMs - Math.max(0, elapsedMs)));
           }
           const effectiveAudio = getEffectiveMediaAudio(
             nextAudio,
@@ -796,7 +818,7 @@ export function MediaOverlayWindow() {
             startedEntryIdRef.current = command.payload.queueEntryId;
             setActiveClip(liveClip);
             setPhase("playing");
-            setLiveElapsedMs(0);
+            updateLiveElapsedMsIfChanged(0, true);
             setWaitingToStartMs(0);
             setPlaybackNotice(null);
             updateSyncLockState("none");
@@ -827,7 +849,7 @@ export function MediaOverlayWindow() {
               if (activeRunIdRef.current !== runId) {
                 return;
               }
-              setLiveElapsedMs(Math.max(0, Date.now() - startedAt));
+              updateLiveElapsedMsIfChanged(Math.max(0, Date.now() - startedAt));
             }, 250);
 
             scheduleAnimationFrame(() => {
@@ -895,7 +917,7 @@ export function MediaOverlayWindow() {
           clipRef.current = nextClip;
           setActiveClip(nextClip);
           setPhase("prepared");
-          setRemainingMs(effectivePrepareDurationMs);
+          updateRemainingMsIfChanged(effectivePrepareDurationMs, true);
           setWaitingToStartMs(0);
           setPlaybackNotice(null);
           updateSyncLockState("syncing");
@@ -1007,7 +1029,7 @@ export function MediaOverlayWindow() {
           if (targetOffsetMs < 0) {
             const waitMs = Math.abs(targetOffsetMs);
             setPhase("prepared");
-            setRemainingMs(effectiveStartDurationMs);
+            updateRemainingMsIfChanged(effectiveStartDurationMs, true);
             setWaitingToStartMs(waitMs);
             updateSyncLockState("syncing");
 

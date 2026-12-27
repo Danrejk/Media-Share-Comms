@@ -96,7 +96,7 @@ class OverlaySlot(
         if (current != null && ready) {
             OverlayWebViewFactory.dispatchEvent(current, channel, payloadJson)
         } else {
-            pending.add(channel to payloadJson)
+            enqueuePendingEvent(pending, channel, payloadJson)
         }
     }
 
@@ -131,5 +131,48 @@ class OverlaySlot(
         runCatching { (view.parent as? ViewGroup)?.removeView(view) }
         runCatching { view.removeAllViews() }
         runCatching { view.destroy() }
+    }
+
+    internal companion object {
+        const val MAX_PENDING_EVENTS = 64
+
+        // Regex checks avoid org.json.JSONObject stubs in plain JVM unit tests.
+        private val OVERLAY_LIVE_CHUNK_REGEX = Regex(""""type"\s*:\s*"live_chunk"""")
+        private val CHAT_LIVE_LEVEL_REGEX = Regex(""""action"\s*:\s*"level"""")
+        private val OVERLAY_CRITICAL_CMD_REGEX = Regex(""""type"\s*:\s*"(?:prepare|start|set_audio)"""")
+
+        private fun isDroppableEvent(channel: String, payloadJson: String): Boolean =
+            (channel == "overlay:command" && OVERLAY_LIVE_CHUNK_REGEX.containsMatchIn(payloadJson)) ||
+                (channel == "chat_overlay:live_voice" && CHAT_LIVE_LEVEL_REGEX.containsMatchIn(payloadJson))
+
+        private fun isCriticalEvent(channel: String, payloadJson: String): Boolean =
+            channel == "ui:hud_scale" ||
+                (channel == "overlay:command" && OVERLAY_CRITICAL_CMD_REGEX.containsMatchIn(payloadJson))
+
+        internal fun enqueuePendingEvent(
+            pending: MutableList<Pair<String, String>>,
+            channel: String,
+            payloadJson: String,
+            maxSize: Int = MAX_PENDING_EVENTS,
+        ) {
+            val safeMax = maxSize.coerceAtLeast(1)
+            while (pending.size >= safeMax) {
+                val droppableIdx = pending.indexOfFirst { (ch, payload) -> isDroppableEvent(ch, payload) }
+                if (droppableIdx >= 0) {
+                    pending.removeAt(droppableIdx)
+                    continue
+                }
+                val nonCriticalIdx = pending.indexOfFirst { (ch, payload) -> !isCriticalEvent(ch, payload) }
+                if (nonCriticalIdx >= 0) {
+                    pending.removeAt(nonCriticalIdx)
+                    continue
+                }
+                if (!isCriticalEvent(channel, payloadJson)) {
+                    return
+                }
+                pending.removeAt(0)
+            }
+            pending.add(channel to payloadJson)
+        }
     }
 }

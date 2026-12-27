@@ -426,16 +426,41 @@ export class TtsAnnouncementPlayer {
       }
       await new Promise<void>((resolve) => {
         let settled = false;
+        let source: AudioBufferSourceNode | null = null;
+        let radioChain: ReturnType<typeof createRadioFilterChain> | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
         const done = () => {
           if (!settled) {
             settled = true;
+            if (timer !== null) {
+              globalThis.clearTimeout(timer);
+              timer = null;
+            }
+            if (source) {
+              try {
+                source.onended = null;
+                source.disconnect();
+              } catch {
+                // Ignore disconnect errors.
+              }
+              try {
+                source.buffer = null;
+              } catch {
+                // Ignore buffer clear errors.
+              }
+              source = null;
+            }
+            if (radioChain) {
+              radioChain.dispose();
+              radioChain = null;
+            }
             this.cancelCurrentPlayback = null;
             resolve();
           }
         };
         try {
-          const source = ctx.createBufferSource();
-          const radioChain = createRadioFilterChain(
+          source = ctx.createBufferSource();
+          radioChain = createRadioFilterChain(
             ctx,
             { volume: clamp01(this.volume), muted: false, tone: loadAudioTone() },
             { enableCarrierNoise: true, destination: ctx.destination },
@@ -448,22 +473,25 @@ export class TtsAnnouncementPlayer {
             500,
             Math.min(15_000, Math.ceil((decoded.duration || 3) * 1000) + 300),
           );
-          const timer = globalThis.setTimeout(done, fallbackMs);
+          timer = globalThis.setTimeout(done, fallbackMs);
 
           this.cancelCurrentPlayback = () => {
-            globalThis.clearTimeout(timer);
-            try {
-              source.stop();
-            } catch {
-              // Ignore already-stopped source.
+            if (timer !== null) {
+              globalThis.clearTimeout(timer);
+              timer = null;
             }
-            radioChain.dispose();
+            if (source) {
+              try {
+                source.onended = null;
+                source.stop();
+              } catch {
+                // Ignore already-stopped source.
+              }
+            }
             done();
           };
 
           source.onended = () => {
-            globalThis.clearTimeout(timer);
-            radioChain.dispose();
             done();
           };
           source.start(0);
@@ -493,16 +521,34 @@ export class TtsAnnouncementPlayer {
     );
     await new Promise<void>((resolve) => {
       let settled = false;
+      let audio: HTMLAudioElement | null = null;
+      let timer: ReturnType<typeof setTimeout> | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          if (timer !== null) {
+            globalThis.clearTimeout(timer);
+            timer = null;
+          }
+          if (audio) {
+            try {
+              audio.onended = null;
+              audio.onerror = null;
+              audio.pause();
+              audio.removeAttribute("src");
+              audio.load();
+            } catch {
+              // Ignore cleanup errors.
+            }
+            audio = null;
+          }
           this.cancelCurrentPlayback = null;
           URL.revokeObjectURL(blobUrl);
           resolve();
         }
       };
       try {
-        const audio = new Audio(blobUrl);
+        audio = new Audio(blobUrl);
         const sinkId = loadDefaultAudioOutputId();
         const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
         if (sinkId && typeof audioWithSink.setSinkId === "function") {
@@ -511,18 +557,22 @@ export class TtsAnnouncementPlayer {
           });
         }
         audio.volume = clamp01(this.volume);
-        const timer = globalThis.setTimeout(done, 15_000);
+        timer = globalThis.setTimeout(done, 15_000);
         const finish = () => {
-          globalThis.clearTimeout(timer);
           done();
         };
         this.cancelCurrentPlayback = () => {
-          globalThis.clearTimeout(timer);
-          try {
-            audio.pause();
-            audio.currentTime = 0;
-          } catch {
-            // Ignore pause errors.
+          if (timer !== null) {
+            globalThis.clearTimeout(timer);
+            timer = null;
+          }
+          if (audio) {
+            try {
+              audio.pause();
+              audio.currentTime = 0;
+            } catch {
+              // Ignore pause errors.
+            }
           }
           done();
         };

@@ -115,15 +115,21 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushChatOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = chatSlot.isAttached()
         chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
-        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         chatSlot.dispatch("chat_overlay:message", payloadJson)
     }
 
     fun pushChatLiveVoice(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = chatSlot.isAttached()
         chatSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, chatHeightPx(), Gravity.TOP or Gravity.END, 0, dp(52)))
-        chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            chatSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         chatSlot.dispatch("chat_overlay:live_voice", payloadJson)
     }
 
@@ -134,8 +140,11 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushToastOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = toastSlot.isAttached()
         toastSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, toastHeightPx(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32)))
-        toastSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            toastSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         toastSlot.dispatch("toast_overlay:push", payloadJson)
     }
 
@@ -146,8 +155,11 @@ class OverlayWindowManager(private val context: Context) {
 
     fun pushSubscribeOverlay(payloadJson: String) = runOnMain {
         if (!canDraw()) return@runOnMain
+        val wasAttached = subscribeSlot.isAttached()
         subscribeSlot.ensureAttached(clickThroughParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.START, 0, 0))
-        subscribeSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        if (!wasAttached) {
+            subscribeSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
         subscribeSlot.dispatch("subscribe_overlay:trigger", payloadJson)
         subscribeCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
         val cleanup = Runnable { hideSubscribeOverlay() }

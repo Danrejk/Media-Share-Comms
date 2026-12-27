@@ -2297,4 +2297,328 @@ describe("Media Pipeline Routes & Events (pipeline.test.ts)", () => {
     expect(peakActive).toBe(1);
     expect(startOrder).toEqual(urls);
   });
+
+  it("sets ffmpeg decoder -threads before -i, VP9 frame-parallel/auto-alt-ref, audio seek cues, and GIF diff palette", async () => {
+    const {
+      FFMPEG_THREADS,
+      sanitizeImageOrGif,
+      transcodeAudioToWebm,
+      transcodeVideoToWebm,
+    } = await import("../../src/modules/media/runner.js");
+
+    const calls: Array<readonly string[]> = [];
+    const runner: MediaProcessRunner = {
+      async execFile(_binary, args) {
+        calls.push(args);
+        return { stdout: "", stderr: "" };
+      },
+    };
+
+    // Video re-encode
+    await transcodeVideoToWebm(runner, "/tmp/in.mp4", "/tmp/out.webm", {
+      durationSec: 8,
+      hasAudio: true,
+    });
+    const vidArgs = calls[0]!;
+    const vidInputIdx = vidArgs.indexOf("-i");
+    expect(vidArgs.slice(vidInputIdx - 2, vidInputIdx)).toEqual([
+      "-threads",
+      String(FFMPEG_THREADS),
+    ]);
+    const fpIdx = vidArgs.indexOf("-frame-parallel");
+    expect(vidArgs[fpIdx + 1]).toBe("1");
+    const aarIdx = vidArgs.indexOf("-auto-alt-ref");
+    expect(vidArgs[aarIdx + 1]).toBe("0");
+
+    // Video stream-copy still caps decoder threads before -i, omits VP9 encoder-only flags
+    await transcodeVideoToWebm(runner, "/tmp/in.webm", "/tmp/out-copy.webm", {
+      durationSec: 8,
+      hasAudio: true,
+      video: {
+        codecName: "vp9",
+        width: 854,
+        height: 480,
+        pixFmt: "yuv420p",
+        fps: 30,
+      },
+    });
+    const copyArgs = calls[1]!;
+    const copyInputIdx = copyArgs.indexOf("-i");
+    expect(copyArgs.slice(copyInputIdx - 2, copyInputIdx)).toEqual([
+      "-threads",
+      String(FFMPEG_THREADS),
+    ]);
+    expect(copyArgs).not.toContain("-frame-parallel");
+    expect(copyArgs).not.toContain("-auto-alt-ref");
+
+    // Audio transcode caps decoder threads to 1 before -i and writes WebM cues
+    await transcodeAudioToWebm(runner, "/tmp/voice.ogg", "/tmp/voice.webm", {
+      durationSec: 12,
+    });
+    const audArgs = calls[2]!;
+    const audInputIdx = audArgs.indexOf("-i");
+    expect(audArgs.slice(audInputIdx - 2, audInputIdx)).toEqual([
+      "-threads",
+      "1",
+    ]);
+    const audFIdx = audArgs.lastIndexOf("-f");
+    expect(audArgs.slice(audFIdx - 4, audFIdx + 2)).toEqual([
+      "-reserve_index_space",
+      "4096",
+      "-cluster_time_limit",
+      "1500",
+      "-f",
+      "webm",
+    ]);
+
+    // GIF and image sanitize cap threads to min(2, FFMPEG_THREADS) before -i and GIF uses diff palette
+    const expectedImgThreads = String(Math.min(2, FFMPEG_THREADS));
+    await sanitizeImageOrGif(runner, "/tmp/in.gif", "/tmp/out.gif", "gif");
+    const gifArgs = calls[3]!;
+    const gifInputIdx = gifArgs.indexOf("-i");
+    expect(gifArgs.slice(gifInputIdx - 2, gifInputIdx)).toEqual([
+      "-threads",
+      expectedImgThreads,
+    ]);
+    expect(gifArgs.join(" ")).toContain(
+      "palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
+    );
+
+    await sanitizeImageOrGif(runner, "/tmp/in.png", "/tmp/out.webp", "image");
+    const imgArgs = calls[4]!;
+    const imgInputIdx = imgArgs.indexOf("-i");
+    expect(imgArgs.slice(imgInputIdx - 2, imgInputIdx)).toEqual([
+      "-threads",
+      expectedImgThreads,
+    ]);
+  });
+
+  it("coalesces concurrent previewLink calls with different timestamp params using buildPreviewCacheKey while preserving each caller's defaultStartSec and deduplicating initial DNS lookup", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+    const { buildPreviewCacheKey } = await import(
+      "../../src/modules/media/service.js"
+    );
+
+    expect(
+      buildPreviewCacheKey("https://www.youtube.com/watch?v=tsTest123&t=1m30s"),
+    ).toBe("https://www.youtube.com/watch?v=tsTest123");
+    expect(
+      buildPreviewCacheKey("https://www.youtube.com/watch?v=tsTest123&start=45"),
+    ).toBe("https://www.youtube.com/watch?v=tsTest123");
+    expect(
+      buildPreviewCacheKey(
+        "https://www.youtube.com/watch?v=tsTest123&time_continue=12#t=30s",
+      ),
+    ).toBe("https://www.youtube.com/watch?v=tsTest123");
+    expect(
+      buildPreviewCacheKey("https://www.youtube.com/watch?v=tsTest123#clip=1&t=5s"),
+    ).toBe("https://www.youtube.com/watch?v=tsTest123#clip=1");
+    expect(
+      buildPreviewCacheKey("https://www.youtube.com/watch?v=tsTest123#section"),
+    ).toBe("https://www.youtube.com/watch?v=tsTest123#section");
+
+    let dnsCalls = 0;
+    let ytdlpMetaCount = 0;
+    let releaseMeta!: (out: ExecFileOutput) => void;
+    const metaGate = new Promise<ExecFileOutput>((resolve) => {
+      releaseMeta = resolve;
+    });
+
+    const svc = new PipelineSvc({
+      repository,
+      runner: {
+        async execFile(binary, args) {
+          if (binary === "yt-dlp" && args.includes("--dump-single-json")) {
+            ytdlpMetaCount += 1;
+            return metaGate;
+          }
+          throw new Error(`Unexpected ${binary}`);
+        },
+      },
+      dnsLookup: async () => {
+        dnsCalls += 1;
+        return [{ address: "142.250.190.46", family: 4 }];
+      },
+      fetchFn: async () => ({ status: 200, location: null }),
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+    });
+
+    const p1 = svc.previewLink("https://www.youtube.com/watch?v=tsTest123&t=10");
+    const p2 = svc.previewLink(
+      "https://www.youtube.com/watch?v=tsTest123&start=90",
+    );
+    const p3 = svc.previewLink("https://www.youtube.com/watch?v=tsTest123#t=45s");
+    const p4 = svc.previewLink("https://www.youtube.com/watch?v=tsTest123");
+
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ytdlpMetaCount).toBe(1);
+    // Exactly 1 live DNS lookup per caller (initialSafe reused in resolveSafeMediaRedirects)
+    expect(dnsCalls).toBe(4);
+
+    releaseMeta({
+      stdout: JSON.stringify({
+        title: "Timestamp Shared Clip",
+        duration: 180,
+        thumbnail: null,
+      }),
+      stderr: "",
+    });
+
+    const [r1, r2, r3, r4] = await Promise.all([p1, p2, p3, p4]);
+    expect(r1.defaultStartSec).toBe(10);
+    expect(r2.defaultStartSec).toBe(90);
+    expect(r3.defaultStartSec).toBe(45);
+    expect(r4.defaultStartSec).toBe(0);
+    expect(ytdlpMetaCount).toBe(1);
+  });
+
+  it("deduplicates concurrent identical enqueueLink jobs via inFlightLinkJobs and falls back cleanly if leader fails", async () => {
+    const { MediaPipelineService: PipelineSvc } = await import(
+      "../../src/modules/media/index.js"
+    );
+
+    const counts = { ytdlp: 0, ffprobe: 0, ffmpeg: 0 };
+    let failFirstLeader = false;
+    let releaseDownload!: () => void;
+    let downloadStarted!: () => void;
+    let startedPromise = new Promise<void>((resolve) => {
+      downloadStarted = resolve;
+    });
+    let downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+
+    const svc = new PipelineSvc({
+      repository,
+      runner: {
+        async execFile(binary, args) {
+          if (binary === "yt-dlp") {
+            counts.ytdlp += 1;
+            const callNum = counts.ytdlp;
+            if (callNum === 1) {
+              downloadStarted();
+              await downloadGate;
+              if (failFirstLeader) {
+                throw new ProcessExecutionError(
+                  "yt-dlp",
+                  "leader transient error",
+                  1,
+                  false,
+                  "network blip",
+                );
+              }
+            }
+            const outIdx = args.indexOf("-o");
+            await writeFile(
+              args[outIdx + 1]!.replace("%(ext)s", "mp4"),
+              VALID_MP4_BYTES,
+            );
+            return { stdout: "", stderr: "" };
+          }
+          if (binary === "ffprobe") {
+            counts.ffprobe += 1;
+            return { stdout: "12\n", stderr: "" };
+          }
+          if (binary === "ffmpeg") {
+            counts.ffmpeg += 1;
+            await writeFile(
+              args[args.length - 1]!,
+              Buffer.from("inflight-shared-webm"),
+            );
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected ${binary}`);
+        },
+      },
+      dnsLookup: async () => [{ address: "142.250.190.46", family: 4 }],
+      fetchFn: async () => ({ status: 200, location: null }),
+      events,
+      storageDir,
+      retentionHours: MEDIA_RETENTION_HOURS,
+      now: () => currentNow,
+      maxConcurrentJobs: 2,
+    });
+
+    // 1. Two concurrent identical submissions run only 1 yt-dlp/ffprobe/ffmpeg and copy output for follower
+    const sharedUrl = "https://www.youtube.com/watch?v=inFlightDedup1";
+    await Promise.all([
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: sharedUrl,
+        startSec: 1,
+        endSec: 9,
+      }),
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: sharedUrl,
+        startSec: 1,
+        endSec: 9,
+      }),
+    ]);
+    await startedPromise;
+    await new Promise((r) => setTimeout(r, 15));
+    expect(counts.ytdlp).toBe(1);
+    releaseDownload();
+    await svc.waitForBackgroundJobs();
+
+    expect(counts).toEqual({ ytdlp: 1, ffprobe: 1, ffmpeg: 1 });
+    const items = [...repository.mediaItems.values()];
+    expect(items).toHaveLength(2);
+    expect(items[0]!.filePath).not.toBe(items[1]!.filePath);
+    expect(
+      await readFile(path.join(storageDir, items[0]!.filePath), "utf8"),
+    ).toBe("inflight-shared-webm");
+    expect(
+      await readFile(path.join(storageDir, items[1]!.filePath), "utf8"),
+    ).toBe("inflight-shared-webm");
+
+    // 2. If leader fails, follower falls through to its own download+transcode and succeeds
+    counts.ytdlp = 0;
+    counts.ffprobe = 0;
+    counts.ffmpeg = 0;
+    failFirstLeader = true;
+    startedPromise = new Promise<void>((resolve) => {
+      downloadStarted = resolve;
+    });
+    downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+
+    const fallbackUrl = "https://www.youtube.com/watch?v=inFlightFail1";
+    const statuses: WsServerMediaStatus[] = [];
+    events.on("media:status", (evt) => statuses.push(evt));
+
+    await Promise.all([
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: fallbackUrl,
+        startSec: 0,
+        endSec: 6,
+      }),
+      svc.enqueueLink({
+        user: { id: USER_ID, username: "alice" },
+        roomId: ROOM_ID,
+        url: fallbackUrl,
+        startSec: 0,
+        endSec: 6,
+      }),
+    ]);
+    await startedPromise;
+    await new Promise((r) => setTimeout(r, 15));
+    expect(counts.ytdlp).toBe(1);
+    releaseDownload();
+    await svc.waitForBackgroundJobs();
+
+    expect(counts).toEqual({ ytdlp: 2, ffprobe: 1, ffmpeg: 1 });
+    expect(statuses.filter((e) => e.status === "failed")).toHaveLength(1);
+    expect(statuses.filter((e) => e.status === "ready")).toHaveLength(1);
+  });
 });

@@ -488,6 +488,7 @@ export interface ResolveSafeRedirectsOptions {
   fetchFn?: RedirectFetchFn;
   maxHops?: number;
   hopTimeoutMs?: number;
+  initialSafe?: SafeMediaUrl;
 }
 
 /**
@@ -509,7 +510,8 @@ export async function resolveSafeMediaRedirects(
   const maxHops = options.maxHops ?? MAX_REDIRECT_HOPS;
   const hopTimeoutMs = options.hopTimeoutMs ?? REDIRECT_HOP_TIMEOUT_MS;
 
-  let current = await assertSafeMediaUrl(rawUrl, dnsLookup);
+  let current =
+    options.initialSafe ?? (await assertSafeMediaUrl(rawUrl, dnsLookup));
   const visited = new Set<string>([current.href]);
 
   for (let hop = 0; hop <= maxHops; hop++) {

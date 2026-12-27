@@ -39,4 +39,54 @@ class LowSpecOptimizationsTest {
         assertEquals(4, NotificationThumbnailLoader.computeInSampleSize(1920, 1080, 480, 270))
         assertEquals(8, NotificationThumbnailLoader.computeInSampleSize(3840, 2160, 480, 270))
     }
+
+    @Test
+    fun boundsOverlaySlotPendingQueueAndDropsLiveChunksAndLevelsFirst() {
+        val pending = mutableListOf<Pair<String, String>>()
+        OverlaySlot.enqueuePendingEvent(pending, "ui:hud_scale", """{"scale":1.0}""")
+        OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"prepare","id":"1"}""")
+        OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"start","id":"1"}""")
+        OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"set_audio","muted":false}""")
+        OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"live_chunk","seq":1}""")
+        OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:live_voice", """{"action":"level","level":0.5}""")
+        while (pending.size < OverlaySlot.MAX_PENDING_EVENTS) {
+            OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:message", """{"id":"${pending.size}"}""")
+        }
+
+        // First overflow must evict the oldest droppable live_chunk, leaving level and critical events.
+        OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:message", """{"id":"overflow-1"}""")
+        assertEquals(OverlaySlot.MAX_PENDING_EVENTS, pending.size)
+        assertFalse(pending.any { it.second.contains(""""type":"live_chunk"""") })
+        assertTrue(pending.any { it.second.contains(""""action":"level"""") })
+
+        // Second overflow must evict the droppable live-voice level tick next.
+        OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:message", """{"id":"overflow-2"}""")
+        assertEquals(OverlaySlot.MAX_PENDING_EVENTS, pending.size)
+        assertFalse(pending.any { it.second.contains(""""action":"level"""") })
+
+        // Third overflow has no droppable events, so it drops oldest non-critical chat message while keeping critical events.
+        OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:message", """{"id":"overflow-3"}""")
+        assertEquals(OverlaySlot.MAX_PENDING_EVENTS, pending.size)
+        assertTrue(pending.any { it.first == "ui:hud_scale" })
+        assertTrue(pending.any { it.second.contains(""""type":"prepare"""") })
+        assertTrue(pending.any { it.second.contains(""""type":"start"""") })
+        assertTrue(pending.any { it.second.contains(""""type":"set_audio"""") })
+        assertFalse(pending.any { it.second == """{"id":"6"}""" })
+        assertTrue(pending.any { it.second == """{"id":"overflow-3"}""" })
+    }
+
+    @Test
+    fun preservesCriticalPendingEventsWhenQueueIsFullOfCriticalEntries() {
+        val pending = mutableListOf<Pair<String, String>>()
+        repeat(OverlaySlot.MAX_PENDING_EVENTS) { idx ->
+            OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"prepare","idx":$idx}""")
+        }
+
+        OverlaySlot.enqueuePendingEvent(pending, "overlay:command", """{"type":"live_chunk","seq":99}""")
+        OverlaySlot.enqueuePendingEvent(pending, "chat_overlay:live_voice", """{"action":"level","level":0.9}""")
+        assertEquals(OverlaySlot.MAX_PENDING_EVENTS, pending.size)
+        assertFalse(pending.any { it.second.contains(""""type":"live_chunk"""") })
+        assertFalse(pending.any { it.second.contains(""""action":"level"""") })
+        assertTrue(pending.first().second.contains(""""idx":0"""))
+    }
 }

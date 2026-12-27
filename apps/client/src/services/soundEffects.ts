@@ -100,6 +100,11 @@ export class SoundEffectsEngine {
 
   setSfxVolume(volume: number): void {
     this.sfxVolume = Number.isFinite(volume) ? clamp01(volume) : 0.75;
+    if (this.sfxVolume <= 0.001) {
+      for (const id of EPHEMERAL_SOUND_IDS) {
+        this.bufferCache.delete(id);
+      }
+    }
   }
 
   getSfxVolume(): number {
@@ -205,13 +210,40 @@ export class SoundEffectsEngine {
     evictId?: SoundEffectId,
   ): Promise<void> {
     if (volumeOverride === undefined && this.sfxVolume <= 0.001) {
+      if (evictId) {
+        this.bufferCache.delete(evictId);
+      }
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
       let settled = false;
+      let source: AudioBufferSourceNode | null = null;
+      let gain: GainNode | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          if (source) {
+            try {
+              source.onended = null;
+              source.disconnect();
+            } catch {
+              // Ignore disconnect errors in restricted/mocked audio environments.
+            }
+            try {
+              source.buffer = null;
+            } catch {
+              // Ignore buffer clear errors in restricted/mocked audio environments.
+            }
+            source = null;
+          }
+          if (gain) {
+            try {
+              gain.disconnect();
+            } catch {
+              // Ignore disconnect errors in restricted/mocked audio environments.
+            }
+            gain = null;
+          }
           if (evictId) {
             this.bufferCache.delete(evictId);
           }
@@ -219,8 +251,8 @@ export class SoundEffectsEngine {
         }
       };
       try {
-        const source = ctx.createBufferSource();
-        const gain = ctx.createGain();
+        source = ctx.createBufferSource();
+        gain = ctx.createGain();
         source.buffer = buffer;
         gain.gain.value =
           volumeOverride !== undefined
@@ -258,14 +290,27 @@ export class SoundEffectsEngine {
     }
     return new Promise<void>((resolve) => {
       let settled = false;
+      let audio: HTMLAudioElement | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          if (audio) {
+            try {
+              audio.onended = null;
+              audio.onerror = null;
+              audio.pause();
+              audio.removeAttribute("src");
+              audio.load();
+            } catch {
+              // Ignore cleanup errors in mocked audio environments.
+            }
+            audio = null;
+          }
           resolve();
         }
       };
       try {
-        const audio = new Audio(SOUND_EFFECT_ASSETS[id]);
+        audio = new Audio(SOUND_EFFECT_ASSETS[id]);
         const sinkId = loadDefaultAudioOutputId();
         const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
         if (sinkId && typeof audioWithSink.setSinkId === "function") {

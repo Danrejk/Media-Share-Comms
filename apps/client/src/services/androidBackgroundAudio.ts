@@ -1,5 +1,7 @@
 import { resolveAuthenticatedMediaUrl } from "../utils/mediaLimits";
 
+const BACKGROUND_AUDIO_SAFETY_TIMEOUT_MS = 120_000;
+
 export function playBackgroundVoiceNote(params: {
   serverBaseUrl: string;
   mediaUrl: string;
@@ -24,14 +26,27 @@ export function playBackgroundVoiceNote(params: {
   audioEl.autoplay = true;
   audioEl.style.display = "none";
 
+  let cleanedUp = false;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
   const cleanup = () => {
+    if (cleanedUp) {
+      return;
+    }
+    cleanedUp = true;
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
     audioEl.onended = null;
     audioEl.onerror = null;
     audioEl.pause();
     audioEl.removeAttribute("src");
+    audioEl.load();
     audioEl.remove();
   };
 
+  safetyTimer = setTimeout(cleanup, BACKGROUND_AUDIO_SAFETY_TIMEOUT_MS);
   audioEl.onended = cleanup;
   audioEl.onerror = cleanup;
   document.body.appendChild(audioEl);
