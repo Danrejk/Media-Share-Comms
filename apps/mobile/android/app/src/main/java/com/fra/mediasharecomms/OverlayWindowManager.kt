@@ -21,6 +21,7 @@ class OverlayWindowManager(private val context: Context) {
     private val chatSlot = OverlaySlot(context, windowManager, "chat-overlay")
     private val toastSlot = OverlaySlot(context, windowManager, "toast-overlay")
     private val subscribeSlot = OverlaySlot(context, windowManager, "subscribe-overlay")
+    private val inviteSlot = OverlaySlot(context, windowManager, "invite-overlay")
     private var subscribeCleanupRunnable: Runnable? = null
 
     private var hudScale: Float = OverlayPrefs.loadHudScale(context)
@@ -41,6 +42,10 @@ class OverlayWindowManager(private val context: Context) {
         return (screenH * 0.70f).toInt().coerceAtLeast(dp(380))
     }
     private fun toastHeightPx(): Int = dp((180 * hudScale).toInt().coerceIn(90, 260))
+    private fun inviteHeightPx(): Int {
+        val screenH = context.resources.displayMetrics.heightPixels
+        return dp(280).coerceAtMost((screenH * 0.65f).toInt())
+    }
 
     fun setHudScale(scale: Float) = runOnMain {
         val clamped = OverlayBounds.clampHudScale(scale)
@@ -55,6 +60,7 @@ class OverlayWindowManager(private val context: Context) {
         chatSlot.dispatchIfReady("ui:hud_scale", payload)
         toastSlot.dispatchIfReady("ui:hud_scale", payload)
         subscribeSlot.dispatchIfReady("ui:hud_scale", payload)
+        inviteSlot.dispatchIfReady("ui:hud_scale", payload)
     }
 
     fun showMediaOverlay(payloadJson: String) = runOnMain {
@@ -91,7 +97,7 @@ class OverlayWindowManager(private val context: Context) {
         if (shouldTrim) {
             NotificationThumbnailLoader.clearCache()
         }
-        val auxSlots = listOf(chatSlot, toastSlot, subscribeSlot)
+        val auxSlots = listOf(chatSlot, toastSlot, subscribeSlot, inviteSlot)
         for (slot in auxSlots) {
             val wv = slot.webView ?: continue
             if (wv.visibility != View.VISIBLE) {
@@ -177,6 +183,60 @@ class OverlayWindowManager(private val context: Context) {
         subscribeSlot.destroy()
     }
 
+    fun pushInviteOverlay(payloadJson: String) = runOnMain {
+        if (!canDraw()) {
+            // Fallback to high-priority notification with Join / Decline actions
+            RadioNotificationBuilder.postInviteNotification(context, payloadJson)
+            return@runOnMain
+        }
+        val wasAttached = inviteSlot.isAttached()
+        val screenW = context.resources.displayMetrics.widthPixels
+        val targetW = (screenW - dp(24)).coerceAtMost(dp(420)).coerceAtLeast(dp(260))
+        val params = interactiveOverlayParams(
+            w = targetW,
+            h = inviteHeightPx(),
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            x = 0,
+            y = dp(48),
+        )
+        inviteSlot.ensureAttached(
+            params,
+            object : OverlayHostCallbacks {
+                override fun onInviteAction(action: String, inviteJson: String) {
+                    val inviteObj = runCatching { JSONObject(inviteJson) }.getOrNull() ?: return
+                    val normalizedAction = if (action == "join") "join" else "decline"
+                    val eventJson = JSONObject()
+                        .put("type", "invite_action")
+                        .put("action", normalizedAction)
+                        .put("invite", inviteObj)
+                        .toString()
+                    RadioBridgePlugin.emitRawEvent("radio:action", eventJson)
+                    if (normalizedAction == "join") {
+                        val openIntent = android.content.Intent(context, MainActivity::class.java).apply {
+                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        }
+                        runCatching { context.startActivity(openIntent) }
+                    }
+                }
+
+                override fun onHideInviteOverlay() {
+                    hideInviteOverlay()
+                }
+            },
+        )
+        if (!wasAttached) {
+            inviteSlot.dispatch("ui:hud_scale", JSONObject().put("scale", hudScale.toDouble()).toString())
+        }
+        inviteSlot.dispatch("invite_overlay:push", payloadJson)
+    }
+
+    fun hideInviteOverlay() = runOnMain {
+        inviteSlot.dispatchIfReady("invite_overlay:clear", "{}")
+        inviteSlot.destroy()
+    }
+
     fun destroyAll() = runOnMain {
         subscribeCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
         subscribeCleanupRunnable = null
@@ -184,7 +244,23 @@ class OverlayWindowManager(private val context: Context) {
         chatSlot.destroy()
         toastSlot.destroy()
         subscribeSlot.destroy()
+        inviteSlot.destroy()
     }
+
+    private fun interactiveOverlayParams(w: Int, h: Int, gravity: Int, x: Int, y: Int): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            w,
+            h,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            this.gravity = gravity
+            this.x = x
+            this.y = y
+        }
 
     private fun clickThroughParams(w: Int, h: Int, gravity: Int, x: Int, y: Int): WindowManager.LayoutParams =
         WindowManager.LayoutParams(

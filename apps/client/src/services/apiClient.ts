@@ -28,6 +28,12 @@ import {
   logoutResponseSchema,
   meResponseSchema,
   moderationActionResponseSchema,
+  radioCountriesResponseSchema,
+  radioGeoStationsResponseSchema,
+  radioRandomStationResponseSchema,
+  radioStationHistoryResponseSchema,
+  radioStationSearchResponseSchema,
+  radioTagsResponseSchema,
   registerRequestSchema,
   roomHistoryResponseSchema,
   roomNudgeResponseSchema,
@@ -74,6 +80,13 @@ import type {
   MeResponse,
   ModerationActionResponse,
   QueueEntry,
+  RadioCountriesResponse,
+  RadioGeoStationsResponse,
+  RadioRandomStationResponse,
+  RadioStationHistoryResponse,
+  RadioStationSearchQuery,
+  RadioStationSearchResponse,
+  RadioTagsResponse,
   RegisterRequest,
   RoomHistoryResponse,
   RoomNudgeResponse,
@@ -919,5 +932,147 @@ export const apiClient = {
       throw await parseErrorResponse(response);
     }
     return response.arrayBuffer();
+  },
+
+  async getRadioPresets(
+    baseUrl: string,
+    token: string,
+  ): Promise<RadioStationSearchResponse> {
+    return requestJson(baseUrl, "/api/radio/stations/presets", {
+      method: "GET",
+      token,
+      schema: radioStationSearchResponseSchema,
+    });
+  },
+
+  async searchRadioStations(
+    baseUrl: string,
+    token: string,
+    query: Partial<RadioStationSearchQuery>,
+  ): Promise<RadioStationSearchResponse> {
+    const params = new URLSearchParams();
+    if (query.q && query.q.trim().length > 0) {
+      params.set("q", query.q.trim());
+    }
+    if (query.countryCode && query.countryCode.trim().length > 0) {
+      params.set("countryCode", query.countryCode.trim().toUpperCase());
+    }
+    if (query.tag && query.tag.trim().length > 0) {
+      params.set("tag", query.tag.trim());
+    }
+    if (query.order) {
+      params.set("order", query.order);
+    }
+    if (query.offset !== undefined && query.offset > 0) {
+      params.set("offset", String(query.offset));
+    }
+    if (query.hasGeo !== undefined) {
+      params.set("hasGeo", query.hasGeo ? "true" : "false");
+    }
+    if (query.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    const qs = params.toString();
+    return requestJson(
+      baseUrl,
+      `/api/radio/stations/search${qs ? `?${qs}` : ""}`,
+      {
+        method: "GET",
+        token,
+        schema: radioStationSearchResponseSchema,
+      },
+    );
+  },
+
+  async getRadioTags(
+    baseUrl: string,
+    token: string,
+  ): Promise<RadioTagsResponse> {
+    return requestJson(baseUrl, "/api/radio/tags", {
+      method: "GET",
+      token,
+      schema: radioTagsResponseSchema,
+    });
+  },
+
+  async getRadioCountries(
+    baseUrl: string,
+    token: string,
+  ): Promise<RadioCountriesResponse> {
+    return requestJson(baseUrl, "/api/radio/countries", {
+      method: "GET",
+      token,
+      schema: radioCountriesResponseSchema,
+    });
+  },
+
+  async getRandomRadioStation(
+    baseUrl: string,
+    token: string,
+    query: { countryCode?: string; tag?: string } = {},
+  ): Promise<RadioRandomStationResponse> {
+    const params = new URLSearchParams();
+    if (query.countryCode && query.countryCode.trim().length > 0) {
+      params.set("countryCode", query.countryCode.trim().toUpperCase());
+    }
+    if (query.tag && query.tag.trim().length > 0) {
+      params.set("tag", query.tag.trim());
+    }
+    const qs = params.toString();
+    return requestJson(
+      baseUrl,
+      `/api/radio/stations/random${qs ? `?${qs}` : ""}`,
+      {
+        method: "GET",
+        token,
+        schema: radioRandomStationResponseSchema,
+      },
+    );
+  },
+
+  async getRadioGeoStations(
+    baseUrl: string,
+    token: string,
+    query: { q?: string; countryCode?: string; tag?: string; limit?: number } = {},
+  ): Promise<RadioGeoStationsResponse> {
+    const params = new URLSearchParams();
+    if (query.q && query.q.trim().length > 0) {
+      params.set("q", query.q.trim());
+    }
+    if (query.countryCode && query.countryCode.trim().length > 0) {
+      params.set("countryCode", query.countryCode.trim().toUpperCase());
+    }
+    if (query.tag && query.tag.trim().length > 0) {
+      params.set("tag", query.tag.trim());
+    }
+    if (query.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    const qs = params.toString();
+    return requestJson(
+      baseUrl,
+      `/api/radio/stations/geo${qs ? `?${qs}` : ""}`,
+      {
+        method: "GET",
+        token,
+        schema: radioGeoStationsResponseSchema,
+      },
+    );
+  },
+
+  async getRadioRoomHistory(
+    baseUrl: string,
+    token: string,
+    roomId: string,
+  ): Promise<RadioStationHistoryResponse> {
+    return requestJson(
+      baseUrl,
+      `/api/radio/rooms/${encodeURIComponent(roomId)}/history`,
+      {
+        method: "GET",
+        token,
+        schema: radioStationHistoryResponseSchema,
+      },
+    );
   },
 };

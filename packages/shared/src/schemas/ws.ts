@@ -118,6 +118,12 @@ export const wsClientRoomSignalSchema = z.object({
   kind: roomSignalKindSchema,
 });
 
+export const wsClientRoomInviteSchema = z.object({
+  type: z.literal("room:invite"),
+  fromRoomId: uuidSchema,
+  targetRoomId: uuidSchema,
+});
+
 export const wsClientChatSendSchema = z.object({
   type: z.literal("chat:send"),
   roomId: uuidSchema,
@@ -173,6 +179,7 @@ export const clientWsMessageSchema = z.discriminatedUnion("type", [
   wsClientVoteSkipSchema,
   wsClientRoomNudgeSchema,
   wsClientRoomSignalSchema,
+  wsClientRoomInviteSchema,
   wsClientChatSendSchema,
   wsClientLiveStartSchema,
   wsClientLiveChunkSchema,
@@ -240,6 +247,17 @@ export const wsServerRoomLeftSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerRoomPresenceSchema = z.object({
+  type: z.literal("room:presence"),
+  roomId: uuidSchema,
+  roomName: z.string().min(1).max(64).optional(),
+  userId: uuidSchema,
+  username: usernameSchema,
+  action: z.enum(["joined", "left"]),
+  muteSound: z.boolean().optional(),
+  serverTimeMs: epochMsSchema,
+});
+
 export const wsServerRoomEjectedSchema = z.object({
   type: z.literal("room:ejected"),
   roomId: uuidSchema,
@@ -263,6 +281,7 @@ export const wsServerRoomStateSchema = z.object({
   activePlaybacks: z.array(playbackPayloadFieldsSchema).optional(),
   voteSkip: voteSkipStateSchema.nullable().optional(),
   chatMessages: z.array(chatMessageSchema).optional(),
+  radioNowPlaying: z.string().max(255).nullable().optional(),
   serverTimeMs: epochMsSchema,
 });
 
@@ -320,6 +339,19 @@ export const wsServerRoomSignalSchema = z.object({
   from: mediaSenderSchema,
   serverTimeMs: epochMsSchema,
 });
+
+export const wsServerRoomInviteSchema = z.object({
+  type: z.literal("room:invite"),
+  inviteId: uuidSchema,
+  fromRoomId: uuidSchema,
+  fromRoomName: z.string().min(1).max(64),
+  from: mediaSenderSchema,
+  targetRoom: roomSummarySchema,
+  radioNowPlaying: z.string().max(255).nullable().optional(),
+  ttlMs: z.number().int().positive(),
+  serverTimeMs: epochMsSchema,
+});
+export type WsServerRoomInvite = z.infer<typeof wsServerRoomInviteSchema>;
 
 export const wsServerSyncPongSchema = z.object({
   type: z.literal("sync:pong"),
@@ -387,6 +419,14 @@ export const wsServerLiveStopSchema = z.object({
   serverTimeMs: epochMsSchema,
 });
 
+export const wsServerRadioNowPlayingSchema = z.object({
+  type: z.literal("radio:now_playing"),
+  roomId: uuidSchema,
+  stationName: z.string().min(1).max(120),
+  trackTitle: z.string().max(255).nullable(),
+  serverTimeMs: epochMsSchema,
+});
+
 export const wsServerUserUpdatedSchema = z.object({
   type: z.literal("user:updated"),
   userId: uuidSchema,
@@ -402,6 +442,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerPresenceUpdateSchema,
   wsServerRoomStateSchema,
   wsServerRoomLeftSchema,
+  wsServerRoomPresenceSchema,
   wsServerRoomEjectedSchema,
   wsServerRoomDeletedSchema,
   wsServerQueueStateSchema,
@@ -412,6 +453,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerVoteSkipStateSchema,
   wsServerRoomNudgeSchema,
   wsServerRoomSignalSchema,
+  wsServerRoomInviteSchema,
   wsServerSyncPongSchema,
   wsServerMediaStatusSchema,
   wsServerClientUpdateAvailableSchema,
@@ -419,6 +461,7 @@ export const serverWsMessageSchema = z.discriminatedUnion("type", [
   wsServerLiveStartSchema,
   wsServerLiveChunkSchema,
   wsServerLiveStopSchema,
+  wsServerRadioNowPlayingSchema,
   wsServerUserUpdatedSchema,
 ]);
 export type ServerWsMessage = z.infer<typeof serverWsMessageSchema>;

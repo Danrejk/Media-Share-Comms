@@ -1,4 +1,4 @@
-import type { ChatMessage, PlaybackPayload } from "@media-share/shared";
+import type { ChatMessage, PlaybackPayload, WsServerRoomInvite } from "@media-share/shared";
 import type {
   AndroidPlayUpdateStatus,
   AndroidRadioActionEvent,
@@ -87,6 +87,15 @@ function getHeadlessPluginAdapter(): RadioBridgeNativePlugin | null {
     },
     async hideSubscribeOverlay() {
       host.hideSubscribeOverlay();
+    },
+    async pushInviteOverlay(options) {
+      host.pushInviteOverlay?.(JSON.stringify(options.payload));
+    },
+    async hideInviteOverlay() {
+      host.hideInviteOverlay?.();
+    },
+    async postInviteNotification(options) {
+      host.postInviteNotification?.(JSON.stringify(options.payload));
     },
     async playNotificationEffect(options) {
       host.playNotificationEffect(options.assetPath, options.volume);
@@ -315,6 +324,28 @@ export const androidBridge = {
 
   async hideSubscribeOverlay(): Promise<void> {
     await getPlugin()?.hideSubscribeOverlay();
+  },
+
+  async pushInviteOverlay(payload: WsServerRoomInvite): Promise<void> {
+    await getPlugin()?.pushInviteOverlay?.({ payload });
+  },
+
+  async hideInviteOverlay(): Promise<void> {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    if (host?.onHideInviteOverlay) {
+      host.onHideInviteOverlay();
+      return;
+    }
+    await getPlugin()?.hideInviteOverlay?.();
+  },
+
+  async postInviteNotification(payload: WsServerRoomInvite): Promise<void> {
+    await getPlugin()?.postInviteNotification?.({ payload });
+  },
+
+  notifyInviteOverlayAction(action: "join" | "decline", invite: WsServerRoomInvite): void {
+    const host = typeof window !== "undefined" ? window.__MSC_OVERLAY_HOST__ : undefined;
+    host?.onInviteAction?.(action, JSON.stringify(invite));
   },
 
   async setOverlayScale(scale: number): Promise<void> {

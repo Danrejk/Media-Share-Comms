@@ -2,7 +2,9 @@ import type {
   ActivePresenceStatus,
   ChatMessage,
   PlaybackPayload,
+  RadioStation,
   VoteSkipState,
+  WsServerRoomInvite,
 } from "@media-share/shared";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
@@ -40,6 +42,11 @@ export type {
   IncomingAndroidShare,
   MobileNotificationPayload,
 };
+
+export interface ChannelInviteActionEvent {
+  invite: WsServerRoomInvite;
+  action: "join" | "decline";
+}
 
 export interface OverlayPosition {
   x: number;
@@ -99,7 +106,55 @@ export type TrayActionEvent =
   | { type: "replay_last" }
   | { type: "check_updates" }
   | { type: "focus_main" }
-  | { type: "request_quit" };
+  | { type: "request_quit" }
+  | { type: "toggle_radio_hud" }
+  | { type: "toggle_radio_mute" };
+
+export type RadioHudMode = "expanded" | "minimized" | "hidden";
+
+export interface RadioOverlayChannelInfo {
+  roomId: string;
+  roomName: string;
+  stationName: string;
+  trackTitle: string | null;
+  status: string;
+  muted: boolean;
+}
+
+export interface RadioOverlayStatePayload {
+  channels: RadioOverlayChannelInfo[];
+  volume: number;
+  muted: boolean;
+  duckingEnabled: boolean;
+  mode: "expanded" | "minimized";
+}
+
+export type RadioOverlayActionEvent =
+  | { type: "set_volume"; volume: number }
+  | { type: "toggle_mute" }
+  | { type: "toggle_channel_mute"; roomId: string }
+  | { type: "set_mode"; mode: "expanded" | "minimized" }
+  | { type: "dismiss" }
+  | { type: "toggle_ducking" };
+
+export interface RadioMapStatePayload {
+  serverBaseUrl: string;
+  token: string;
+  selectedStationUrl: string | null;
+  previewUrl: string | null;
+  previewStatus: string;
+  initialCountryCode?: string | null;
+  initialTag?: string | null;
+  chassisTopOffsetLogical?: number;
+  dockSide?: "right" | "left";
+  mode?: "picker" | "live-channel";
+}
+
+export type RadioMapActionEvent =
+  | { type: "select"; station: RadioStation }
+  | { type: "preview"; streamUrl: string }
+  | { type: "stop_preview" }
+  | { type: "close" };
 
 /**
  * Commands sent from the main window / Rust shell to the dedicated non-closable
@@ -235,6 +290,62 @@ export interface NativeBridge {
   ): Unsubscribe;
   onPresenceToastClear(handler: () => void): Unsubscribe;
 
+  // Dedicated transparent centered channel invite hologram overlay
+  pushChannelInviteOverlay(invite: WsServerRoomInvite): Promise<void>;
+  hideChannelInviteOverlay(): Promise<void>;
+  postChannelInviteNotification(invite: WsServerRoomInvite): Promise<void>;
+  getChannelInviteOverlayItems(): Promise<WsServerRoomInvite[]>;
+  respondChannelInviteOverlay(
+    invite: WsServerRoomInvite,
+    action: "join" | "decline",
+  ): Promise<void>;
+  startChannelInviteOverlayDrag(): Promise<void>;
+  updateChannelInviteOverlayDrag(): Promise<void>;
+  endChannelInviteOverlayDrag(): Promise<void>;
+  onChannelInviteOverlayPush(
+    handler: (invite: WsServerRoomInvite) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  onChannelInviteOverlayClear(handler: () => void): Unsubscribe;
+  onChannelInviteOverlayAction(
+    handler: (event: ChannelInviteActionEvent) => void,
+  ): Unsubscribe;
+
+  // Dedicated semi-transparent Desktop Radio HUD overlay
+  syncRadioOverlay(payload: RadioOverlayStatePayload): Promise<void>;
+  hideRadioOverlay(): Promise<void>;
+  getRadioOverlayState(): Promise<RadioOverlayStatePayload | null>;
+  onRadioOverlayState(
+    handler: (payload: RadioOverlayStatePayload) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  emitRadioOverlayAction(action: RadioOverlayActionEvent): Promise<void>;
+  onRadioOverlayAction(
+    handler: (action: RadioOverlayActionEvent) => void,
+  ): Unsubscribe;
+  startRadioOverlayDrag(): Promise<void>;
+  updateRadioOverlayDrag(): Promise<void>;
+  endRadioOverlayDrag(): Promise<void>;
+  moveRadioOverlayBy(deltaX: number, deltaY: number): Promise<void>;
+  setRadioStateInTray(
+    active: boolean,
+    hudVisible: boolean,
+    muted: boolean,
+  ): Promise<void>;
+
+  // Dedicated docked Hologram Radio Map overlay
+  openRadioMapOverlay(payload: RadioMapStatePayload): Promise<void>;
+  syncRadioMapOverlay(payload: RadioMapStatePayload): Promise<void>;
+  closeRadioMapOverlay(): Promise<void>;
+  getRadioMapOverlayState(): Promise<RadioMapStatePayload | null>;
+  onRadioMapState(
+    handler: (payload: RadioMapStatePayload) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  emitRadioMapAction(action: RadioMapActionEvent): Promise<void>;
+  onRadioMapAction(handler: (action: RadioMapActionEvent) => void): Unsubscribe;
+  isDockedRadioMapSupported(): Promise<boolean>;
+
   // Two-way Tray <-> Main Window sync (AFK/DND, volume/mute, update trigger)
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
@@ -277,6 +388,7 @@ export interface NativeBridge {
 const OVERLAY_BROADCAST_CHANNEL = "media-share-comms:overlay-commands";
 const CHAT_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:chat-overlay";
 const TOAST_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:toast-overlay";
+const RADIO_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:radio-overlay";
 const OVERLAY_POSITION_STORAGE_KEY = "media-share-comms:overlay-position";
 const OVERLAY_COMMAND_EVENT = "overlay:command";
 const OVERLAY_PRESENTED_EVENT = "overlay:presented";
@@ -290,7 +402,15 @@ const CHAT_OVERLAY_CLEAR_EVENT = "chat_overlay:clear";
 const CHAT_OVERLAY_LIVE_VOICE_EVENT = "chat_overlay:live_voice";
 const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
 const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
+const INVITE_OVERLAY_PUSH_EVENT = "invite_overlay:push";
+const INVITE_OVERLAY_CLEAR_EVENT = "invite_overlay:clear";
+const INVITE_OVERLAY_ACTION_EVENT = "invite_overlay:action";
+const RADIO_OVERLAY_STATE_EVENT = "radio_overlay:state";
+const RADIO_OVERLAY_ACTION_EVENT = "radio_overlay:action";
+const RADIO_MAP_STATE_EVENT = "radio_map:state";
+const RADIO_MAP_ACTION_EVENT = "radio_map:action";
 const SUBSCRIBE_OVERLAY_WINDOW_LABEL = "subscribe_overlay";
+const RADIO_MAP_WINDOW_LABEL = "radio_map";
 const SUBSCRIBE_OVERLAY_TRIGGER_EVENT = "subscribe_overlay:trigger";
 const SUBSCRIBE_OVERLAY_CLEAR_EVENT = "subscribe_overlay:clear";
 const SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:subscribe-overlay";
@@ -299,6 +419,8 @@ const UPDATER_PROGRESS_EVENT = "updater:progress";
 const OVERLAY_WINDOW_LABEL = "overlay";
 const CHAT_OVERLAY_WINDOW_LABEL = "chat_overlay";
 const TOAST_OVERLAY_WINDOW_LABEL = "toast_overlay";
+const INVITE_OVERLAY_WINDOW_LABEL = "invite_overlay";
+const RADIO_OVERLAY_WINDOW_LABEL = "radio_overlay";
 const MAIN_WINDOW_LABEL = "main";
 
 function isTauriEnvironment(): boolean {
@@ -1166,6 +1288,133 @@ export const nativeBridge: NativeBridge = {
     return invoke<PresenceToastPayload[]>("get_toast_overlay_items");
   },
 
+  async pushChannelInviteOverlay(invite) {
+    if (isAndroidRuntime()) {
+      await androidBridge.pushInviteOverlay(invite);
+      return;
+    }
+    if (isTauriEnvironment()) {
+      await invoke<void>("push_invite_overlay", { payload: invite });
+    }
+  },
+
+  async hideChannelInviteOverlay() {
+    if (isAndroidRuntime()) {
+      await androidBridge.hideInviteOverlay();
+      return;
+    }
+    if (isTauriEnvironment()) {
+      await invoke<void>("hide_invite_overlay");
+    }
+  },
+
+  async postChannelInviteNotification(invite) {
+    if (isAndroidRuntime()) {
+      await androidBridge.postInviteNotification(invite);
+    }
+  },
+
+  async getChannelInviteOverlayItems() {
+    if (!isTauriEnvironment()) {
+      return [];
+    }
+    return invoke<WsServerRoomInvite[]>("get_invite_overlay_items");
+  },
+
+  async respondChannelInviteOverlay(invite, action) {
+    if (isAndroidRuntime()) {
+      androidBridge.notifyInviteOverlayAction(action, invite);
+      return;
+    }
+    if (isTauriEnvironment()) {
+      await invoke<void>("respond_invite_overlay", {
+        payload: { invite, action } satisfies ChannelInviteActionEvent,
+      });
+    }
+  },
+
+  async startChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("start_invite_overlay_drag");
+    }
+  },
+
+  async updateChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("update_invite_overlay_drag");
+    }
+  },
+
+  async endChannelInviteOverlayDrag() {
+    if (isTauriEnvironment()) {
+      await invoke<void>("end_invite_overlay_drag");
+    }
+  },
+
+  onChannelInviteOverlayPush(handler, onReady) {
+    if (isAndroidRuntime()) {
+      const unsub = subscribeAndroidEvent<WsServerRoomInvite>(
+        INVITE_OVERLAY_PUSH_EVENT,
+        handler,
+      );
+      window.__MSC_OVERLAY_HOST__?.onOverlayReady?.();
+      onReady?.();
+      return unsub;
+    }
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<WsServerRoomInvite>(
+        INVITE_OVERLAY_PUSH_EVENT,
+        targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    onReady?.();
+    return () => {};
+  },
+
+  onChannelInviteOverlayClear(handler) {
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<Record<string, never>>(
+        INVITE_OVERLAY_CLEAR_EVENT,
+        () => handler(),
+      );
+    }
+    if (isTauriEnvironment()) {
+      const targetLabel =
+        getCurrentTauriWindowLabel() ?? INVITE_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<Record<string, never>>(
+        INVITE_OVERLAY_CLEAR_EVENT,
+        targetLabel,
+        () => handler(),
+      );
+    }
+    return () => {};
+  },
+
+  onChannelInviteOverlayAction(handler) {
+    if (isAndroidRuntime()) {
+      return subscribeAndroidEvent<AndroidRadioActionEvent>(
+        "radio:action",
+        (event) => {
+          if (event && event.type === "invite_action") {
+            handler({ invite: event.invite, action: event.action });
+          }
+        },
+      );
+    }
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<ChannelInviteActionEvent>(
+        INVITE_OVERLAY_ACTION_EVENT,
+        MAIN_WINDOW_LABEL,
+        handler,
+      );
+    }
+    return () => {};
+  },
+
   onPresenceToast(handler, onReady) {
     if (isTauriEnvironment()) {
       const targetLabel = getCurrentTauriWindowLabel() ?? TOAST_OVERLAY_WINDOW_LABEL;
@@ -1612,6 +1861,233 @@ export const nativeBridge: NativeBridge = {
       channel.removeEventListener("message", listener);
       channel.close();
     };
+  },
+
+  async syncRadioOverlay(payload) {
+    if (isTauriEnvironment()) {
+      await invoke("sync_radio_overlay", { payload });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(RADIO_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ kind: "state", payload });
+      channel.close();
+    }
+  },
+
+  async hideRadioOverlay() {
+    if (isTauriEnvironment()) {
+      await invoke("hide_radio_overlay");
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(RADIO_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ kind: "hide" });
+      channel.close();
+    }
+  },
+
+  async getRadioOverlayState() {
+    if (!isTauriEnvironment()) {
+      return null;
+    }
+    try {
+      return await invoke<RadioOverlayStatePayload | null>(
+        "get_radio_overlay_state",
+      );
+    } catch {
+      return null;
+    }
+  },
+
+  onRadioOverlayState(handler, onReady) {
+    if (isTauriEnvironment()) {
+      const targetLabel = getCurrentTauriWindowLabel() ?? RADIO_OVERLAY_WINDOW_LABEL;
+      return subscribeTauriEvent<RadioOverlayStatePayload>(
+        RADIO_OVERLAY_STATE_EVENT,
+        targetLabel,
+        handler,
+        onReady,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      onReady?.();
+      return () => {};
+    }
+    const channel = new BroadcastChannel(RADIO_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { kind?: string; payload?: RadioOverlayStatePayload } | null;
+      if (data?.kind === "state" && data.payload) {
+        handler(data.payload);
+      }
+    };
+    channel.addEventListener("message", listener);
+    onReady?.();
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  async emitRadioOverlayAction(action) {
+    if (isTauriEnvironment()) {
+      await invoke("emit_radio_overlay_action", { action });
+      return;
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(RADIO_OVERLAY_BROADCAST_CHANNEL);
+      channel.postMessage({ kind: "action", action });
+      channel.close();
+    }
+  },
+
+  onRadioOverlayAction(handler) {
+    if (isTauriEnvironment()) {
+      return subscribeTauriEvent<RadioOverlayActionEvent>(
+        RADIO_OVERLAY_ACTION_EVENT,
+        MAIN_WINDOW_LABEL,
+        handler,
+      );
+    }
+    if (typeof BroadcastChannel === "undefined") {
+      return () => {};
+    }
+    const channel = new BroadcastChannel(RADIO_OVERLAY_BROADCAST_CHANNEL);
+    const listener = (event: MessageEvent<unknown>) => {
+      const data = event.data as { kind?: string; action?: RadioOverlayActionEvent } | null;
+      if (data?.kind === "action" && data.action) {
+        handler(data.action);
+      }
+    };
+    channel.addEventListener("message", listener);
+    return () => {
+      channel.removeEventListener("message", listener);
+      channel.close();
+    };
+  },
+
+  async startRadioOverlayDrag() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("start_radio_overlay_drag");
+  },
+
+  async updateRadioOverlayDrag() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("update_radio_overlay_drag");
+  },
+
+  async endRadioOverlayDrag() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("end_radio_overlay_drag");
+  },
+
+  async moveRadioOverlayBy(deltaX, deltaY) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("move_radio_overlay_by", { deltaX, deltaY });
+  },
+
+  async setRadioStateInTray(active, hudVisible, muted) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke("set_radio_state_in_tray", { active, hudVisible, muted });
+    } catch {
+      // Ignore if tray command not yet available.
+    }
+  },
+
+  async openRadioMapOverlay(payload) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("open_radio_map_overlay", { payload });
+  },
+
+  async syncRadioMapOverlay(payload) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke("sync_radio_map_overlay", { payload });
+    } catch {
+      // Ignore when window is not open.
+    }
+  },
+
+  async closeRadioMapOverlay() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke("close_radio_map_overlay");
+    } catch {
+      // Ignore if already closed.
+    }
+  },
+
+  async getRadioMapOverlayState() {
+    if (!isTauriEnvironment()) {
+      return null;
+    }
+    try {
+      return await invoke<RadioMapStatePayload | null>(
+        "get_radio_map_overlay_state",
+      );
+    } catch {
+      return null;
+    }
+  },
+
+  onRadioMapState(handler, onReady) {
+    if (!isTauriEnvironment()) {
+      onReady?.();
+      return () => {};
+    }
+    const targetLabel = getCurrentTauriWindowLabel() ?? RADIO_MAP_WINDOW_LABEL;
+    return subscribeTauriEvent<RadioMapStatePayload>(
+      RADIO_MAP_STATE_EVENT,
+      targetLabel,
+      handler,
+      onReady,
+    );
+  },
+
+  async emitRadioMapAction(action) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("emit_radio_map_action", { action });
+  },
+
+  onRadioMapAction(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    return subscribeTauriEvent<RadioMapActionEvent>(
+      RADIO_MAP_ACTION_EVENT,
+      MAIN_WINDOW_LABEL,
+      handler,
+    );
+  },
+
+  async isDockedRadioMapSupported() {
+    if (!isTauriEnvironment()) {
+      return false;
+    }
+    try {
+      return await invoke<boolean>("is_docked_radio_map_supported");
+    } catch {
+      return true;
+    }
   },
 };
 

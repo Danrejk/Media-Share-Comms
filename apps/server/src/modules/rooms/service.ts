@@ -1,27 +1,29 @@
-import type {
-  BanUserRequest,
-  CancelQueueEntryResponse,
-  ClientDeviceKind,
-  CreateRoomRequest,
-  CreateRoomResponse,
-  DeleteRoomResponse,
-  JoinRoomRequest,
-  JoinRoomResponse,
-  KickUserRequest,
-  ListRoomBansResponse,
-  ListRoomsResponse,
-  ModerationActionResponse,
-  PresenceStatus,
-  RoomBanEntry,
-  RoomMember,
-  RoomNudgeResponse,
-  RoomSummary,
-  SkipClipRequest,
-  UpdateRoomSettingsRequest,
-  UpdateRoomSettingsResponse,
-  UserPublic,
-  VoteSkipRequest,
-  VoteSkipResponse,
+import {
+  RADIO_MAP_ROOM_SLUG,
+  RADIO_STATION_HISTORY_LIMIT,
+  type BanUserRequest,
+  type CancelQueueEntryResponse,
+  type ClientDeviceKind,
+  type CreateRoomRequest,
+  type CreateRoomResponse,
+  type DeleteRoomResponse,
+  type JoinRoomRequest,
+  type JoinRoomResponse,
+  type KickUserRequest,
+  type ListRoomBansResponse,
+  type ListRoomsResponse,
+  type ModerationActionResponse,
+  type PresenceStatus,
+  type RoomBanEntry,
+  type RoomMember,
+  type RoomNudgeResponse,
+  type RoomSummary,
+  type SkipClipRequest,
+  type UpdateRoomSettingsRequest,
+  type UpdateRoomSettingsResponse,
+  type UserPublic,
+  type VoteSkipRequest,
+  type VoteSkipResponse,
 } from "@media-share/shared";
 import {
   hashPassword,
@@ -29,6 +31,7 @@ import {
   verifyPassword,
 } from "../auth/crypto.js";
 import type { WsHubCoordinator } from "../ws/coordinator.js";
+import { validateRadioStreamUrl } from "../radio/icyMetadata.js";
 import {
   canModerateRoom,
   canTargetForModeration,
@@ -74,6 +77,7 @@ export interface RoomsServiceDeps {
   repo: RoomsRepository;
   getCoordinator: () => WsHubCoordinator | null;
   now?: () => number;
+  validateRadioUrl?: (url: string) => Promise<unknown>;
 }
 
 export interface RoomsService {
@@ -151,6 +155,8 @@ export function toRoomSummary(
     maxClipSec: clampRoomMaxClipSec(room.maxClipSec),
     maxVoiceSec: clampRoomMaxVoiceSec(room.maxVoiceSec),
     fifoQueue: room.fifoQueue,
+    kind: room.kind ?? "standard",
+    radioStation: room.radioStation ?? null,
     memberCount,
     createdAt: room.createdAt.toISOString(),
   };
@@ -200,6 +206,7 @@ export function toRoomMembers(
 export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
   const { repo, getCoordinator } = deps;
   const getNowMs = deps.now ?? (() => Date.now());
+  const checkRadioUrl = deps.validateRadioUrl ?? validateRadioStreamUrl;
 
   function getOnlineCount(roomId: string): number {
     return getCoordinator()?.getRoomOnlineCount(roomId) ?? 0;
@@ -221,6 +228,9 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
     const baseSlug = slugifyRoomName(name);
     for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt += 1) {
       const candidate = generateCandidateSlug(baseSlug, attempt);
+      if (candidate === RADIO_MAP_ROOM_SLUG) {
+        continue;
+      }
       const existing = await repo.findRoomBySlug(candidate);
       if (!existing) {
         return candidate;
@@ -236,6 +246,18 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         if (a.isDefault !== b.isDefault) {
           return a.isDefault ? -1 : 1;
         }
+        const aIsRadio = a.kind === "radio" ? 1 : 0;
+        const bIsRadio = b.kind === "radio" ? 1 : 0;
+        if (aIsRadio !== bIsRadio) {
+          return aIsRadio - bIsRadio;
+        }
+        if (aIsRadio && bIsRadio) {
+          const aIsMap = a.slug === RADIO_MAP_ROOM_SLUG ? 1 : 0;
+          const bIsMap = b.slug === RADIO_MAP_ROOM_SLUG ? 1 : 0;
+          if (aIsMap !== bIsMap) {
+            return bIsMap - aIsMap;
+          }
+        }
         return a.createdAt.getTime() - b.createdAt.getTime();
       });
 
@@ -250,6 +272,28 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
       actor: UserPublic,
       input: CreateRoomRequest,
     ): Promise<CreateRoomResponse> {
+      const kind = input.kind ?? "standard";
+      const radioStation = kind === "radio" ? input.radioStation ?? null : null;
+
+      if (kind === "radio") {
+        if (!radioStation) {
+          throw new RoomsServiceError(
+            400,
+            "VALIDATION_ERROR",
+            "Radio channel requires a selected radio station",
+          );
+        }
+        try {
+          await checkRadioUrl(radioStation.streamUrl);
+        } catch (err) {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_RADIO_URL",
+            err instanceof Error ? err.message : "Invalid radio stream URL",
+          );
+        }
+      }
+
       const passwordHash =
         input.password !== undefined
           ? await hashPassword(input.password)
@@ -269,6 +313,8 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             maxClipSec,
             maxVoiceSec,
             fifoQueue: input.fifoQueue ?? false,
+            kind,
+            radioStation,
           });
           return {
             room: toRoomSummary(created, getOnlineCount(created.id)),
@@ -327,10 +373,26 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
 
       await repo.addRoomMember(room.id, actor.id);
       const memberRows = await repo.listRoomMembers(room.id);
+      const coordinator = getCoordinator();
 
       return {
         room: toRoomSummary(room, getOnlineCount(room.id)),
-        members: toRoomMembers(memberRows, room.ownerId, getPresence),
+        members: toRoomMembers(
+          memberRows,
+          room.ownerId,
+          (userId) =>
+            coordinator?.isUserInRoom
+              ? coordinator.isUserInRoom(room.id, userId)
+                ? getPresence(userId)
+                : "offline"
+              : getPresence(userId),
+          coordinator?.isUserInRoom
+            ? (userId) =>
+                coordinator.isUserInRoom!(room.id, userId)
+                  ? (coordinator.getUserDevices(userId) ?? [])
+                  : []
+            : undefined,
+        ),
       };
     },
 
@@ -341,11 +403,38 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
     ): Promise<UpdateRoomSettingsResponse> {
       const room = await requireRoom(roomId);
 
-      if (!canModerateRoom(actor, room)) {
+      const isRadioMap = room.slug === RADIO_MAP_ROOM_SLUG;
+      const isRadioMapTuneOnly =
+        isRadioMap &&
+        input.radioStation !== undefined &&
+        input.name === undefined &&
+        input.maxClipSec === undefined &&
+        input.maxVoiceSec === undefined &&
+        input.fifoQueue === undefined &&
+        input.password === undefined;
+
+      if (isRadioMapTuneOnly) {
+        const banned = await repo.isUserBanned(room.id, actor.id);
+        if (banned) {
+          throw new RoomsServiceError(
+            403,
+            "USER_BANNED",
+            "You are banned from this room",
+          );
+        }
+      } else if (!canModerateRoom(actor, room)) {
         throw new RoomsServiceError(
           403,
           "FORBIDDEN",
           "Only the room owner or a server administrator can update room settings",
+        );
+      }
+
+      if (isRadioMap && (input.name !== undefined || input.password !== undefined)) {
+        throw new RoomsServiceError(
+          400,
+          "INVALID_ROOM_SETTING",
+          "Nie można zmienić nazwy ani hasła stałego kanału Radio Mapa.",
         );
       }
 
@@ -354,6 +443,25 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         passwordHash = await hashPassword(input.password);
       } else if (input.password === null) {
         passwordHash = null;
+      }
+
+      if (input.radioStation !== undefined) {
+        if (room.kind !== "radio") {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_ROOM_SETTING",
+            "Cannot attach a radio station to a standard channel",
+          );
+        }
+        try {
+          await checkRadioUrl(input.radioStation.streamUrl);
+        } catch (err) {
+          throw new RoomsServiceError(
+            400,
+            "INVALID_RADIO_URL",
+            err instanceof Error ? err.message : "Invalid radio stream URL",
+          );
+        }
       }
 
       const updated = await repo.updateRoomSettings(room.id, {
@@ -368,6 +476,7 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
             : undefined,
         fifoQueue: input.fifoQueue,
         passwordHash,
+        radioStation: input.radioStation,
         updatedAt: new Date(getNowMs()),
       });
 
@@ -375,8 +484,37 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         throw new RoomsServiceError(404, "ROOM_NOT_FOUND", "Room not found");
       }
 
+      if (
+        input.radioStation !== undefined &&
+        updated.kind === "radio" &&
+        updated.radioStation
+      ) {
+        try {
+          await repo.recordRadioStationHistory?.(
+            updated.id,
+            updated.radioStation,
+            actor.username,
+            new Date(getNowMs()),
+            RADIO_STATION_HISTORY_LIMIT,
+          );
+        } catch {
+          // History persistence is non-fatal for live station tuning.
+        }
+      }
+
       const coordinator = getCoordinator();
       if (coordinator) {
+        if (
+          input.radioStation !== undefined &&
+          updated.kind === "radio" &&
+          updated.radioStation
+        ) {
+          coordinator.onRoomRadioStationUpdated?.(
+            updated.id,
+            updated.radioStation.name,
+            updated.radioStation.streamUrl,
+          );
+        }
         if (room.fifoQueue && !updated.fifoQueue) {
           await coordinator.advanceRoomPlayback(updated.id);
         }
@@ -399,6 +537,14 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
           400,
           "CANNOT_DELETE_DEFAULT_ROOM",
           "Nie można usunąć domyślnego kanału.",
+        );
+      }
+
+      if (room.slug === RADIO_MAP_ROOM_SLUG) {
+        throw new RoomsServiceError(
+          400,
+          "CANNOT_DELETE_DEFAULT_ROOM",
+          "Nie można usunąć stałego kanału Radio Mapa.",
         );
       }
 

@@ -65,6 +65,14 @@ class OverlaySlot(
             override fun onSetMiniMode(enabled: Boolean, widthDp: Int?, heightDp: Int?) {
                 mainHandler.post { hostCallbacks?.onSetMiniMode(enabled, widthDp, heightDp) }
             }
+
+            override fun onInviteAction(action: String, inviteJson: String) {
+                mainHandler.post { hostCallbacks?.onInviteAction(action, inviteJson) }
+            }
+
+            override fun onHideInviteOverlay() {
+                mainHandler.post { hostCallbacks?.onHideInviteOverlay() }
+            }
         }
 
         val wv = OverlayWebViewFactory.create(context, windowParam, wrappedCallbacks) {

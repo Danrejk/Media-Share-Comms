@@ -1,8 +1,15 @@
-import type { QueueEntryStatus, UserRole } from "@media-share/shared";
+import type {
+  QueueEntryStatus,
+  RadioStation,
+  RadioStationHistoryEntry,
+  RoomKind,
+  UserRole,
+} from "@media-share/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
   queueEntries,
+  radioStationHistory,
   roomBans,
   roomMembers,
   rooms,
@@ -19,6 +26,8 @@ export interface RoomRecord {
   maxClipSec: number;
   maxVoiceSec: number;
   fifoQueue: boolean;
+  kind: RoomKind;
+  radioStation: RadioStation | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -64,6 +73,8 @@ export interface CreateRoomRecordParams {
   maxClipSec: number;
   maxVoiceSec: number;
   fifoQueue: boolean;
+  kind?: RoomKind;
+  radioStation?: RadioStation | null;
 }
 
 export interface UpdateRoomSettingsRecordParams {
@@ -72,6 +83,7 @@ export interface UpdateRoomSettingsRecordParams {
   maxVoiceSec?: number;
   fifoQueue?: boolean;
   passwordHash?: string | null;
+  radioStation?: RadioStation | null;
   updatedAt: Date;
 }
 
@@ -115,6 +127,17 @@ export interface RoomsRepository {
     endedAt: Date,
   ): Promise<{ skipped: boolean; found: boolean }>;
   clearRoomQueueFallback(roomId: string, endedAt: Date): Promise<void>;
+  recordRadioStationHistory?(
+    roomId: string,
+    station: RadioStation,
+    playedByUsername: string | null,
+    playedAt: Date,
+    retentionLimit: number,
+  ): Promise<void>;
+  listRadioStationHistory?(
+    roomId: string,
+    limit: number,
+  ): Promise<RadioStationHistoryEntry[]>;
 }
 
 export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
@@ -131,11 +154,13 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
         .from(rooms)
-        .orderBy(desc(rooms.isDefault), asc(rooms.createdAt));
+        .orderBy(desc(rooms.isDefault), asc(rooms.kind), asc(rooms.createdAt));
     },
 
     async findRoomById(roomId: string): Promise<RoomRecord | null> {
@@ -150,6 +175,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -171,6 +198,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         })
@@ -193,6 +222,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             maxClipSec: params.maxClipSec,
             maxVoiceSec: params.maxVoiceSec,
             fifoQueue: params.fifoQueue,
+            kind: params.kind ?? "standard",
+            radioStation: params.radioStation ?? null,
           })
           .returning({
             id: rooms.id,
@@ -204,6 +235,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             maxClipSec: rooms.maxClipSec,
             maxVoiceSec: rooms.maxVoiceSec,
             fifoQueue: rooms.fifoQueue,
+            kind: rooms.kind,
+            radioStation: rooms.radioStation,
             createdAt: rooms.createdAt,
             updatedAt: rooms.updatedAt,
           });
@@ -237,6 +270,7 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
         maxVoiceSec?: number;
         fifoQueue?: boolean;
         passwordHash?: string | null;
+        radioStation?: RadioStation | null;
         updatedAt: Date;
       } = {
         updatedAt: params.updatedAt,
@@ -257,6 +291,9 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
       if (params.passwordHash !== undefined) {
         updatePayload.passwordHash = params.passwordHash;
       }
+      if (params.radioStation !== undefined) {
+        updatePayload.radioStation = params.radioStation;
+      }
 
       const updated = await db
         .update(rooms)
@@ -272,6 +309,8 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
           fifoQueue: rooms.fifoQueue,
+          kind: rooms.kind,
+          radioStation: rooms.radioStation,
           createdAt: rooms.createdAt,
           updatedAt: rooms.updatedAt,
         });
@@ -544,6 +583,85 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             inArray(queueEntries.status, ["playing", "queued"]),
           ),
         );
+    },
+
+    async recordRadioStationHistory(
+      roomId: string,
+      station: RadioStation,
+      playedByUsername: string | null,
+      playedAt: Date,
+      retentionLimit: number,
+    ): Promise<void> {
+      const latest = await db
+        .select({
+          id: radioStationHistory.id,
+          station: radioStationHistory.station,
+        })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .limit(1);
+
+      const prev = latest[0];
+      if (
+        prev &&
+        prev.station.streamUrl.toLowerCase() === station.streamUrl.toLowerCase()
+      ) {
+        await db
+          .update(radioStationHistory)
+          .set({ station, playedByUsername, playedAt })
+          .where(eq(radioStationHistory.id, prev.id));
+        return;
+      }
+
+      await db.insert(radioStationHistory).values({
+        roomId,
+        station,
+        playedByUsername,
+        playedAt,
+      });
+
+      const excess = await db
+        .select({ id: radioStationHistory.id })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .offset(Math.max(1, retentionLimit));
+
+      if (excess.length > 0) {
+        await db.delete(radioStationHistory).where(
+          inArray(
+            radioStationHistory.id,
+            excess.map((row) => row.id),
+          ),
+        );
+      }
+    },
+
+    async listRadioStationHistory(
+      roomId: string,
+      limit: number,
+    ): Promise<RadioStationHistoryEntry[]> {
+      const rows = await db
+        .select({
+          id: radioStationHistory.id,
+          roomId: radioStationHistory.roomId,
+          station: radioStationHistory.station,
+          playedByUsername: radioStationHistory.playedByUsername,
+          playedAt: radioStationHistory.playedAt,
+        })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .limit(Math.max(1, Math.min(100, limit)));
+
+      return rows.map((row) => ({
+        id: row.id,
+        roomId: row.roomId,
+        station: row.station,
+        playedByUsername: row.playedByUsername ?? null,
+        playedAt: row.playedAt.toISOString(),
+      }));
     },
   };
 }

@@ -151,6 +151,9 @@ class HeadlessRadioHost(private val context: Context) {
                     presence = obj.optString("presence", "online"),
                     overlayEnabled = obj.optBoolean("overlayEnabled", true),
                     mode = RadioMode.fromWire(obj.optString("mode")),
+                    radioActive = obj.optBoolean("radioActive", false),
+                    radioSummary = obj.optString("radioSummary").ifBlank { null },
+                    radioMuted = obj.optBoolean("radioMuted", false),
                 ),
             )
         }
@@ -223,6 +226,21 @@ class HeadlessRadioHost(private val context: Context) {
         @JavascriptInterface
         fun hideSubscribeOverlay() {
             RadioForegroundService.overlays?.hideSubscribeOverlay()
+        }
+
+        @JavascriptInterface
+        fun pushInviteOverlay(json: String) {
+            RadioForegroundService.getOrCreateOverlays(appContext).pushInviteOverlay(json)
+        }
+
+        @JavascriptInterface
+        fun hideInviteOverlay() {
+            RadioForegroundService.overlays?.hideInviteOverlay()
+        }
+
+        @JavascriptInterface
+        fun postInviteNotification(json: String) {
+            RadioNotificationBuilder.postInviteNotification(appContext, json)
         }
 
         @JavascriptInterface

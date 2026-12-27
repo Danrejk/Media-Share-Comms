@@ -2286,3 +2286,1386 @@ html.msc-android .hud-unlock-btn {
   background: rgba(0, 216, 255, 0.14);
 }
 
+/* ============================================================================
+ * 4. Radio HUD Overlay (?window=radio-overlay) — Semi-visible Ambient Widget
+ * ========================================================================== */
+
+html:has(body.radio-overlay-mode),
+body.radio-overlay-mode,
+body.radio-overlay-mode #root {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.hud-radio-shell {
+  width: 100vw;
+  height: 100vh;
+  padding: 1px;
+  box-sizing: border-box;
+  background: rgba(56, 217, 119, 0.72);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 8px) 0,
+    100% 8px,
+    100% 100%,
+    8px 100%,
+    0 calc(100% - 8px)
+  );
+  opacity: 0.48;
+  transition: opacity 180ms ease;
+}
+
+.hud-radio-shell:hover,
+.hud-radio-shell:focus-within {
+  opacity: 1;
+}
+
+.hud-radio-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: rgba(13, 17, 14, 0.94);
+  color: #e8f5ec;
+  clip-path: polygon(
+    0 0,
+    calc(100% - 7.5px) 0,
+    100% 7.5px,
+    100% 100%,
+    7.5px 100%,
+    0 calc(100% - 7.5px)
+  );
+  overflow: hidden;
+}
+
+.hud-radio-dragbar {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background-color: rgba(18, 28, 22, 0.95);
+  border-bottom: 1px solid rgba(56, 217, 119, 0.36);
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.hud-radio-dragbar:active {
+  cursor: grabbing;
+}
+
+.hud-radio-dragbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-radio-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38d977;
+  box-shadow: 0 0 6px rgba(56, 217, 119, 0.85);
+  flex-shrink: 0;
+  animation: hud-radio-pulse 1.8s ease-in-out infinite;
+}
+
+.hud-radio-dot.is-muted {
+  background: #6b7280;
+  box-shadow: none;
+  animation: none;
+}
+
+.hud-radio-tag {
+  font-family: var(--hud-font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  background: rgba(56, 217, 119, 0.18);
+  border: 1px solid rgba(56, 217, 119, 0.55);
+  color: #86efac;
+  flex-shrink: 0;
+}
+
+.hud-radio-channel-title {
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffd27d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-win-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.hud-radio-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #d6dce2;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.hud-radio-icon-btn:hover {
+  border-color: rgba(56, 217, 119, 0.65);
+  background: rgba(56, 217, 119, 0.16);
+}
+
+.hud-radio-icon-btn.is-close:hover {
+  border-color: rgba(229, 82, 72, 0.75);
+  background: rgba(229, 82, 72, 0.22);
+  color: #ffb4ad;
+}
+
+.hud-radio-icon-btn.is-muted {
+  color: #9ca3af;
+  opacity: 0.75;
+}
+
+.hud-radio-body {
+  flex: 1;
+  min-height: 0;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.hud-radio-body.is-multiple {
+  justify-content: flex-start;
+  padding: 6px 10px;
+  gap: 0;
+}
+
+.hud-radio-empty {
+  font-family: var(--hud-font-mono);
+  font-size: 10px;
+  color: #8b939c;
+  text-align: center;
+}
+
+.hud-radio-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-radio-body.is-multiple .hud-radio-row {
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(56, 217, 119, 0.14);
+}
+
+.hud-radio-body.is-multiple .hud-radio-row:first-child {
+  padding-top: 1px;
+}
+
+.hud-radio-body.is-multiple .hud-radio-row:last-child {
+  padding-bottom: 1px;
+  border-bottom: 0;
+}
+
+.hud-radio-row.is-muted {
+  opacity: 0.52;
+}
+
+.hud-radio-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-radio-station {
+  font-family: var(--hud-font-content);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #d6ffe6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-track {
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: #6be4ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-track-tooltip {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  transform: translateY(-100%);
+  padding: 4px 7px;
+  border-radius: 3px;
+  background: rgba(8, 14, 11, 0.96);
+  border: 1px solid rgba(107, 228, 255, 0.55);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  color: #d6f7ff;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  line-height: 1.3;
+  white-space: normal;
+  word-break: break-word;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.hud-radio-track-tooltip.is-below {
+  transform: none;
+}
+
+.hud-radio-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.hud-radio-eq span {
+  width: 2.5px;
+  height: 100%;
+  background: #38d977;
+  transform-origin: bottom;
+  animation: hud-radio-bar 0.9s ease-in-out infinite;
+}
+
+.hud-radio-eq span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.hud-radio-eq span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.hud-radio-eq span:nth-child(4) {
+  animation-delay: 0.54s;
+}
+
+.hud-radio-eq.is-idle span {
+  animation: none;
+  transform: scaleY(0.25);
+  opacity: 0.45;
+}
+
+.hud-radio-controls {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid rgba(56, 217, 119, 0.24);
+  background: rgba(8, 12, 10, 0.7);
+  flex-shrink: 0;
+}
+
+.hud-radio-vol-pct {
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #86efac;
+  min-width: 28px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* Native accessible range slider (separate WebKit/Firefox blocks) */
+.hud-radio-slider {
+  --slider-track-size: 4px;
+  --slider-thumb-size: 12px;
+  --slider-track-color: rgba(255, 255, 255, 0.22);
+  --slider-fill-color: #38d977;
+  --slider-thumb-color: #ffd27d;
+  --attr-min: 0;
+  --attr-max: 100;
+  --control-value: 35;
+  --slider-progress: calc(
+    progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+  );
+
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@supports not (opacity: progress(1, 0, 100)) {
+  .hud-radio-slider {
+    --slider-progress: calc(
+      (var(--control-value) - var(--attr-min)) /
+      (var(--attr-max) - var(--attr-min)) * 100%
+    );
+  }
+}
+
+.hud-radio-slider::-webkit-slider-runnable-track {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.hud-radio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 1px solid #0d110e;
+  border-radius: 2px;
+  background: var(--slider-thumb-color);
+}
+
+.hud-radio-slider::-moz-range-track {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: var(--slider-track-color);
+}
+
+.hud-radio-slider::-moz-range-progress {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: var(--slider-fill-color);
+}
+
+.hud-radio-slider::-moz-range-thumb {
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  border: 1px solid #0d110e;
+  border-radius: 2px;
+  background: var(--slider-thumb-color);
+}
+
+.hud-radio-slider:focus-visible {
+  outline: 2px solid #ffd27d;
+  outline-offset: 2px;
+}
+
+/* Minimized Mini Pill */
+.hud-radio-pill {
+  width: 100vw;
+  height: 100vh;
+  padding: 1px;
+  box-sizing: border-box;
+  background: rgba(56, 217, 119, 0.72);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 6px) 0,
+    100% 6px,
+    100% 100%,
+    6px 100%,
+    0 calc(100% - 6px)
+  );
+  opacity: 0.38;
+  transition: opacity 180ms ease;
+  cursor: grab;
+}
+
+.hud-radio-pill:hover,
+.hud-radio-pill:focus-within {
+  opacity: 1;
+}
+
+.hud-radio-pill-inner {
+  width: 100%;
+  height: 100%;
+  padding: 0 5px 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  background: rgba(13, 17, 14, 0.94);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 5.5px) 0,
+    100% 5.5px,
+    100% 100%,
+    5.5px 100%,
+    0 calc(100% - 5.5px)
+  );
+}
+
+.hud-radio-pill-label {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--hud-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #86efac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-radio-pill-vol {
+  font-family: var(--hud-font-mono);
+  font-size: 9px;
+  color: #ffd27d;
+  flex-shrink: 0;
+}
+
+@keyframes hud-radio-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes hud-radio-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* Disable infinite keyframe animations on Linux WebKitGTK */
+.msc-linux .hud-radio-dot,
+.msc-linux .hud-radio-eq span {
+  animation: none !important;
+}
+
+/* ==========================================================================
+   Hologram Radio Map Overlay (Docked Side Window & Mobile Fullscreen)
+   ========================================================================== */
+
+html.radio-map-overlay-mode,
+body.radio-map-overlay-mode {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+}
+
+.holo-radio-map-shell {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  font-family: var(--hw-font-mono);
+  color: #c8ffe4;
+  animation: holo-map-snap-in 240ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.holo-radio-map-shell--right {
+  flex-direction: row;
+  padding: 6px 6px 6px 0;
+}
+
+.holo-radio-map-shell--left {
+  flex-direction: row-reverse;
+  padding: 6px 0 6px 6px;
+}
+
+.holo-radio-map-shell--fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  padding: 8px;
+  background: rgba(3, 8, 7, 0.88);
+  backdrop-filter: blur(6px);
+}
+
+.holo-radio-map-beam {
+  width: 18px;
+  flex-shrink: 0;
+  position: relative;
+  pointer-events: none;
+}
+
+.holo-radio-map-beam--right {
+  background: linear-gradient(
+    to right,
+    rgba(56, 217, 150, 0.42),
+    rgba(107, 228, 255, 0.14) 55%,
+    transparent
+  );
+  clip-path: polygon(0 42%, 100% 4%, 100% 96%, 0 58%);
+  border-left: 2px solid rgba(107, 228, 255, 0.85);
+}
+
+.holo-radio-map-beam--left {
+  background: linear-gradient(
+    to left,
+    rgba(56, 217, 150, 0.42),
+    rgba(107, 228, 255, 0.14) 55%,
+    transparent
+  );
+  clip-path: polygon(100% 42%, 0 4%, 0 96%, 100% 58%);
+  border-right: 2px solid rgba(107, 228, 255, 0.85);
+}
+
+.holo-radio-map-panel {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(6, 17, 15, 0.94);
+  border: 1px solid rgba(56, 217, 150, 0.52);
+  box-shadow:
+    inset 0 0 28px rgba(56, 217, 150, 0.14),
+    0 0 20px rgba(0, 0, 0, 0.65);
+}
+
+.holo-radio-map-scanlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.16) 0px,
+    rgba(0, 0, 0, 0.16) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.holo-radio-map-header {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(56, 217, 150, 0.25);
+  background: rgba(9, 26, 22, 0.72);
+  flex-shrink: 0;
+}
+
+.holo-radio-map-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #86efac;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holo-radio-map-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.holo-radio-map-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-family: var(--hw-font-mono);
+  font-weight: 700;
+  cursor: pointer;
+  color: #c8ffe4;
+  background: rgba(56, 217, 150, 0.14);
+  border: 1px solid rgba(56, 217, 150, 0.45);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.holo-radio-map-btn:hover:not(:disabled) {
+  background: rgba(56, 217, 150, 0.26);
+  border-color: rgba(107, 228, 255, 0.7);
+}
+
+.holo-radio-map-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.holo-radio-map-btn.is-live {
+  background: rgba(245, 166, 35, 0.22);
+  border-color: rgba(245, 166, 35, 0.75);
+  color: #ffd27d;
+}
+
+.holo-radio-map-btn--select {
+  background: rgba(107, 228, 255, 0.16);
+  border-color: rgba(107, 228, 255, 0.52);
+  color: #b5f2ff;
+}
+
+.holo-radio-map-btn--close {
+  padding: 2px 7px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.holo-radio-map-sector {
+  color: #6be4ff;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.holo-radio-map-controls {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 4px;
+  flex-shrink: 0;
+}
+
+.holo-radio-map-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.holo-radio-map-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 22px 4px 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(56, 217, 150, 0.35);
+  background: rgba(3, 12, 10, 0.78);
+  color: #d6ffe6;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  outline: none;
+}
+
+.holo-radio-map-search:focus {
+  border-color: rgba(107, 228, 255, 0.75);
+}
+
+.holo-radio-map-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: #8cc9b0;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 3px;
+}
+
+.holo-radio-map-genre-dropdown-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.holo-radio-map-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  width: 240px;
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 4px;
+  background: rgba(5, 16, 14, 0.97);
+  border: 1px solid rgba(107, 228, 255, 0.55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.8);
+  z-index: 20;
+}
+
+.holo-radio-map-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 230px;
+}
+
+.holo-radio-map-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #c8ffe4;
+  font-family: var(--hw-font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.holo-radio-map-popover-item:hover {
+  background: rgba(56, 217, 150, 0.14);
+}
+
+.holo-radio-map-popover-item.is-active {
+  background: rgba(107, 228, 255, 0.18);
+  border-color: rgba(107, 228, 255, 0.6);
+  color: #e4fbff;
+}
+
+.holo-radio-map-popover-count {
+  font-size: 9px;
+  color: #7eb8a2;
+}
+
+.holo-radio-map-tags {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px 10px 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(56, 217, 150, 0.18);
+}
+
+.holo-radio-map-tag {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-family: var(--hw-font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+  color: #8cc9b0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(56, 217, 150, 0.22);
+  flex-shrink: 0;
+}
+
+.holo-radio-map-tag.is-active {
+  color: #d6ffe6;
+  background: rgba(56, 217, 150, 0.24);
+  border-color: rgba(107, 228, 255, 0.7);
+}
+
+.holo-radio-map-tag.is-country {
+  color: #ffd27d;
+  background: rgba(245, 166, 35, 0.18);
+  border-color: rgba(245, 166, 35, 0.65);
+  font-weight: 700;
+}
+
+.holo-radio-map-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 210px;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.holo-radio-map-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.holo-radio-map-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.holo-radio-map-zoom button {
+  min-width: 28px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(56, 217, 150, 0.5);
+  background: rgba(6, 18, 15, 0.85);
+  color: #b5f2ff;
+  font-family: var(--hw-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.holo-radio-map-zoom button:hover {
+  background: rgba(56, 217, 150, 0.26);
+}
+
+.holo-radio-map-status {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 4px 10px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: #86efac;
+  background: rgba(5, 16, 14, 0.88);
+  border: 1px solid rgba(56, 217, 150, 0.45);
+}
+
+.holo-radio-map-status.is-error {
+  color: #ffb4ae;
+  border-color: rgba(229, 82, 72, 0.65);
+}
+
+.holo-radio-map-tray {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  height: clamp(230px, 38%, 410px);
+  flex-shrink: 0;
+  border-top: 1px solid rgba(56, 217, 150, 0.3);
+  background: rgba(5, 15, 13, 0.88);
+}
+
+.holo-radio-map-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: #6be4ff;
+  border-bottom: 1px solid rgba(56, 217, 150, 0.16);
+}
+
+.holo-radio-map-link {
+  background: none;
+  border: none;
+  color: #86efac;
+  font-family: var(--hw-font-mono);
+  font-size: 9px;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.holo-radio-map-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+}
+
+.holo-radio-map-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(56, 217, 150, 0.14);
+}
+
+.holo-radio-map-row.is-selected {
+  background: rgba(107, 228, 255, 0.12);
+  border-color: rgba(107, 228, 255, 0.55);
+}
+
+.holo-radio-map-row-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.holo-radio-map-row-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e4fff2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holo-radio-map-row-sub {
+  font-size: 9px;
+  color: #7eb8a2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holo-radio-map-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.holo-radio-map-empty {
+  font-size: 10px;
+  color: #7eb8a2;
+  padding: 8px 4px;
+  text-align: center;
+}
+
+@keyframes holo-map-snap-in {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.msc-linux .holo-radio-map-shell {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holo-radio-map-shell {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+ * 5. Channel Invite Hologram Pop-up (?window=invite-overlay & Web Portal)
+ * Centered on screen, styled with Amber Phosphor HUD v2 chat packet visuals.
+ * ========================================================================== */
+
+html:has(body.invite-overlay-mode),
+body.invite-overlay-mode,
+body.invite-overlay-mode #root {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.hud-invite-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.hud-invite-root.standalone {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  padding: 8px;
+}
+
+.hud-invite-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: min(440px, 100%);
+  pointer-events: none;
+}
+
+.hud-invite-exit-wrap {
+  position: relative;
+  width: 100%;
+  pointer-events: auto;
+  transition: opacity 260ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hud-invite-exit-wrap.is-dismissing {
+  opacity: 0;
+  transform: scale(0.95) translateY(-6px);
+  pointer-events: none;
+}
+
+/* Green theme override for radio channel invitations */
+.hud-invite-exit-wrap.is-radio {
+  --hud-amber: #38d977;
+  --hud-amber-bright: #86efac;
+  --hud-border: rgba(56, 217, 119, 0.5);
+  --hud-border-strong: rgba(56, 217, 119, 0.88);
+  --hud-bg-header-strip: rgba(20, 83, 45, 0.34);
+  --hud-glow-soft: 0 0 8px rgba(56, 217, 119, 0.28);
+  --hud-text-glow: 0 0 6px rgba(56, 217, 119, 0.42);
+  --hud-ttl-track: #0b2416;
+}
+
+.hud-invite-exit-wrap.is-radio .hud-invite-shell {
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.72),
+    0 0 18px rgba(56, 217, 119, 0.24);
+}
+
+.hud-invite-exit-wrap.is-radio .hud-invite-inner {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(56, 217, 119, 0.03) 0px,
+    rgba(56, 217, 119, 0.03) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.hud-invite-exit-wrap.is-radio .hud-invite-meta-chip {
+  border-color: rgba(56, 217, 119, 0.26);
+}
+
+.hud-invite-dragbar {
+  cursor: grab;
+  touch-action: none;
+}
+
+.hud-invite-dragbar:active {
+  cursor: grabbing;
+}
+
+.hud-invite-now-playing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 1px 2px;
+  min-width: 0;
+}
+
+.hud-invite-now-playing-text {
+  font-family: var(--hud-font-content);
+  font-size: 12px;
+  font-weight: 500;
+  color: #b9f6ca;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.hud-invite-shell {
+  width: 100%;
+  background: var(--hud-border-strong);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.72),
+    0 0 18px rgba(245, 166, 35, 0.24);
+}
+
+.hud-invite-inner {
+  width: 100% !important;
+  background-color: var(--hud-bg-packet);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(245, 166, 35, 0.025) 0px,
+    rgba(245, 166, 35, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.hud-invite-countdown {
+  margin-left: auto;
+  color: var(--hud-amber-bright);
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.hud-invite-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 14px 8px 12px;
+}
+
+.hud-invite-top-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-invite-avatar-box {
+  flex-shrink: 0;
+  padding: 1px;
+  border: 1px solid var(--hud-border);
+  background: rgba(245, 166, 35, 0.08);
+  box-shadow: var(--hud-glow-soft);
+}
+
+.hud-invite-headline-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hud-invite-subtitle {
+  font-family: var(--hud-font-content);
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--hud-text-main);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.hud-invite-subtitle strong {
+  color: var(--hud-amber-bright);
+  font-weight: 700;
+}
+
+.hud-invite-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-invite-channel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hud-amber);
+  flex-shrink: 0;
+}
+
+.hud-invite-channel-name {
+  font-family: var(--hud-font-content);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--hud-amber-bright);
+  text-shadow: var(--hud-text-glow);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.hud-invite-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  font-family: var(--hud-font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  flex-shrink: 0;
+}
+
+.hud-invite-badge--amber {
+  color: #ffd27d;
+  border: 1px solid rgba(245, 166, 35, 0.55);
+  background: rgba(245, 166, 35, 0.14);
+}
+
+.hud-invite-badge--green {
+  color: #86efac;
+  border: 1px solid rgba(56, 217, 119, 0.55);
+  background: rgba(56, 217, 119, 0.14);
+}
+
+.hud-invite-badge--cyan {
+  color: #b5f2ff;
+  border: 1px solid rgba(107, 228, 255, 0.55);
+  background: rgba(107, 228, 255, 0.14);
+}
+
+.hud-invite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-invite-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(245, 166, 35, 0.24);
+  color: #d6dce2;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hud-invite-meta-chip--green {
+  color: #86efac;
+  border-color: rgba(56, 217, 119, 0.36);
+  background: rgba(56, 217, 119, 0.08);
+}
+
+.hud-invite-meta-chip--cyan {
+  color: #6be4ff;
+  border-color: rgba(107, 228, 255, 0.38);
+  background: rgba(107, 228, 255, 0.08);
+}
+
+.hud-invite-meta-chip--amber {
+  color: #ffd27d;
+  border-color: rgba(245, 166, 35, 0.42);
+  background: rgba(245, 166, 35, 0.1);
+}
+
+.hud-invite-meta-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.hud-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.hud-invite-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 0;
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.hud-invite-btn--join {
+  background: var(--hud-amber);
+  border: 1px solid var(--hud-amber-bright);
+  color: var(--hud-text-on-amber);
+  box-shadow: var(--hud-glow-soft);
+}
+
+.hud-invite-btn--join:hover {
+  background: var(--hud-amber-bright);
+}
+
+.hud-invite-btn--decline {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(245, 166, 35, 0.35);
+  color: var(--hud-text-meta);
+}
+
+.hud-invite-btn--decline:hover {
+  background: rgba(229, 82, 72, 0.16);
+  border-color: rgba(229, 82, 72, 0.65);
+  color: #ffb4ad;
+}
+
+/* Android standalone invite overlay (?window=invite-overlay):
+ * Avoid 100vw/100vh + overflow:hidden clipping inside native WindowManager overlay. */
+html.msc-android:has(body.invite-overlay-mode),
+html.msc-android.invite-overlay-mode,
+html.msc-android body.invite-overlay-mode,
+html.msc-android body.invite-overlay-mode #root {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+html.msc-android .hud-invite-root.standalone {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6px;
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+html.msc-android .hud-invite-root.standalone .hud-invite-stack {
+  width: 100%;
+  max-width: 100%;
+}
+
+html.msc-android .hud-invite-root.standalone .hud-invite-btn {
+  min-height: 36px;
+  font-size: 11px;
+}
+
+
+

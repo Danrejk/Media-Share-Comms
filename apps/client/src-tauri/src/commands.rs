@@ -13,6 +13,9 @@ use tauri::{PhysicalPosition, PhysicalSize, Position};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::chat_overlay;
+use crate::invite_overlay;
+use crate::radio_map_overlay;
+use crate::radio_overlay;
 use crate::subscribe_overlay;
 use crate::toast_overlay;
 use crate::overlay::{self, OverlayCommandEvent, OverlayPosition, OverlayWindowInitState};
@@ -137,7 +140,125 @@ pub fn get_app_version() -> String {
 
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
+    let _ = radio_map_overlay::close_radio_map_overlay(&app);
     app.exit(0);
+}
+
+#[tauri::command]
+pub async fn sync_radio_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        radio_overlay::sync_radio_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Failed to sync radio overlay: {err}"))?
+}
+
+#[tauri::command]
+pub async fn hide_radio_overlay(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || radio_overlay::hide_radio_overlay(&app))
+        .await
+        .map_err(|err| format!("Failed to hide radio overlay: {err}"))?
+}
+
+#[tauri::command]
+pub fn get_radio_overlay_state(app: AppHandle) -> Option<serde_json::Value> {
+    radio_overlay::get_radio_overlay_state(&app)
+}
+
+#[tauri::command]
+pub fn emit_radio_overlay_action(
+    app: AppHandle,
+    action: serde_json::Value,
+) -> Result<(), String> {
+    radio_overlay::emit_radio_overlay_action(&app, action)
+}
+
+#[tauri::command]
+pub fn start_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::start_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn update_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::update_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn end_radio_overlay_drag(app: AppHandle) -> Result<(), String> {
+    radio_overlay::end_radio_overlay_drag(&app)
+}
+
+#[tauri::command]
+pub fn move_radio_overlay_by(
+    app: AppHandle,
+    delta_x: f64,
+    delta_y: f64,
+) -> Result<(), String> {
+    radio_overlay::move_radio_overlay_by(&app, delta_x, delta_y)
+}
+
+#[tauri::command]
+pub fn set_radio_state_in_tray(
+    app: AppHandle,
+    active: bool,
+    hud_visible: bool,
+    muted: bool,
+) -> Result<(), String> {
+    tray::set_radio_state_in_tray(&app, active, hud_visible, muted)
+}
+
+#[tauri::command]
+pub async fn open_radio_map_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        radio_map_overlay::open_radio_map_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Failed to open radio map overlay: {err}"))?
+}
+
+#[tauri::command]
+pub async fn sync_radio_map_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        radio_map_overlay::sync_radio_map_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Failed to sync radio map overlay: {err}"))?
+}
+
+#[tauri::command]
+pub async fn close_radio_map_overlay(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        radio_map_overlay::close_radio_map_overlay(&app)
+    })
+    .await
+    .map_err(|err| format!("Failed to close radio map overlay: {err}"))?
+}
+
+#[tauri::command]
+pub fn get_radio_map_overlay_state(app: AppHandle) -> Option<serde_json::Value> {
+    radio_map_overlay::get_radio_map_overlay_state(&app)
+}
+
+#[tauri::command]
+pub fn emit_radio_map_action(
+    app: AppHandle,
+    action: serde_json::Value,
+) -> Result<(), String> {
+    radio_map_overlay::emit_radio_map_action(&app, action)
+}
+
+#[tauri::command]
+pub fn is_docked_radio_map_supported() -> bool {
+    radio_map_overlay::is_docked_map_supported()
 }
 
 #[tauri::command]
@@ -200,6 +321,7 @@ pub fn set_main_window_antenna_height(
         let _ = main_window.set_min_size(min_size);
     }
 
+    let app_for_map = app.clone();
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Foundation::HWND;
@@ -226,6 +348,8 @@ pub fn set_main_window_antenna_height(
                 if applied_delta > 0 {
                     let _ = win.set_min_size(min_size);
                 }
+                radio_map_overlay::set_chassis_top_inset(&app_for_map, target_top_zone_px);
+                radio_map_overlay::handle_main_window_moved_or_resized(&app_for_map);
             }
         });
         return Ok(());
@@ -238,6 +362,8 @@ pub fn set_main_window_antenna_height(
         if applied_delta > 0 {
             let _ = main_window.set_min_size(min_size);
         }
+        radio_map_overlay::set_chassis_top_inset(&app_for_map, target_top_zone_px);
+        radio_map_overlay::handle_main_window_moved_or_resized(&app_for_map);
         Ok(())
     }
 }
@@ -429,6 +555,67 @@ pub fn get_toast_overlay_items(
     window: tauri::WebviewWindow,
 ) -> Vec<serde_json::Value> {
     toast_overlay::get_toast_overlay_items(&app, &window)
+}
+
+#[tauri::command]
+pub async fn push_invite_overlay(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        invite_overlay::push_invite_overlay(&app, payload)
+    })
+    .await
+    .map_err(|err| format!("Invite overlay task join error: {err}"))?
+}
+
+#[tauri::command]
+pub fn hide_invite_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::hide_invite_overlay(&app, Some(window.label()))
+}
+
+#[tauri::command]
+pub fn get_invite_overlay_items(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<serde_json::Value> {
+    invite_overlay::get_invite_overlay_items(&app, &window)
+}
+
+#[tauri::command]
+pub fn respond_invite_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    invite_overlay::respond_invite_overlay(&app, window.label(), payload)
+}
+
+#[tauri::command]
+pub fn start_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::start_invite_overlay_drag(&app, window.label())
+}
+
+#[tauri::command]
+pub fn update_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::update_invite_overlay_drag(&app, window.label())
+}
+
+#[tauri::command]
+pub fn end_invite_overlay_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    invite_overlay::end_invite_overlay_drag(&app, window.label())
 }
 
 #[tauri::command]

@@ -36,6 +36,7 @@ export const DELETED_USER_FALLBACK: MediaSender = {
 
 export interface RoomAccessRecord {
   id: string;
+  slug?: string;
   maxClipSec: number;
   maxVoiceSec: number;
 }
@@ -159,6 +160,7 @@ export function createDrizzleMediaRepository(db: AppDatabase): MediaRepository {
       const [row] = await db
         .select({
           id: rooms.id,
+          slug: rooms.slug,
           maxClipSec: rooms.maxClipSec,
           maxVoiceSec: rooms.maxVoiceSec,
         })

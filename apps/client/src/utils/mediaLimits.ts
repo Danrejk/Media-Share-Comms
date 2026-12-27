@@ -17,11 +17,16 @@ import type {
 } from "@media-share/shared";
 
 declare const __APP_VERSION__: string | undefined;
+declare const __APP_HAS_LOCAL_CHANGES__: boolean | undefined;
 
 export const CLIENT_VERSION =
   typeof __APP_VERSION__ === "string" && __APP_VERSION__.trim()
     ? __APP_VERSION__
     : "0.1.0";
+
+export const SHOULD_SUPPRESS_AUTO_UPDATE_POPUP: boolean =
+  Boolean(typeof import.meta !== "undefined" && import.meta.env?.DEV) ||
+  (typeof __APP_HAS_LOCAL_CHANGES__ === "boolean" && __APP_HAS_LOCAL_CHANGES__);
 
 export const CLIENT_VERSION_DISPLAY =
   typeof import.meta !== "undefined" && import.meta.env?.DEV

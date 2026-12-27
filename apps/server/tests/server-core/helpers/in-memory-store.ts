@@ -150,6 +150,8 @@ export class InMemoryStore
       maxClipSec: MAX_VIDEO_DURATION_SEC,
       maxVoiceSec: MAX_VOICE_DURATION_SEC,
       fifoQueue: false,
+      kind: "standard",
+      radioStation: null,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -456,6 +458,8 @@ export class InMemoryStore
       maxClipSec: params.maxClipSec,
       maxVoiceSec: params.maxVoiceSec,
       fifoQueue: params.fifoQueue ?? false,
+      kind: params.kind ?? "standard",
+      radioStation: params.radioStation ?? null,
       createdAt: nowDate,
       updatedAt: nowDate,
     };
@@ -491,6 +495,10 @@ export class InMemoryStore
         params.passwordHash !== undefined
           ? params.passwordHash
           : existing.passwordHash,
+      radioStation:
+        params.radioStation !== undefined
+          ? params.radioStation
+          : existing.radioStation,
       updatedAt: params.updatedAt,
     };
     this.rooms.set(roomId, updated);

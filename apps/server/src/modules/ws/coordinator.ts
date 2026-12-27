@@ -64,6 +64,7 @@ export interface BroadcastClientUpdateResult {
 export interface WsHubCoordinator {
   getRoomOnlineCount(roomId: string): number;
   getRoomActiveNonAfkCount(roomId: string): number;
+  isUserInRoom?(roomId: string, userId: string): boolean;
   getActiveRoomsCount(): number;
   getOnlineUsersCount(): number;
   getUserPresence(userId: string): PresenceStatus;
@@ -92,6 +93,11 @@ export interface WsHubCoordinator {
     reason?: string,
   ): Promise<void>;
   broadcastRoomState(roomId: string): Promise<void>;
+  onRoomRadioStationUpdated?(
+    roomId: string,
+    stationName: string,
+    streamUrl: string,
+  ): void;
   advanceRoomPlayback(roomId: string): Promise<void>;
   handleRoomDeleted(roomId: string): Promise<void>;
   broadcastClientUpdate(

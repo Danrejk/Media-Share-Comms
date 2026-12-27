@@ -64,6 +64,11 @@ class RadioForegroundService : Service() {
             overlayEnabled = intent?.getBooleanExtra(EXTRA_OVERLAY_ENABLED, currentState.overlayEnabled)
                 ?: currentState.overlayEnabled,
             mode = RadioMode.fromWire(intent?.getStringExtra(EXTRA_MODE) ?: currentState.mode.wireName),
+            radioActive = intent?.getBooleanExtra(EXTRA_RADIO_ACTIVE, currentState.radioActive)
+                ?: currentState.radioActive,
+            radioSummary = intent?.getStringExtra(EXTRA_RADIO_SUMMARY) ?: currentState.radioSummary,
+            radioMuted = intent?.getBooleanExtra(EXTRA_RADIO_MUTED, currentState.radioMuted)
+                ?: currentState.radioMuted,
         )
         currentState = state
         updateLocksForState(state)
@@ -292,6 +297,9 @@ class RadioForegroundService : Service() {
         const val EXTRA_PRESENCE = "presence"
         const val EXTRA_OVERLAY_ENABLED = "overlayEnabled"
         const val EXTRA_MODE = "mode"
+        const val EXTRA_RADIO_ACTIVE = "radioActive"
+        const val EXTRA_RADIO_SUMMARY = "radioSummary"
+        const val EXTRA_RADIO_MUTED = "radioMuted"
         const val WAKE_LOCK_TAG = "msc:radio-cpu-lock"
         const val WEBVIEW_HEARTBEAT_INTERVAL_MS = 20_000L
         const val EVENT_NETWORK_AVAILABLE_JSON = """{"type":"network_available"}"""
@@ -381,6 +389,9 @@ class RadioForegroundService : Service() {
                 putExtra(EXTRA_PRESENCE, state.presence)
                 putExtra(EXTRA_OVERLAY_ENABLED, state.overlayEnabled)
                 putExtra(EXTRA_MODE, state.mode.wireName)
+                putExtra(EXTRA_RADIO_ACTIVE, state.radioActive)
+                putExtra(EXTRA_RADIO_SUMMARY, state.radioSummary)
+                putExtra(EXTRA_RADIO_MUTED, state.radioMuted)
             }
             if (isRunning) {
                 if (prevState.active != state.active || prevState.mode != state.mode) {

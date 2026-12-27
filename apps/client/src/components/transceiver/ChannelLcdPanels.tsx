@@ -1,4 +1,5 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isRadioMapRoom } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
   ClientDeviceKind,
@@ -6,10 +7,13 @@ import type {
   RoomSummary,
   UserPublic,
 } from "@media-share/shared";
+import { androidBridge } from "../../services/androidBridge";
 import { isAndroidMobile, isDesktopTauri } from "../../services/platform";
 import { DevicePresenceIcons } from "../hardware/DevicePresenceIcons";
 import { LedPip } from "../hardware/LedPip";
+import { RadioSignalIcon, VolumeMutedIcon, VolumeOnIcon } from "../hardware/RadioIcons";
 import { TactileKey } from "../hardware/TactileKey";
+import { ChannelContextMenu } from "./ChannelContextMenu";
 
 export interface ChannelMembersLcdPanelProps {
   currentUser: UserPublic;
@@ -33,10 +37,7 @@ export const ChannelMembersLcdPanel = memo(function ChannelMembersLcdPanel({
   onLogout,
 }: ChannelMembersLcdPanelProps) {
   const onlineInActive = activeRoom
-    ? Math.max(
-        activeRoom.memberCount,
-        members.filter((m) => m.status !== "offline").length,
-      )
+    ? members.filter((m) => m.status !== "offline").length
     : 0;
   const totalInActive = activeRoom ? Math.max(onlineInActive, members.length) : 0;
 
@@ -47,7 +48,7 @@ export const ChannelMembersLcdPanel = memo(function ChannelMembersLcdPanel({
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        gap: 6,
+        gap: 4,
         overflow: "hidden",
       }}
     >
@@ -59,7 +60,7 @@ export const ChannelMembersLcdPanel = memo(function ChannelMembersLcdPanel({
           justifyContent: "space-between",
           gap: 6,
           borderBottom: "1px solid rgba(245, 166, 35, 0.2)",
-          paddingBottom: 4,
+          paddingBottom: 3,
           flexShrink: 0,
         }}
       >
@@ -263,15 +264,42 @@ export const ChannelMembersLcdPanel = memo(function ChannelMembersLcdPanel({
   );
 });
 
+export function formatRadioRowSubtitle(
+  roomName: string,
+  stationName: string | null | undefined,
+  isJoined: boolean,
+  nowPlaying: string | null,
+): string | null {
+  const room = roomName.trim();
+  const station = (stationName ?? "").trim();
+  const track = (nowPlaying ?? "").trim();
+  const stationDiffers =
+    station.length > 0 && station.toLowerCase() !== room.toLowerCase();
+
+  if (isJoined && track) {
+    return stationDiffers ? `${station} · ${track}` : track;
+  }
+  if (stationDiffers) {
+    return `FM ${station}`;
+  }
+  return null;
+}
+
 export interface ChannelListLcdPanelProps {
   currentUser: UserPublic;
   rooms: RoomSummary[];
   joinedRoomIds: string[];
   activeRoom: RoomSummary | null;
+  radioNowPlayingByRoomId?: Record<string, string | null>;
+  mutedRadioRoomIds?: ReadonlySet<string>;
   onSelectRoom: (room: RoomSummary) => void;
   onToggleJoinRoom: (room: RoomSummary) => void;
+  onToggleMuteRadioRoom?: (roomId: string) => void;
+  onInviteRoom: (room: RoomSummary) => void;
+  onEditRoom: (room: RoomSummary) => void;
   onDeleteRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
+  onOpenCreateRadioRoom?: () => void;
 }
 
 export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
@@ -279,15 +307,343 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
   rooms,
   joinedRoomIds,
   activeRoom,
-  onSelectRoom,
+  radioNowPlayingByRoomId,
+  mutedRadioRoomIds,
   onToggleJoinRoom,
+  onToggleMuteRadioRoom,
+  onInviteRoom,
+  onEditRoom,
   onDeleteRoom,
   onOpenCreateRoom,
+  onOpenCreateRadioRoom,
 }: ChannelListLcdPanelProps) {
-  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(
-    null,
+  const [contextMenu, setContextMenu] = useState<{
+    roomId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelLongPress(), [cancelLongPress]);
+
+  const contextMenuRoom = useMemo(
+    () => (contextMenu ? rooms.find((r) => r.id === contextMenu.roomId) ?? null : null),
+    [contextMenu, rooms],
   );
   const joinedSet = useMemo(() => new Set(joinedRoomIds), [joinedRoomIds]);
+  const standardRooms = useMemo(
+    () => rooms.filter((r) => r.kind !== "radio"),
+    [rooms],
+  );
+  const radioRooms = useMemo(
+    () => rooms.filter((r) => r.kind === "radio"),
+    [rooms],
+  );
+  const joinedRadioCount = useMemo(
+    () => radioRooms.filter((r) => joinedSet.has(r.id)).length,
+    [radioRooms, joinedSet],
+  );
+
+  const renderRoomRow = (room: RoomSummary) => {
+    const isRadio = room.kind === "radio";
+    const isRadioMap = isRadioMapRoom(room);
+    const isActive = activeRoom?.id === room.id;
+    const isJoined = joinedSet.has(room.id);
+    const isRadioMuted = isRadio && (mutedRadioRoomIds?.has(room.id) ?? false);
+    const nowPlaying = isRadio ? radioNowPlayingByRoomId?.[room.id] ?? null : null;
+    const radioSubtitle = isRadio
+      ? formatRadioRowSubtitle(
+          room.name,
+          room.radioStation?.name,
+          isJoined,
+          nowPlaying,
+        )
+      : null;
+    const rowTooltip = isRadio
+      ? `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · PPM: opcje i szczegóły · ${room.memberCount} os. online${room.radioStation?.name ? ` · ${room.radioStation.name}` : ""}${isJoined && nowPlaying ? ` · ${nowPlaying}` : ""}`
+      : `${isJoined ? "Kliknij, aby opuścić" : "Kliknij, aby dołączyć"} · PPM: opcje i szczegóły · ${room.memberCount} os. online · WID ${room.maxClipSec}s · GŁOS ${room.maxVoiceSec}s${room.fifoQueue ? " · FIFO" : ""}`;
+
+    return (
+      <div
+        key={room.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+          }
+          onToggleJoinRoom(room);
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "touch" && e.pointerType !== "pen") {
+            return;
+          }
+          cancelLongPress();
+          longPressTriggeredRef.current = false;
+          const clientX = e.clientX;
+          const clientY = e.clientY;
+          longPressStartRef.current = { x: clientX, y: clientY };
+          longPressTimerRef.current = window.setTimeout(() => {
+            longPressTimerRef.current = null;
+            longPressStartRef.current = null;
+            longPressTriggeredRef.current = true;
+            if (isAndroidMobile()) {
+              void androidBridge.triggerHaptic("tick");
+            } else if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(18);
+            }
+            setContextMenu({
+              roomId: room.id,
+              x: clientX,
+              y: clientY,
+            });
+          }, 420);
+        }}
+        onPointerMove={(e) => {
+          const start = longPressStartRef.current;
+          if (!start) return;
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+            cancelLongPress();
+          }
+        }}
+        onPointerUp={cancelLongPress}
+        onPointerCancel={cancelLongPress}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelLongPress();
+          setContextMenu({
+            roomId: room.id,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggleJoinRoom(room);
+          }
+        }}
+        style={{
+          width: "100%",
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          gap: 2,
+          padding: "3px 6px",
+          borderRadius: 3,
+          cursor: "pointer",
+          userSelect: "none",
+          WebkitTouchCallout: "none",
+          backgroundColor: isRadioMap
+            ? isActive
+              ? "rgba(107, 228, 255, 0.2)"
+              : isJoined
+                ? "rgba(107, 228, 255, 0.12)"
+                : "rgba(56, 217, 150, 0.06)"
+            : isActive
+              ? isRadio
+                ? "rgba(56, 217, 119, 0.16)"
+                : "rgba(245, 166, 35, 0.14)"
+              : isJoined
+                ? isRadio
+                  ? "rgba(56, 217, 119, 0.1)"
+                  : "rgba(74, 222, 128, 0.08)"
+                : "rgba(255, 255, 255, 0.025)",
+          border: isRadioMap
+            ? isActive
+              ? "1px solid rgba(107, 228, 255, 0.78)"
+              : "1px solid rgba(107, 228, 255, 0.4)"
+            : isActive
+              ? isRadio
+                ? "1px solid rgba(56, 217, 119, 0.6)"
+                : "1px solid rgba(245, 166, 35, 0.55)"
+              : isJoined
+                ? "1px solid rgba(74, 222, 128, 0.36)"
+                : "1px solid rgba(255, 255, 255, 0.07)",
+        }}
+        title={rowTooltip}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+          }}
+        >
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              color: isActive
+                ? isRadio
+                  ? "#86efac"
+                  : "#ffd27d"
+                : isJoined
+                  ? "#b9f6ca"
+                  : "#9aa2ab",
+              fontFamily: "var(--hw-font-sans)",
+              fontSize: 11,
+              textAlign: "left",
+            }}
+          >
+            <LedPip
+              state={
+                isRadio
+                  ? isJoined
+                    ? isRadioMuted
+                      ? "off"
+                      : "green"
+                    : "off"
+                  : isActive
+                    ? "amber"
+                    : isJoined
+                      ? "green"
+                      : "off"
+              }
+            />
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontWeight: isActive ? 700 : isJoined ? 600 : 500,
+              }}
+            >
+              {room.hasPassword ? "* " : ""}
+              {room.name}
+            </span>
+            {isRadioMap && (
+              <span
+                style={{
+                  flexShrink: 0,
+                  padding: "0 4px",
+                  borderRadius: 2,
+                  backgroundColor: "rgba(107, 228, 255, 0.18)",
+                  border: "1px solid rgba(107, 228, 255, 0.58)",
+                  color: "#b5f2ff",
+                  fontFamily: "var(--hw-font-mono)",
+                  fontSize: 8,
+                  fontWeight: 700,
+                  lineHeight: 1.35,
+                  letterSpacing: "0.04em",
+                }}
+                title="Stały kanał radiowy z interaktywną mapą stacji"
+              >
+                CUSTOM
+              </span>
+            )}
+            {!isRadio && room.fifoQueue && (
+              <span
+                style={{
+                  flexShrink: 0,
+                  padding: "0 3px",
+                  borderRadius: 2,
+                  backgroundColor: "rgba(245, 166, 35, 0.16)",
+                  border: "1px solid rgba(245, 166, 35, 0.45)",
+                  color: "#f5a623",
+                  fontFamily: "var(--hw-font-mono)",
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  lineHeight: 1.3,
+                }}
+                title="Kolejka FIFO włączona (1 filmik naraz na tym kanale)"
+              >
+                FIFO
+              </span>
+            )}
+          </div>
+
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              flexShrink: 0,
+            }}
+          >
+            <span
+              style={{
+                fontFamily: "var(--hw-font-mono)",
+                fontSize: 9.5,
+                color:
+                  room.memberCount > 0
+                    ? isRadio
+                      ? "#86efac"
+                      : "#c8d0d8"
+                    : "#6b737c",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {room.memberCount} os.
+            </span>
+            {isRadio && isJoined && joinedRadioCount > 1 && onToggleMuteRadioRoom && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleMuteRadioRoom(room.id);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: isRadioMuted
+                    ? "rgba(255, 255, 255, 0.06)"
+                    : "rgba(56, 217, 119, 0.14)",
+                  border: isRadioMuted
+                    ? "1px solid rgba(255, 255, 255, 0.18)"
+                    : "1px solid rgba(56, 217, 119, 0.45)",
+                  borderRadius: 3,
+                  color: isRadioMuted ? "#8b939c" : "#86efac",
+                  width: 18,
+                  height: 16,
+                  padding: 0,
+                  cursor: "pointer",
+                }}
+                aria-label={isRadioMuted ? "Odcisz to radio" : "Wycisz to radio"}
+                title={isRadioMuted ? "Odcisz to radio" : "Wycisz to radio"}
+              >
+                {isRadioMuted ? <VolumeMutedIcon size={10} /> : <VolumeOnIcon size={10} />}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {radioSubtitle && (
+          <div
+            style={{
+              paddingLeft: 13,
+              fontFamily: "var(--hw-font-mono)",
+              fontSize: 9,
+              lineHeight: 1.2,
+              color: isJoined && nowPlaying ? "#6be4ff" : "#7fa5b0",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {isJoined && nowPlaying ? `♪ ${radioSubtitle}` : radioSubtitle}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -296,7 +652,7 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        gap: 6,
+        gap: 4,
         overflow: "hidden",
       }}
     >
@@ -308,7 +664,7 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           justifyContent: "space-between",
           gap: 6,
           borderBottom: "1px solid rgba(245, 166, 35, 0.2)",
-          paddingBottom: 4,
+          paddingBottom: 3,
           flexShrink: 0,
         }}
       >
@@ -336,7 +692,7 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
         </button>
       </div>
 
-      {/* Scrollable Channels List */}
+      {/* Scrollable Standard Channels List */}
       <div
         className="hw-lcd-scroll"
         style={{
@@ -345,265 +701,107 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           overflowY: "auto",
           display: "flex",
           flexDirection: "column",
-          gap: 4,
+          gap: 3,
           paddingRight: 2,
         }}
       >
-        {rooms.length === 0 ? (
+        {standardRooms.length === 0 ? (
           <span className="hw-lcd-dim" style={{ fontSize: 11 }}>
-            Brak dostępnych kanałów.
+            Brak zwykłych kanałów.
           </span>
         ) : (
-          rooms.map((room) => {
-            const isActive = activeRoom?.id === room.id;
-            const isJoined = joinedSet.has(room.id);
-            const canDelete =
-              !room.isDefault &&
-              (currentUser.role === "admin" || room.ownerId === currentUser.id);
-            const isConfirmingDelete = confirmDeleteRoomId === room.id;
+          standardRooms.map(renderRoomRow)
+        )}
 
-            return (
-              <div
-                key={room.id}
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 3,
-                  padding: "4px 6px",
-                  borderRadius: 3,
-                  backgroundColor: isActive
-                    ? "rgba(245, 166, 35, 0.14)"
-                    : isJoined
-                      ? "rgba(74, 222, 128, 0.08)"
-                      : "rgba(255, 255, 255, 0.025)",
-                  border: isActive
-                    ? "1px solid rgba(245, 166, 35, 0.55)"
-                    : isJoined
-                      ? "1px solid rgba(74, 222, 128, 0.32)"
-                      : "1px solid rgba(255, 255, 255, 0.07)",
-                }}
+        {/* Dedicated Radio Channels enclosure ("zagródka") pinned at the bottom */}
+        <div
+          className="hw-radio-corral"
+          style={{
+            marginTop: "auto",
+            paddingTop: 4,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 3,
+              padding: "4px 5px",
+              borderRadius: 4,
+              backgroundColor: "rgba(11, 20, 16, 0.72)",
+              border: "1px solid rgba(56, 217, 119, 0.34)",
+              boxShadow: "inset 0 1px 4px rgba(0, 0, 0, 0.55)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                borderBottom: "1px solid rgba(56, 217, 119, 0.2)",
+                paddingBottom: 2,
+              }}
+            >
+              <span
+                className="hw-silkscreen"
+                style={{ fontSize: 9, color: "#86efac", display: "inline-flex", alignItems: "center", gap: 4 }}
               >
-                <div
+                <RadioSignalIcon size={10} />
+                Kanały radiowe ({joinedRadioCount}/{radioRooms.length})
+              </span>
+              {onOpenCreateRadioRoom && (
+                <button
+                  type="button"
+                  onClick={onOpenCreateRadioRoom}
                   style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 4,
-                  }}
-                >
-                  <button
-                    type="button"
-                    disabled={!isJoined}
-                    onClick={() => {
-                      if (isJoined) {
-                        onSelectRoom(room);
-                      }
-                    }}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      background: "none",
-                      border: "none",
-                      padding: "1px 2px",
-                      color: isActive
-                        ? "#ffd27d"
-                        : isJoined
-                          ? "#b9f6ca"
-                          : "#9aa2ab",
-                      fontFamily: "var(--hw-font-sans)",
-                      fontSize: 11.5,
-                      textAlign: "left",
-                      cursor: isJoined ? "pointer" : "default",
-                    }}
-                    title={
-                      isActive
-                        ? "Aktywny kanał (cel wysyłania i podgląd historii)"
-                        : isJoined
-                          ? "Połączony w tle — kliknij, aby przełączyć aktywny kanał"
-                          : "Kliknij + Połącz, aby dołączyć do tego kanału"
-                    }
-                  >
-                    <LedPip
-                      state={isActive ? "amber" : isJoined ? "green" : "off"}
-                    />
-                    <span
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        fontWeight: isActive ? 700 : isJoined ? 600 : 500,
-                      }}
-                    >
-                      {room.hasPassword ? "* " : ""}
-                      {room.name}
-                    </span>
-                  </button>
-
-                  <div
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {canDelete && !isConfirmingDelete && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDeleteRoomId(room.id);
-                        }}
-                        style={{
-                          background: "rgba(229, 82, 72, 0.1)",
-                          border: "1px solid rgba(229, 82, 72, 0.35)",
-                          borderRadius: 3,
-                          color: "#ff8a80",
-                          fontFamily: "var(--hw-font-mono)",
-                          fontSize: 9,
-                          fontWeight: 700,
-                          padding: "1px 5px",
-                          cursor: "pointer",
-                        }}
-                        title="Usuń kanał"
-                      >
-                        Usuń
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleJoinRoom(room);
-                      }}
-                      style={{
-                        background: isJoined
-                          ? "rgba(229, 82, 72, 0.14)"
-                          : "rgba(74, 222, 128, 0.14)",
-                        border: isJoined
-                          ? "1px solid rgba(229, 82, 72, 0.45)"
-                          : "1px solid rgba(74, 222, 128, 0.45)",
-                        borderRadius: 3,
-                        color: isJoined ? "#ff8a80" : "#86efac",
-                        fontFamily: "var(--hw-font-mono)",
-                        fontSize: 9,
-                        fontWeight: 700,
-                        padding: "1px 5px",
-                        cursor: "pointer",
-                      }}
-                      title={
-                        isJoined
-                          ? "Opuść ten kanał (pozostałe kanały zostaną połączone)"
-                          : "Połącz z tym kanałem (nasłuchuj jednocześnie z innymi)"
-                      }
-                    >
-                      {isJoined ? "Opuść" : "+ Połącz"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Metadane kanału: online, maks. wideo, maks. głosówka, FIFO */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 5,
-                    paddingLeft: 14,
+                    background: "none",
+                    border: "none",
+                    color: "#38d977",
                     fontFamily: "var(--hw-font-mono)",
                     fontSize: 9.5,
-                    color: "#8b939c",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    padding: 0,
                   }}
                 >
-                  <span>{room.memberCount} os. online</span>
-                  <span>·</span>
-                  <span>WID {room.maxClipSec}s</span>
-                  <span>·</span>
-                  <span>GŁOS {room.maxVoiceSec}s</span>
-                  {room.fifoQueue && (
-                    <span
-                      style={{
-                        padding: "0 4px",
-                        borderRadius: 3,
-                        backgroundColor: "rgba(245, 166, 35, 0.16)",
-                        border: "1px solid rgba(245, 166, 35, 0.45)",
-                        color: "#f5a623",
-                        fontWeight: 700,
-                      }}
-                      title="Kolejka FIFO włączona (1 filmik naraz na tym kanale)"
-                    >
-                      FIFO
-                    </span>
-                  )}
-                </div>
+                  + Radio
+                </button>
+              )}
+            </div>
 
-                {isConfirmingDelete && (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 6,
-                      padding: "3px 6px",
-                      borderRadius: 3,
-                      backgroundColor: "rgba(229, 82, 72, 0.12)",
-                      border: "1px solid rgba(229, 82, 72, 0.4)",
-                      fontSize: 10,
-                      color: "#ffb4ad",
-                    }}
-                  >
-                    <span>Usunąć kanał?</span>
-                    <div style={{ display: "inline-flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDeleteRoomId(null);
-                          onDeleteRoom(room);
-                        }}
-                        style={{
-                          background: "rgba(229, 82, 72, 0.28)",
-                          border: "1px solid rgba(229, 82, 72, 0.65)",
-                          borderRadius: 3,
-                          color: "#fff",
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          padding: "1px 6px",
-                          cursor: "pointer",
-                        }}
-                      >
-                        Tak, usuń
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDeleteRoomId(null);
-                        }}
-                        style={{
-                          background: "none",
-                          border: "1px solid rgba(255, 255, 255, 0.2)",
-                          borderRadius: 3,
-                          color: "#c8d0d8",
-                          fontSize: 9.5,
-                          padding: "1px 6px",
-                          cursor: "pointer",
-                        }}
-                      >
-                        Anuluj
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+            {radioRooms.length === 0 ? (
+              <span
+                className="hw-lcd-dim"
+                style={{ fontSize: 10, color: "#79a88c" }}
+              >
+                Brak kanałów radiowych — kliknij + Radio, aby podpiąć stację.
+              </span>
+            ) : (
+              radioRooms.map(renderRoomRow)
+            )}
+          </div>
+        </div>
       </div>
+
+      {contextMenu && contextMenuRoom && (
+        <ChannelContextMenu
+          room={contextMenuRoom}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          currentUser={currentUser}
+          activeRoom={activeRoom}
+          radioNowPlaying={
+            contextMenuRoom.kind === "radio"
+              ? radioNowPlayingByRoomId?.[contextMenuRoom.id] ?? null
+              : null
+          }
+          onClose={() => setContextMenu(null)}
+          onInvite={onInviteRoom}
+          onEdit={onEditRoom}
+          onDelete={onDeleteRoom}
+        />
+      )}
     </div>
   );
 });

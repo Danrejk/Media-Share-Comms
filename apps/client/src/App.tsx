@@ -6,6 +6,8 @@ import {
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
   PREBUFFER_LEAD_MS,
+  ROOM_INVITE_TTL_MS,
+  isRadioMapRoom,
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
@@ -15,6 +17,8 @@ import type {
   LiveStreamKind,
   PlaybackPayload,
   QueueEntry,
+  RadioStation,
+  RadioStationHistoryEntry,
   RoomMember,
   RoomSignalKind,
   RoomSummary,
@@ -47,6 +51,7 @@ import {
 } from "./components/Modals";
 import type { PendingUpdateInfo } from "./components/Modals";
 import { MediaOverlayWindow } from "./components/MediaOverlayWindow";
+import { RadioMapHologram } from "./components/RadioMapHologram";
 import {
   attachRadioFilterToMediaElement,
   type AttachedMediaElementRadioFilter,
@@ -59,6 +64,14 @@ import type {
   PresenceToastItem,
   PresenceToastTone,
 } from "./components/PresenceToastStack";
+import {
+  ChannelInviteOverlayStack,
+  ChannelInviteOverlayWindow,
+} from "./components/ChannelInviteOverlay";
+import type {
+  ActiveChannelInviteEntry,
+  ChannelInvitePayload,
+} from "./components/ChannelInviteOverlay";
 import { ChassisPlate } from "./components/hardware/ChassisPlate";
 import { LedPip } from "./components/hardware/LedPip";
 import { TactileKey } from "./components/hardware/TactileKey";
@@ -95,6 +108,8 @@ import type {
   SubmitVoicePayload,
 } from "./components/transceiver/MediaDeck";
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
+import { RadioTunerBar } from "./components/transceiver/RadioTunerBar";
+import { radioPlayer, type RadioStreamStatus } from "./services/radioPlayer";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
 import {
@@ -103,7 +118,11 @@ import {
   isServerUnavailableError,
 } from "./services/apiClient";
 import { nativeBridge } from "./services/nativeBridge";
-import type { TrayActionEvent } from "./services/nativeBridge";
+import type {
+  RadioHudMode,
+  RadioOverlayActionEvent,
+  TrayActionEvent,
+} from "./services/nativeBridge";
 import { computeAndroidRadioMode } from "./services/androidBridge";
 import { androidOverlayAudioMixer } from "./services/androidOverlayAudioMixer";
 import { playBackgroundVoiceNote } from "./services/androidBackgroundAudio";
@@ -137,6 +156,9 @@ import {
   loadMicGain,
   loadPersonalMaxVideoDurationSec,
   loadPresenceStatus,
+  loadRadioHudMode,
+  loadRadioMuted,
+  loadRadioVolume,
   loadSavedCredentials,
   loadServerUrl,
   loadSfxVolume,
@@ -165,6 +187,9 @@ import {
   saveMicGain,
   savePersonalMaxVideoDurationSec,
   savePresenceStatus,
+  saveRadioHudMode,
+  saveRadioMuted,
+  saveRadioVolume,
   saveServerUrl,
   saveSfxVolume,
   saveSystemOnlineAnnouncedUser,
@@ -177,6 +202,7 @@ import { RealtimeWsClient } from "./services/wsClient";
 import type { WsConnectionStatus, WsReconnectState } from "./services/wsClient";
 import {
   CLIENT_VERSION,
+  SHOULD_SUPPRESS_AUTO_UPDATE_POPUP,
   clampImageDisplaySec,
   resolveAuthenticatedMediaUrl,
   selectLastPlayedEntry,
@@ -249,6 +275,7 @@ function detectWindowMode():
   | "overlay"
   | "chat-overlay"
   | "toast-overlay"
+  | "invite-overlay"
   | "subscribe-overlay" {
   const params = new URLSearchParams(window.location.search);
   const win = params.get("window");
@@ -260,6 +287,9 @@ function detectWindowMode():
   }
   if (win === "toast-overlay") {
     return "toast-overlay";
+  }
+  if (win === "invite-overlay") {
+    return "invite-overlay";
   }
   if (win === "subscribe-overlay") {
     return "subscribe-overlay";
@@ -365,11 +395,61 @@ function MainApp() {
 
   // --- Modals & Updates ---
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [createRoomInitialKind, setCreateRoomInitialKind] = useState<"standard" | "radio">("standard");
   const [joinPasswordRoom, setJoinPasswordRoom] = useState<RoomSummary | null>(null);
+
+  // --- Radio Channels state ---
+  const [radioVolume, setRadioVolume] = useState<number>(() => loadRadioVolume());
+  const [radioMuted, setRadioMuted] = useState<boolean>(() => loadRadioMuted());
+  const [radioHudMode, setRadioHudMode] = useState<RadioHudMode>(() =>
+    loadRadioHudMode(),
+  );
+  const [mutedRadioRoomIds, setMutedRadioRoomIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [radioNowPlayingByRoomId, setRadioNowPlayingByRoomId] = useState<
+    Record<string, string | null>
+  >({});
+  const [radioChannelStatuses, setRadioChannelStatuses] = useState<
+    Record<string, RadioStreamStatus>
+  >({});
+  const [radioDucked, setRadioDucked] = useState<boolean>(false);
+  const [liveRadioMapOpen, setLiveRadioMapOpen] = useState(false);
+  const [liveRadioMapUserHidden, setLiveRadioMapUserHidden] = useState(false);
+  const [liveRadioMapTuning, setLiveRadioMapTuning] = useState(false);
+  const [dockedRadioMapSupported, setDockedRadioMapSupported] = useState<boolean | null>(
+    isTauri ? null : false,
+  );
+  useEffect(() => {
+    if (!isTauri) {
+      setDockedRadioMapSupported(false);
+      return;
+    }
+    let cancelled = false;
+    void nativeBridge.isDockedRadioMapSupported().then((ok) => {
+      if (!cancelled) {
+        setDockedRadioMapSupported(ok);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isTauri]);
+  const useDockedRadioMap = dockedRadioMapSupported === true;
+  const [radioStationHistory, setRadioStationHistory] = useState<
+    RadioStationHistoryEntry[]
+  >([]);
+  const [radioStationHistoryLoading, setRadioStationHistoryLoading] = useState(false);
+  const [radioPreviewUrl, setRadioPreviewUrl] = useState<string | null>(null);
+  const [radioPreviewStatus, setRadioPreviewStatus] = useState<RadioStreamStatus>("idle");
   const [joinPasswordFocus, setJoinPasswordFocus] = useState<boolean>(true);
   const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
+  const [roomSettingsTargetId, setRoomSettingsTargetId] = useState<string | null>(null);
+  const [incomingInvites, setIncomingInvites] = useState<ActiveChannelInviteEntry[]>([]);
+  const inviteTimersRef = useRef<Map<string, number>>(new Map());
+  const inviteExitTimersRef = useRef<Map<string, number>>(new Map());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<HandheldLcdTab>("media");
@@ -433,6 +513,8 @@ function MainApp() {
   const userRef = useRef(user);
   const activeRoomIdRef = useRef<string | null>(null);
   const joinedRoomIdsRef = useRef<Set<string>>(new Set());
+  const initialSessionRestoredRef = useRef<boolean>(false);
+  const pendingSessionRestoreRef = useRef<boolean>(false);
   const roomsRef = useRef<RoomSummary[]>(rooms);
   const presenceRef = useRef<ActivePresenceStatus>(presence);
   const audioRef = useRef({ volume, muted });
@@ -1270,17 +1352,14 @@ function MainApp() {
         });
         return;
       }
-      if (isAndroid) {
-        if (presenceRef.current !== "afk" && tone === "nudge") {
-          void nativeBridge.postMobileNotification({
-            id: `nudge:${id}`,
-            channel: "presence",
-            title: username,
-            body: subtitle,
-            silent: true,
-          });
-        }
-        return;
+      if (isAndroid && presenceRef.current !== "afk" && tone === "nudge") {
+        void nativeBridge.postMobileNotification({
+          id: `nudge:${id}`,
+          channel: "presence",
+          title: username,
+          body: subtitle,
+          silent: true,
+        });
       }
       setToasts((prev) => [...prev.slice(-3), toast]);
       window.setTimeout(() => {
@@ -1815,7 +1894,7 @@ function MainApp() {
 
   // --- Silent startup update check 5s after authentication in Tauri ---
   useEffect(() => {
-    if (!isTauri || !user?.id) {
+    if (!isTauri || !user?.id || SHOULD_SUPPRESS_AUTO_UPDATE_POPUP) {
       return;
     }
     if (startupUpdateCheckedForUserRef.current === user.id) {
@@ -2057,6 +2136,22 @@ function MainApp() {
             .finally(() => {
               void nativeBridge.confirmQuit();
             });
+          break;
+        }
+        case "toggle_radio_hud": {
+          setRadioHudMode((prev) => {
+            const next: RadioHudMode = prev === "hidden" ? "expanded" : "hidden";
+            saveRadioHudMode(next);
+            return next;
+          });
+          break;
+        }
+        case "toggle_radio_mute": {
+          setRadioMuted((prev) => {
+            const next = !prev;
+            saveRadioMuted(next);
+            return next;
+          });
           break;
         }
       }
@@ -2363,9 +2458,19 @@ function MainApp() {
         roomId,
       });
       removeLocalRoomMembership(roomId);
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId
+            ? { ...r, memberCount: Math.max(0, r.memberCount - 1) }
+            : r,
+        ),
+      );
+      void refreshRoomsList().catch(() => {
+        // Ignore secondary refresh errors.
+      });
       soundEffects.playRoomSwitch();
     },
-    [removeLocalRoomMembership],
+    [removeLocalRoomMembership, refreshRoomsList],
   );
 
   // --- Realtime WebSocket connection lifecycle ---
@@ -2379,6 +2484,12 @@ function MainApp() {
     const handleWsMessage = (msg: ServerWsMessage) => {
       switch (msg.type) {
         case "auth:ok": {
+          const storedJoinedSnapshot = loadJoinedRoomIds();
+          const storedFocusedSnapshot = loadLastRoomId();
+          const isInitialRestore = !initialSessionRestoredRef.current;
+          if (isInitialRestore) {
+            pendingSessionRestoreRef.current = true;
+          }
           setUser(msg.user);
           if (systemOnlineAnnouncedForUserRef.current !== msg.user.id) {
             systemOnlineAnnouncedForUserRef.current = msg.user.id;
@@ -2405,17 +2516,21 @@ function MainApp() {
           void refreshRoomsList()
             .then(async (listed) => {
               const currentJoined = [...joinedRoomIdsRef.current];
-              const storedJoined = loadJoinedRoomIds();
-              const savedFocusedId = activeRoomIdRef.current ?? loadLastRoomId();
+              const savedFocusedId = isInitialRestore
+                ? storedFocusedSnapshot ?? activeRoomIdRef.current
+                : activeRoomIdRef.current ?? storedFocusedSnapshot;
 
-              const candidateIds =
-                currentJoined.length > 0
+              const candidateIds = isInitialRestore
+                ? storedJoinedSnapshot.length > 0
+                  ? storedJoinedSnapshot
+                  : savedFocusedId
+                    ? [savedFocusedId]
+                    : [msg.defaultRoomId]
+                : currentJoined.length > 0
                   ? currentJoined
-                  : storedJoined.length > 0
-                    ? storedJoined
-                    : savedFocusedId
-                      ? [savedFocusedId]
-                      : [msg.defaultRoomId];
+                  : storedJoinedSnapshot.length > 0
+                    ? storedJoinedSnapshot
+                    : [msg.defaultRoomId];
 
               const validRoomIds = candidateIds.filter((id) => {
                 const found = listed.find((r) => r.id === id);
@@ -2432,6 +2547,21 @@ function MainApp() {
                   ? savedFocusedId
                   : roomsToJoin[0];
 
+              initialSessionRestoredRef.current = true;
+              pendingSessionRestoreRef.current = false;
+
+              // If the server auto-joined defaultRoomId, leave it when it wasn't in the restored set
+              if (
+                !roomsToJoin.includes(msg.defaultRoomId) &&
+                joinedRoomIdsRef.current.has(msg.defaultRoomId)
+              ) {
+                wsClientRef.current?.send({
+                  type: "room:leave",
+                  roomId: msg.defaultRoomId,
+                });
+                removeLocalRoomMembership(msg.defaultRoomId);
+              }
+
               for (const rid of roomsToJoin) {
                 try {
                   await performJoinRoom(rid, undefined, {
@@ -2441,8 +2571,14 @@ function MainApp() {
                   // Continue joining remaining rooms if one fails
                 }
               }
+
+              saveJoinedRoomIds(roomsToJoin);
+              if (focusTarget) {
+                saveLastRoomId(focusTarget);
+              }
             })
             .catch((err: unknown) => {
+              pendingSessionRestoreRef.current = false;
               if (err instanceof ApiClientError) {
                 setBannerError(err.message);
               }
@@ -2458,10 +2594,12 @@ function MainApp() {
             }
             const next = [...prev, roomId];
             joinedRoomIdsRef.current = new Set(next);
-            saveJoinedRoomIds(next);
+            if (!pendingSessionRestoreRef.current) {
+              saveJoinedRoomIds(next);
+            }
             return next;
           });
-          if (!activeRoomIdRef.current) {
+          if (!activeRoomIdRef.current && !pendingSessionRestoreRef.current) {
             setFocusedRoomId(roomId);
             saveLastRoomId(roomId);
           }
@@ -2489,6 +2627,13 @@ function MainApp() {
               ? prev.map((r) => (r.id === roomId ? msg.room : r))
               : [...prev, msg.room];
           });
+
+          if (msg.room.kind === "radio" && msg.radioNowPlaying !== undefined) {
+            setRadioNowPlayingByRoomId((prev) => ({
+              ...prev,
+              [roomId]: msg.radioNowPlaying ?? null,
+            }));
+          }
 
           const activeList =
             msg.activePlaybacks && msg.activePlaybacks.length > 0
@@ -2530,6 +2675,37 @@ function MainApp() {
           break;
         }
 
+        case "room:presence": {
+          if (
+            joinedRoomIdsRef.current.has(msg.roomId) &&
+            userRef.current &&
+            msg.userId !== userRef.current.id
+          ) {
+            const roomLabel = msg.roomName ?? resolveRoomNameById(msg.roomId);
+            if (!msg.muteSound) {
+              soundEffects.playRoomSwitch();
+            }
+            if (msg.action === "left") {
+              pushPresenceToast(
+                msg.username,
+                roomLabel
+                  ? `wyszedł(a) z kanału ${roomLabel}.`
+                  : "wyszedł(a) z kanału.",
+                "offline",
+              );
+            } else {
+              pushPresenceToast(
+                msg.username,
+                roomLabel
+                  ? `wszedł(a) na kanał ${roomLabel}.`
+                  : "wszedł(a) na kanał.",
+                "online",
+              );
+            }
+          }
+          break;
+        }
+
         case "room:ejected": {
           const roomName = resolveRoomNameById(msg.roomId) ?? "kanału";
           removeLocalRoomMembership(msg.roomId);
@@ -2550,9 +2726,23 @@ function MainApp() {
           const deletedName = resolveRoomNameById(msg.roomId);
           removeLocalRoomMembership(msg.roomId);
           setRooms((prev) => prev.filter((r) => r.id !== msg.roomId));
+          setRadioNowPlayingByRoomId((prev) => {
+            if (!(msg.roomId in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[msg.roomId];
+            return copy;
+          });
           if (deletedName) {
             showTransientNotice(`Kanał "${deletedName}" został usunięty.`);
           }
+          break;
+        }
+
+        case "radio:now_playing": {
+          setRadioNowPlayingByRoomId((prev) => ({
+            ...prev,
+            [msg.roomId]: msg.trackTitle,
+          }));
           break;
         }
 
@@ -2568,6 +2758,7 @@ function MainApp() {
         }
 
         case "presence:update": {
+          const liveCountsByRoomId = new Map<string, number>();
           setRoomStates((prev) => {
             let changed = false;
             const next: Record<string, JoinedRoomState> = {};
@@ -2582,18 +2773,24 @@ function MainApp() {
                     ? msg.roomIds.includes(rid)
                     : msg.roomId === rid);
                 const nextStatus = isInThisRoom ? msg.status : "offline";
+                const updatedMembers = state.members.map((member) =>
+                  member.userId === msg.userId
+                    ? {
+                        ...member,
+                        status: nextStatus,
+                        devices: isInThisRoom ? (msg.devices ?? member.devices) : [],
+                      }
+                    : member,
+                );
+                const liveOnlineCount = updatedMembers.filter(
+                  (m) => m.status !== "offline",
+                ).length;
+                liveCountsByRoomId.set(rid, liveOnlineCount);
                 changed = true;
                 next[rid] = {
                   ...state,
-                  members: state.members.map((member) =>
-                    member.userId === msg.userId
-                      ? {
-                          ...member,
-                          status: nextStatus,
-                          devices: isInThisRoom ? (msg.devices ?? member.devices) : [],
-                        }
-                      : member,
-                  ),
+                  room: { ...state.room, memberCount: liveOnlineCount },
+                  members: updatedMembers,
                 };
               } else {
                 next[rid] = state;
@@ -2601,6 +2798,16 @@ function MainApp() {
             }
             return changed ? next : prev;
           });
+          if (liveCountsByRoomId.size > 0) {
+            setRooms((prev) =>
+              prev.map((room) => {
+                const count = liveCountsByRoomId.get(room.id);
+                return count !== undefined && count !== room.memberCount
+                  ? { ...room, memberCount: count }
+                  : room;
+              }),
+            );
+          }
           if (
             msg.notifyToast &&
             userRef.current &&
@@ -2740,6 +2947,55 @@ function MainApp() {
                 subtitle: "wywołuje kanał",
                 sender: msg.from,
               });
+            }
+          }
+          break;
+        }
+
+        case "room:invite": {
+          if (presenceRef.current !== "afk") {
+            if (isTauri || (isAndroid && canRenderAndroidOverlay())) {
+              void nativeBridge.pushChannelInviteOverlay(msg).catch((err) => {
+                console.error("[invite-overlay] pushChannelInviteOverlay failed:", err);
+                if (isAndroid) {
+                  void nativeBridge.postChannelInviteNotification(msg).catch(() => {});
+                }
+              });
+            } else {
+              if (isAndroid) {
+                void nativeBridge.postChannelInviteNotification(msg).catch(() => {});
+              }
+              soundEffects.playHologramIn();
+              const ttlMs = msg.ttlMs > 0 ? msg.ttlMs : ROOM_INVITE_TTL_MS;
+              const now = Date.now();
+              setIncomingInvites((prev) => {
+                const filtered = prev.filter(
+                  (e) => e.invite.inviteId !== msg.inviteId,
+                );
+                return [...filtered, { invite: msg, receivedAtMs: now }].slice(-3);
+              });
+              const existingTimer = inviteTimersRef.current.get(msg.inviteId);
+              if (existingTimer !== undefined) {
+                window.clearTimeout(existingTimer);
+              }
+              const timer = window.setTimeout(() => {
+                inviteTimersRef.current.delete(msg.inviteId);
+                setIncomingInvites((prev) =>
+                  prev.map((e) =>
+                    e.invite.inviteId === msg.inviteId
+                      ? { ...e, dismissing: true }
+                      : e,
+                  ),
+                );
+                const exitTimer = window.setTimeout(() => {
+                  inviteExitTimersRef.current.delete(msg.inviteId);
+                  setIncomingInvites((prev) =>
+                    prev.filter((e) => e.invite.inviteId !== msg.inviteId),
+                  );
+                }, 280);
+                inviteExitTimersRef.current.set(msg.inviteId, exitTimer);
+              }, ttlMs);
+              inviteTimersRef.current.set(msg.inviteId, timer);
             }
           }
           break;
@@ -3147,7 +3403,7 @@ function MainApp() {
         }
 
         case "client:update_available": {
-          if (isAndroid) {
+          if (isAndroid || SHOULD_SUPPRESS_AUTO_UPDATE_POPUP) {
             break;
           }
           setPendingUpdate({
@@ -3300,6 +3556,8 @@ function MainApp() {
 
     startupUpdateCheckedForUserRef.current = null;
     systemOnlineAnnouncedForUserRef.current = null;
+    initialSessionRestoredRef.current = false;
+    pendingSessionRestoreRef.current = false;
     saveSystemOnlineAnnouncedUser(null);
     if (currentToken) {
       void ttsPlayer.playShutdownAndWait();
@@ -3340,16 +3598,198 @@ function MainApp() {
 
   const handleToggleChannelsMode = useCallback(() => {
     soundEffects.playClick();
-    setChannelsModeOpen((prev) => !prev);
-  }, []);
+    setChannelsModeOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        void refreshRoomsList().catch(() => {
+          // Ignore secondary refresh errors.
+        });
+      }
+      return next;
+    });
+  }, [refreshRoomsList]);
 
   const handleCloseChannelsMode = useCallback(() => {
     soundEffects.playClick();
     setChannelsModeOpen(false);
   }, []);
 
+  // --- Radio Channels audio & HUD sync ---
+  const joinedRadioRooms = useMemo(() => {
+    const joinedSet = new Set(joinedRoomIds);
+    return rooms.filter(
+      (room) => joinedSet.has(room.id) && room.kind === "radio" && room.radioStation !== null,
+    );
+  }, [rooms, joinedRoomIds]);
+
+  const applyRadioVolume = useCallback((nextVolume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(nextVolume) ? nextVolume : 0.35));
+    setRadioVolume(clamped);
+    saveRadioVolume(clamped);
+    if (clamped > 0 && radioMuted) {
+      setRadioMuted(false);
+      saveRadioMuted(false);
+    }
+  }, [radioMuted]);
+
+  const handleToggleRadioMute = useCallback(() => {
+    setRadioMuted((prev) => {
+      const next = !prev;
+      saveRadioMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleRadioChannelMute = useCallback((roomId: string) => {
+    setMutedRadioRoomIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(roomId)) {
+        next.delete(roomId);
+      } else {
+        next.add(roomId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleRadioHud = useCallback(() => {
+    setRadioHudMode((prev) => {
+      const next: RadioHudMode = prev === "hidden" ? "expanded" : "hidden";
+      saveRadioHudMode(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return radioPlayer.subscribe((snap) => {
+      setRadioChannelStatuses(snap.statuses);
+      setRadioPreviewUrl(snap.previewUrl);
+      setRadioPreviewStatus(snap.previewStatus);
+      setRadioDucked(snap.ducked);
+    });
+  }, []);
+
+  useEffect(() => {
+    radioPlayer.setVolume(radioVolume);
+  }, [radioVolume]);
+
+  useEffect(() => {
+    radioPlayer.setMuted(radioMuted);
+  }, [radioMuted]);
+
+  useEffect(() => {
+    radioPlayer.setDuckingEnabled(true);
+  }, []);
+
+  useEffect(() => {
+    radioPlayer.setMutedChannelIds([...mutedRadioRoomIds]);
+  }, [mutedRadioRoomIds]);
+
+  useEffect(() => {
+    const authCtx = token ? { serverBaseUrl, token } : null;
+    radioPlayer.syncChannels(
+      joinedRadioRooms.map((r) => ({
+        roomId: r.id,
+        roomName: r.name,
+        station: r.radioStation!,
+      })),
+      authCtx,
+    );
+  }, [joinedRadioRooms, serverBaseUrl, token]);
+
+  useEffect(() => {
+    return () => {
+      radioPlayer.disposeAll();
+      void nativeBridge.hideRadioOverlay();
+    };
+  }, []);
+
+  useEffect(() => {
+    const hasActiveAudio =
+      nowPlaying !== null ||
+      browserLiveVoices.length > 0 ||
+      browserChatOverlayItems.some((m) => Boolean(m.audio));
+    radioPlayer.setDucked(hasActiveAudio);
+  }, [nowPlaying, browserLiveVoices, browserChatOverlayItems]);
+
+  useEffect(() => {
+    const isActive = joinedRadioRooms.length > 0;
+    const hudVisible = isActive && radioHudMode !== "hidden";
+    void nativeBridge.setRadioStateInTray(isActive, hudVisible, radioMuted);
+    if (!hudVisible) {
+      void nativeBridge.hideRadioOverlay();
+      return;
+    }
+    void nativeBridge.syncRadioOverlay({
+      channels: joinedRadioRooms.map((r) => ({
+        roomId: r.id,
+        roomName: r.name,
+        stationName: r.radioStation?.name ?? r.name,
+        trackTitle: radioNowPlayingByRoomId[r.id] ?? null,
+        status: radioChannelStatuses[r.id] ?? "connecting",
+        muted: mutedRadioRoomIds.has(r.id),
+      })),
+      volume: radioVolume,
+      muted: radioMuted,
+      duckingEnabled: true,
+      mode: radioHudMode === "minimized" ? "minimized" : "expanded",
+    });
+  }, [
+    joinedRadioRooms,
+    radioHudMode,
+    radioVolume,
+    radioMuted,
+    mutedRadioRoomIds,
+    radioNowPlayingByRoomId,
+    radioChannelStatuses,
+  ]);
+
+  useEffect(() => {
+    return nativeBridge.onRadioOverlayAction((action: RadioOverlayActionEvent) => {
+      switch (action.type) {
+        case "set_volume": {
+          applyRadioVolume(action.volume);
+          break;
+        }
+        case "toggle_mute": {
+          handleToggleRadioMute();
+          break;
+        }
+        case "toggle_channel_mute": {
+          handleToggleRadioChannelMute(action.roomId);
+          break;
+        }
+        case "set_mode": {
+          setRadioHudMode(action.mode);
+          saveRadioHudMode(action.mode);
+          break;
+        }
+        case "dismiss": {
+          setRadioHudMode("hidden");
+          saveRadioHudMode("hidden");
+          break;
+        }
+        case "toggle_ducking": {
+          // Auto-ducking is always enabled.
+          break;
+        }
+      }
+    });
+  }, [
+    applyRadioVolume,
+    handleToggleRadioChannelMute,
+    handleToggleRadioMute,
+  ]);
+
   const handleOpenCreateRoom = useCallback(() => {
     soundEffects.playClick();
+    setCreateRoomInitialKind("standard");
+    setCreateRoomOpen(true);
+  }, []);
+
+  const handleOpenCreateRadioRoom = useCallback(() => {
+    soundEffects.playClick();
+    setCreateRoomInitialKind("radio");
     setCreateRoomOpen(true);
   }, []);
 
@@ -3380,18 +3820,411 @@ function MainApp() {
         return;
       }
       void performJoinRoom(room.id, undefined, {
-        focus: joinedRoomIdsRef.current.size === 0,
-      }).catch((err: unknown) => {
+        focus: joinedRoomIdsRef.current.size === 0 || isRadioMapRoom(room),
+      })
+        .then(() => {
+          if (isRadioMapRoom(room)) {
+            setChannelsModeOpen(false);
+            setActiveTab("media");
+            setLiveRadioMapUserHidden(false);
+          }
+        })
+        .catch((err: unknown) => {
+          soundEffects.playError();
+          setBannerError(
+            err instanceof ApiClientError
+              ? err.message
+              : "Nie udało się dołączyć do kanału.",
+          );
+        });
+    },
+    [performJoinRoom, performLeaveRoom],
+  );
+
+  const dismissLocalInvite = useCallback((inviteId: string) => {
+    const ttlTimer = inviteTimersRef.current.get(inviteId);
+    if (ttlTimer !== undefined) {
+      window.clearTimeout(ttlTimer);
+      inviteTimersRef.current.delete(inviteId);
+    }
+    if (inviteExitTimersRef.current.has(inviteId)) {
+      return;
+    }
+    setIncomingInvites((prev) =>
+      prev.map((e) =>
+        e.invite.inviteId === inviteId ? { ...e, dismissing: true } : e,
+      ),
+    );
+    const exitTimer = window.setTimeout(() => {
+      inviteExitTimersRef.current.delete(inviteId);
+      setIncomingInvites((prev) =>
+        prev.filter((e) => e.invite.inviteId !== inviteId),
+      );
+    }, 280);
+    inviteExitTimersRef.current.set(inviteId, exitTimer);
+  }, []);
+
+  const handleInviteRoom = useCallback(
+    (targetRoom: RoomSummary) => {
+      setBannerError(null);
+      const currentRoomId = activeRoomIdRef.current;
+      if (!currentRoomId) {
+        soundEffects.playError();
+        setBannerError("Najpierw dołącz do dowolnego kanału.");
+        return;
+      }
+      if (currentRoomId === targetRoom.id) {
+        return;
+      }
+      const client = wsClientRef.current;
+      if (!client) {
+        soundEffects.playError();
+        setBannerError("Brak połączenia z serwerem.");
+        return;
+      }
+      const sent = client.send({
+        type: "room:invite",
+        fromRoomId: currentRoomId,
+        targetRoomId: targetRoom.id,
+      });
+      if (sent) {
+        soundEffects.playClick();
+        setTransientNotice(`Wysłano zaproszenie na kanał "${targetRoom.name}".`);
+        if (transientNoticeTimerRef.current !== null) {
+          window.clearTimeout(transientNoticeTimerRef.current);
+        }
+        transientNoticeTimerRef.current = window.setTimeout(() => {
+          transientNoticeTimerRef.current = null;
+          setTransientNotice(null);
+        }, 3500);
+      } else {
+        soundEffects.playError();
+        setBannerError("Nie udało się wysłać zaproszenia — brak połączenia WS.");
+      }
+    },
+    [],
+  );
+
+  const handleEditRoom = useCallback((room: RoomSummary) => {
+    soundEffects.playClick();
+    setRoomSettingsTargetId(room.id);
+    setRoomSettingsOpen(true);
+  }, []);
+
+  const handleAcceptChannelInvite = useCallback(
+    (invite: ChannelInvitePayload) => {
+      dismissLocalInvite(invite.inviteId);
+      setBannerError(null);
+      const target =
+        rooms.find((r) => r.id === invite.targetRoom.id) ?? invite.targetRoom;
+
+      if (joinedRoomIdsRef.current.has(target.id)) {
+        handleSelectRoom(target);
+        if (isRadioMapRoom(target)) {
+          setChannelsModeOpen(false);
+          setActiveTab("media");
+          setLiveRadioMapUserHidden(false);
+        }
+        return;
+      }
+
+      const canBypassPassword =
+        user?.role === "admin" ||
+        (target.ownerId !== null && target.ownerId === user?.id);
+
+      if (target.hasPassword && !canBypassPassword) {
+        setJoinPasswordRoom(target);
+        setJoinPasswordFocus(true);
+        setJoinPasswordError(null);
+        if (isTauri) {
+          void import("@tauri-apps/api/webviewWindow")
+            .then(({ getCurrentWebviewWindow }) => {
+              const win = getCurrentWebviewWindow();
+              void win.unminimize();
+              void win.show();
+              void win.setFocus();
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      void performJoinRoom(target.id, undefined, { focus: true })
+        .then(() => {
+          if (isRadioMapRoom(target)) {
+            setChannelsModeOpen(false);
+            setActiveTab("media");
+            setLiveRadioMapUserHidden(false);
+          }
+        })
+        .catch((err: unknown) => {
+          soundEffects.playError();
+          setBannerError(
+            err instanceof ApiClientError
+              ? err.message
+              : "Nie udało się dołączyć do kanału z zaproszenia.",
+          );
+        });
+    },
+    [dismissLocalInvite, handleSelectRoom, isTauri, performJoinRoom, rooms, user],
+  );
+
+  const handleDeclineChannelInvite = useCallback(
+    (invite: ChannelInvitePayload) => {
+      dismissLocalInvite(invite.inviteId);
+    },
+    [dismissLocalInvite],
+  );
+
+  useEffect(() => {
+    if (!isTauri && !isAndroid) {
+      return;
+    }
+    return nativeBridge.onChannelInviteOverlayAction((event) => {
+      if (event.action === "join") {
+        handleAcceptChannelInvite(event.invite);
+      } else {
+        handleDeclineChannelInvite(event.invite);
+      }
+    });
+  }, [handleAcceptChannelInvite, handleDeclineChannelInvite, isAndroid, isTauri]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of inviteTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      for (const timer of inviteExitTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      inviteTimersRef.current.clear();
+      inviteExitTimersRef.current.clear();
+    };
+  }, []);
+
+  // Reset "user hid live map" whenever the focused room changes
+  const activeIsRadioMap = isRadioMapRoom(activeRoom);
+  useEffect(() => {
+    setLiveRadioMapUserHidden(false);
+  }, [activeRoom?.id]);
+
+  const fetchRadioStationHistory = useCallback(
+    async (roomId: string) => {
+      if (!token) return;
+      setRadioStationHistoryLoading(true);
+      try {
+        const res = await apiClient.getRadioRoomHistory(
+          serverBaseUrl,
+          token,
+          roomId,
+        );
+        setRadioStationHistory(res.entries);
+      } catch {
+        // Non-fatal; keep existing list
+      } finally {
+        setRadioStationHistoryLoading(false);
+      }
+    },
+    [serverBaseUrl, token],
+  );
+
+  useEffect(() => {
+    if (!activeIsRadioMap || !activeRoom || !token) {
+      setRadioStationHistory([]);
+      return;
+    }
+    void fetchRadioStationHistory(activeRoom.id);
+  }, [
+    activeIsRadioMap,
+    activeRoom?.id,
+    activeRoom?.radioStation?.streamUrl,
+    token,
+    fetchRadioStationHistory,
+  ]);
+
+  const handleTuneRadioMapStation = useCallback(
+    async (station: RadioStation) => {
+      if (!activeRoom || !token || !isRadioMapRoom(activeRoom)) {
+        return;
+      }
+      setLiveRadioMapTuning(true);
+      setBannerError(null);
+      try {
+        const res = await apiClient.updateRoomSettings(
+          serverBaseUrl,
+          token,
+          activeRoom.id,
+          { radioStation: station },
+        );
+        radioPlayer.stopPreview();
+        updateRoomState(res.room.id, (prev) => ({ ...prev, room: res.room }), res.room);
+        setRooms((prev) =>
+          prev.map((r) => (r.id === res.room.id ? res.room : r)),
+        );
+        void fetchRadioStationHistory(res.room.id);
+      } catch (err) {
         soundEffects.playError();
         setBannerError(
           err instanceof ApiClientError
             ? err.message
-            : "Nie udało się dołączyć do kanału.",
+            : "Nie udało się przełączyć stacji na kanale Radio Mapa.",
         );
-      });
+      } finally {
+        setLiveRadioMapTuning(false);
+      }
     },
-    [performJoinRoom, performLeaveRoom],
+    [activeRoom, token, serverBaseUrl, updateRoomState, fetchRadioStationHistory],
   );
+
+  const handleToggleLiveRadioMap = useCallback(() => {
+    if (!activeRoom || !token || !activeIsRadioMap) return;
+    if (liveRadioMapOpen) {
+      setLiveRadioMapOpen(false);
+      setLiveRadioMapUserHidden(true);
+      soundEffects.playHologramOut();
+      if (useDockedRadioMap) {
+        void nativeBridge.closeRadioMapOverlay();
+      }
+    } else {
+      setLiveRadioMapUserHidden(false);
+      setLiveRadioMapOpen(true);
+      soundEffects.playHologramIn();
+      if (useDockedRadioMap) {
+        const chassisTop = Math.max(
+          0,
+          Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+        );
+        void nativeBridge.openRadioMapOverlay({
+          serverBaseUrl,
+          token,
+          selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+          previewUrl: radioPreviewUrl,
+          previewStatus: radioPreviewStatus,
+          chassisTopOffsetLogical: chassisTop,
+          mode: "live-channel",
+        });
+      }
+    }
+  }, [
+    activeRoom,
+    token,
+    activeIsRadioMap,
+    liveRadioMapOpen,
+    useDockedRadioMap,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Auto-open/close the live hologram map when entering/leaving the permanent "RADIO MAPA" room
+  const liveRadioMapOpenRef = useRef(false);
+  liveRadioMapOpenRef.current = liveRadioMapOpen;
+  useEffect(() => {
+    if (createRoomOpen || roomSettingsOpen) {
+      if (liveRadioMapOpenRef.current) {
+        setLiveRadioMapOpen(false);
+      }
+      return;
+    }
+    if (!activeIsRadioMap || !activeRoom || !token) {
+      if (liveRadioMapOpenRef.current) {
+        setLiveRadioMapOpen(false);
+        if (isTauri) {
+          void nativeBridge.closeRadioMapOverlay();
+        }
+      }
+      return;
+    }
+    if (
+      useDockedRadioMap &&
+      !liveRadioMapUserHidden &&
+      !liveRadioMapOpenRef.current &&
+      !document.hidden
+    ) {
+      const chassisTop = Math.max(
+        0,
+        Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+      );
+      setLiveRadioMapOpen(true);
+      soundEffects.playHologramIn();
+      void nativeBridge.openRadioMapOverlay({
+        serverBaseUrl,
+        token,
+        selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+        previewUrl: radioPreviewUrl,
+        previewStatus: radioPreviewStatus,
+        chassisTopOffsetLogical: chassisTop,
+        mode: "live-channel",
+      });
+    }
+  }, [
+    activeIsRadioMap,
+    activeRoom,
+    token,
+    createRoomOpen,
+    roomSettingsOpen,
+    liveRadioMapUserHidden,
+    isTauri,
+    useDockedRadioMap,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Keep docked live-channel hologram synced with currently playing station & preview
+  useEffect(() => {
+    if (!useDockedRadioMap || !liveRadioMapOpen || !activeIsRadioMap || !activeRoom || !token) {
+      return;
+    }
+    if (createRoomOpen || roomSettingsOpen) {
+      return;
+    }
+    const chassisTop = Math.max(
+      0,
+      Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+    );
+    void nativeBridge.syncRadioMapOverlay({
+      serverBaseUrl,
+      token,
+      selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+      previewUrl: radioPreviewUrl,
+      previewStatus: radioPreviewStatus,
+      chassisTopOffsetLogical: chassisTop,
+      mode: "live-channel",
+    });
+  }, [
+    useDockedRadioMap,
+    liveRadioMapOpen,
+    activeIsRadioMap,
+    activeRoom,
+    token,
+    createRoomOpen,
+    roomSettingsOpen,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Handle actions sent from the docked live-channel hologram window
+  useEffect(() => {
+    if (!useDockedRadioMap || !activeIsRadioMap || createRoomOpen || roomSettingsOpen) {
+      return;
+    }
+    return nativeBridge.onRadioMapAction((action) => {
+      if (action.type === "select") {
+        void handleTuneRadioMapStation(action.station);
+      } else if (action.type === "preview") {
+        radioPlayer.startPreview(action.streamUrl);
+      } else if (action.type === "stop_preview") {
+        radioPlayer.stopPreview();
+      } else if (action.type === "close") {
+        setLiveRadioMapOpen(false);
+        setLiveRadioMapUserHidden(true);
+        soundEffects.playHologramOut();
+        void nativeBridge.closeRadioMapOverlay();
+      }
+    });
+  }, [useDockedRadioMap, activeIsRadioMap, createRoomOpen, roomSettingsOpen, handleTuneRadioMapStation]);
 
   async function handleSubmitRoomPassword(password: string) {
     if (!joinPasswordRoom) {
@@ -3583,6 +4416,10 @@ function MainApp() {
 
   async function handleReplayHistoryItem(entry: QueueEntry): Promise<boolean> {
     if (!activeRoom || !token) {
+      return false;
+    }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
       return false;
     }
     setReplayingId(entry.id);
@@ -4062,12 +4899,24 @@ function MainApp() {
       void nativeBridge.stopAndroidRadioService();
       return;
     }
+    const radioActive = joinedRadioRooms.length > 0;
+    const primaryRadio = joinedRadioRooms[0] ?? null;
+    const primaryTrack = primaryRadio ? radioNowPlayingByRoomId[primaryRadio.id] : null;
+    const radioSummary = radioActive
+      ? joinedRadioRooms.length === 1 && primaryRadio
+        ? `${primaryRadio.name}${primaryTrack ? ` · ${primaryTrack}` : ""}`
+        : `${joinedRadioRooms.length}× FM`
+      : null;
+
     void nativeBridge.setAndroidRadioServiceState({
       active: true,
       roomName: activeRoom?.name ?? "Media Share",
       presence,
       overlayEnabled: androidOverlayEnabled && androidOverlayPermitted,
       mode: androidRadioMode,
+      radioActive,
+      radioSummary,
+      radioMuted,
     });
   }, [
     activeRoom?.name,
@@ -4076,10 +4925,36 @@ function MainApp() {
     androidRadioActive,
     androidRadioMode,
     isAndroid,
+    joinedRadioRooms,
     presence,
+    radioMuted,
+    radioNowPlayingByRoomId,
     token,
     user,
   ]);
+
+  // Expose active FM radio metadata via MediaSession API on Android WebView
+  useEffect(() => {
+    if (!isAndroid || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+    const primaryRadio = joinedRadioRooms[0] ?? null;
+    if (!primaryRadio) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const track = radioNowPlayingByRoomId[primaryRadio.id];
+    const stationName = primaryRadio.radioStation?.name ?? primaryRadio.name;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track || stationName,
+        artist: track ? stationName : "Media Share Comms · FM",
+        album: primaryRadio.name,
+      });
+    } catch {
+      // Ignore MediaMetadata errors on older WebView versions.
+    }
+  }, [isAndroid, joinedRadioRooms, radioNowPlayingByRoomId]);
 
   // Handle Zello notification buttons (HUD / DND / POWER OFF)
   useEffect(() => {
@@ -4098,6 +4973,9 @@ function MainApp() {
           break;
         case "toggle_dnd":
           applyPresence(presenceRef.current === "online" ? "afk" : "online");
+          break;
+        case "toggle_radio_mute":
+          handleToggleRadioMute();
           break;
         case "power_off":
           if (androidRadioActiveRef.current) {
@@ -4126,6 +5004,7 @@ function MainApp() {
     applyPresence,
     handleToggleAndroidOverlay,
     handleToggleAndroidRadioPower,
+    handleToggleRadioMute,
     isAndroid,
   ]);
 
@@ -4277,6 +5156,10 @@ function MainApp() {
     if (!activeRoom || !token || mediaSubmitting) {
       return false;
     }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+      return false;
+    }
     const url = payload.url.trim();
     if (!url) {
       return false;
@@ -4321,6 +5204,10 @@ function MainApp() {
 
   async function handleUploadFile(payload: SubmitFilePayload): Promise<boolean> {
     if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
       return false;
     }
     setMediaSubmitting(true);
@@ -4501,6 +5388,10 @@ function MainApp() {
             setIncomingDropFile({ id: dropFileSeqRef.current, file: firstFile });
           }
         } else {
+          if (isRadioMapRoom(activeRoom)) {
+            setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+            return;
+          }
           enqueueBatchFiles(files, activeRoom);
         }
       }}
@@ -5374,6 +6265,7 @@ function MainApp() {
                           variant="primary"
                           onClick={() => {
                             setSettingsOpen(false);
+                            setRoomSettingsTargetId(activeRoom.id);
                             setRoomSettingsOpen(true);
                           }}
                           style={{ minHeight: 24, padding: "2px 10px", fontSize: 10 }}
@@ -5391,6 +6283,7 @@ function MainApp() {
               <CreateRoomModal
                 serverBaseUrl={serverBaseUrl}
                 token={token}
+                initialKind={createRoomInitialKind}
                 onClose={() => setCreateRoomOpen(false)}
                 onCreated={(room, roomPassword) => {
                   setCreateRoomOpen(false);
@@ -5419,13 +6312,16 @@ function MainApp() {
               />
             )}
 
-            {roomSettingsOpen && activeRoom && (
+            {roomSettingsOpen && (rooms.find((r) => r.id === roomSettingsTargetId) ?? activeRoom) && (
               <RoomSettingsModal
                 serverBaseUrl={serverBaseUrl}
                 token={token}
-                room={activeRoom}
+                room={(rooms.find((r) => r.id === roomSettingsTargetId) ?? activeRoom)!}
                 isAdmin={isAdmin}
-                onClose={() => setRoomSettingsOpen(false)}
+                onClose={() => {
+                  setRoomSettingsOpen(false);
+                  setRoomSettingsTargetId(null);
+                }}
                 onRoomUpdated={(updated) => {
                   updateRoomState(updated.id, (prev) => ({ ...prev, room: updated }), updated);
                   setRooms((prev) =>
@@ -5434,6 +6330,7 @@ function MainApp() {
                 }}
                 onRoomDeleted={(deletedRoomId) => {
                   setRoomSettingsOpen(false);
+                  setRoomSettingsTargetId(null);
                   removeLocalRoomMembership(deletedRoomId);
                   setRooms((prev) => prev.filter((r) => r.id !== deletedRoomId));
                 }}
@@ -5495,6 +6392,37 @@ function MainApp() {
         />
 
         <MediaDeck
+          radioStrip={
+            <RadioTunerBar
+              joinedRadioRooms={joinedRadioRooms}
+              nowPlayingByRoomId={radioNowPlayingByRoomId}
+              statuses={radioChannelStatuses}
+              mutedRoomIds={mutedRadioRoomIds}
+              muted={radioMuted}
+              ducked={radioDucked}
+              hudMode={radioHudMode}
+              extraActions={
+                activeIsRadioMap ? (
+                  <button
+                    type="button"
+                    className={`hw-radio-pill-btn${liveRadioMapOpen ? " is-active" : ""}`}
+                    onClick={handleToggleLiveRadioMap}
+                    title={
+                      liveRadioMapOpen
+                        ? "Schowaj mapę hologramową"
+                        : "Pokaż mapę hologramową"
+                    }
+                  >
+                    MAPA
+                  </button>
+                ) : undefined
+              }
+              onToggleMute={handleToggleRadioMute}
+              onToggleChannelMute={handleToggleRadioChannelMute}
+              onToggleHud={handleToggleRadioHud}
+              onRetryAll={() => radioPlayer.retryAll()}
+            />
+          }
           activeTab={activeTab}
           onChangeTab={(nextTab) => {
             if (channelsModeOpen) {
@@ -5517,8 +6445,22 @@ function MainApp() {
           members={members}
           onSelectRoom={handleSelectRoom}
           onToggleJoinRoom={handleToggleJoinRoom}
+          onInviteRoom={handleInviteRoom}
+          onEditRoom={handleEditRoom}
           onDeleteRoom={(room) => void handleDeleteRoom(room)}
           onOpenCreateRoom={handleOpenCreateRoom}
+          onOpenCreateRadioRoom={handleOpenCreateRadioRoom}
+          radioNowPlayingByRoomId={radioNowPlayingByRoomId}
+          mutedRadioRoomIds={mutedRadioRoomIds}
+          onToggleMuteRadioRoom={handleToggleRadioChannelMute}
+          serverBaseUrl={serverBaseUrl}
+          authToken={token}
+          liveRadioMapOpen={liveRadioMapOpen}
+          liveRadioMapTuning={liveRadioMapTuning}
+          onToggleLiveRadioMap={handleToggleLiveRadioMap}
+          onTuneRadioMapStation={(station) => void handleTuneRadioMapStation(station)}
+          radioStationHistory={radioStationHistory}
+          radioStationHistoryLoading={radioStationHistoryLoading}
           onKickMember={(member) => void handleKickMember(member)}
           onBanMember={(member) => void handleBanMember(member)}
           onLogout={() => {
@@ -5546,7 +6488,11 @@ function MainApp() {
           onRetryBatchItem={retryBatchItem}
           onEnqueueBatch={(files) => {
             if (activeRoom) {
-              enqueueBatchFiles(files, activeRoom);
+              if (isRadioMapRoom(activeRoom)) {
+            setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+            return;
+          }
+          enqueueBatchFiles(files, activeRoom);
             }
           }}
           onDismissNotice={() => {
@@ -5597,6 +6543,26 @@ function MainApp() {
         />
       </WalkieTalkieShell>
 
+      {dockedRadioMapSupported === false && liveRadioMapOpen && activeIsRadioMap && activeRoom && token && !createRoomOpen && !roomSettingsOpen && (
+        <RadioMapHologram
+          serverBaseUrl={serverBaseUrl}
+          token={token}
+          selectedStationUrl={activeRoom.radioStation?.streamUrl ?? null}
+          previewUrl={radioPreviewUrl}
+          previewStatus={radioPreviewStatus}
+          dockSide="fullscreen"
+          mode="live-channel"
+          onSelectStation={(st) => void handleTuneRadioMapStation(st)}
+          onPreviewStation={(url) => radioPlayer.startPreview(url)}
+          onStopPreview={() => radioPlayer.stopPreview()}
+          onClose={() => {
+            setLiveRadioMapOpen(false);
+            setLiveRadioMapUserHidden(true);
+            soundEffects.playHologramOut();
+          }}
+        />
+      )}
+
       {!isTauri && !isAndroid && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
         <WalkieTalkieOverlayStack
           messages={browserChatOverlayItems}
@@ -5624,12 +6590,20 @@ function MainApp() {
         />
       )}
 
-      {!isTauri && !isAndroid && (
+      {!isTauri && !(isAndroid && canRenderAndroidOverlay()) && (
         <PresenceToastStack
           toasts={toasts}
           onDismiss={(id) =>
             setToasts((prev) => prev.filter((item) => item.id !== id))
           }
+        />
+      )}
+
+      {!isTauri && incomingInvites.length > 0 && (
+        <ChannelInviteOverlayStack
+          entries={incomingInvites}
+          onAccept={handleAcceptChannelInvite}
+          onDecline={handleDeclineChannelInvite}
         />
       )}
 
@@ -5659,6 +6633,7 @@ export function App() {
       "overlay-mode",
       "chat-overlay-mode",
       "toast-overlay-mode",
+      "invite-overlay-mode",
       "subscribe-overlay-mode",
     );
     if (mode === "overlay") {
@@ -5667,6 +6642,8 @@ export function App() {
       document.body.classList.add("chat-overlay-mode");
     } else if (mode === "toast-overlay") {
       document.body.classList.add("toast-overlay-mode");
+    } else if (mode === "invite-overlay") {
+      document.body.classList.add("invite-overlay-mode");
     } else if (mode === "subscribe-overlay") {
       document.documentElement.classList.add("subscribe-overlay-mode");
       document.body.classList.add("subscribe-overlay-mode");
@@ -5678,6 +6655,7 @@ export function App() {
         "overlay-mode",
         "chat-overlay-mode",
         "toast-overlay-mode",
+        "invite-overlay-mode",
         "subscribe-overlay-mode",
       );
     };
@@ -5691,6 +6669,9 @@ export function App() {
   }
   if (mode === "toast-overlay") {
     return <PresenceToastOverlayWindow />;
+  }
+  if (mode === "invite-overlay") {
+    return <ChannelInviteOverlayWindow />;
   }
   if (mode === "subscribe-overlay") {
     return <SubscribeEffectWindow />;

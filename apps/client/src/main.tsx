@@ -68,8 +68,8 @@ async function setupAndroidHudScale(mode: string | null) {
       mode === "subscribe-overlay"
     ) {
       document.documentElement.style.zoom = String(scale);
-    } else if (mode === "overlay") {
-      // Native WindowManager resizes the media window itself; keep chrome sharp.
+    } else if (mode === "overlay" || mode === "invite-overlay") {
+      // Native WindowManager sizes the media & invite windows itself; keep chrome sharp.
       document.documentElement.style.zoom = "";
     }
   };
@@ -129,6 +129,20 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "invite-overlay") {
+    document.documentElement.classList.add("invite-overlay-mode");
+    document.body.classList.add("invite-overlay-mode");
+    const { ChannelInviteOverlayWindow } = await import(
+      "./components/ChannelInviteOverlay"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <ChannelInviteOverlayWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   if (winMode === "subscribe-overlay") {
     document.documentElement.classList.add("subscribe-overlay-mode");
     document.body.classList.add("subscribe-overlay-mode");
@@ -143,6 +157,38 @@ async function bootstrap() {
     createRoot(rootEl!).render(
       <StrictMode>
         <SubscribeEffectWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
+  if (winMode === "radio-overlay") {
+    document.body.classList.add("radio-overlay-mode");
+    const { RadioOverlayWindow } = await import(
+      "./components/RadioOverlayWindow"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <RadioOverlayWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
+  if (winMode === "radio-map") {
+    document.documentElement.classList.add("radio-map-overlay-mode");
+    document.body.classList.add("radio-map-overlay-mode");
+    await Promise.all([
+      import("./styles/hardware-tokens.css"),
+      import("./styles/hardware-surfaces.css"),
+      import("./styles/hud-overlays.css"),
+    ]);
+    const { RadioMapOverlayWindow } = await import(
+      "./components/RadioMapOverlayWindow"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <RadioMapOverlayWindow />
       </StrictMode>,
     );
     return;

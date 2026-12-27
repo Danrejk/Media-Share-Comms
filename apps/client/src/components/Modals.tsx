@@ -7,18 +7,24 @@ import {
   MIN_ROOM_VOICE_LIMIT_SEC,
   changeServerPasswordRequestSchema,
   createRoomRequestSchema,
+  isRadioMapRoom,
   updateRoomSettingsRequestSchema,
 } from "@media-share/shared";
 import type {
+  RadioStation,
+  RoomKind,
   RoomSummary,
   UpdateRoomSettingsRequest,
 } from "@media-share/shared";
 import { ApiClientError, apiClient } from "../services/apiClient";
 import { nativeBridge } from "../services/nativeBridge";
 import type { UpdaterProgressEvent } from "../services/nativeBridge";
+import { radioPlayer } from "../services/radioPlayer";
 import { soundEffects } from "../services/soundEffects";
 import { LedPip } from "./hardware/LedPip";
 import { TactileKey } from "./hardware/TactileKey";
+import { RadioStationPicker } from "./RadioStationPicker";
+import { PlayIcon, RadioSignalIcon, StopIcon } from "./hardware/RadioIcons";
 
 /* ==========================================================================
    1. Create Room Modal
@@ -27,6 +33,7 @@ import { TactileKey } from "./hardware/TactileKey";
 interface CreateRoomModalProps {
   serverBaseUrl: string;
   token: string;
+  initialKind?: RoomKind;
   onClose: () => void;
   onCreated: (room: RoomSummary, roomPassword?: string) => void;
 }
@@ -34,9 +41,14 @@ interface CreateRoomModalProps {
 export function CreateRoomModal({
   serverBaseUrl,
   token,
+  initialKind = "standard",
   onClose,
   onCreated,
 }: CreateRoomModalProps) {
+  const [kind, setKind] = useState<RoomKind>(initialKind);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(null);
+  const [nameTouched, setNameTouched] = useState(false);
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
   const [password, setPassword] = useState("");
@@ -45,16 +57,73 @@ export function CreateRoomModal({
   const [fifoQueue, setFifoQueue] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<string>("idle");
+
+  useEffect(() => {
+    const unsub = radioPlayer.subscribe((snap) => {
+      setPreviewUrl(snap.previewUrl);
+      setPreviewStatus(snap.previewStatus);
+    });
+    return () => {
+      unsub();
+      radioPlayer.stopPreview();
+      void nativeBridge.closeRadioMapOverlay();
+    };
+  }, []);
+
+  const handleClose = () => {
+    radioPlayer.stopPreview();
+    void nativeBridge.closeRadioMapOverlay();
+    onClose();
+  };
+
+  const handleSwitchKind = (nextKind: RoomKind) => {
+    setKind(nextKind);
+    setStep(1);
+    setError(null);
+    if (nextKind !== "radio") {
+      radioPlayer.stopPreview();
+      void nativeBridge.closeRadioMapOverlay();
+    }
+  };
+
+  const handleNextStep = () => {
+    if (!radioStation) {
+      soundEffects.playError();
+      setError("Wybierz stację radiową, aby przejść dalej.");
+      return;
+    }
+    setError(null);
+    void nativeBridge.closeRadioMapOverlay();
+    if (!nameTouched || name.trim().length === 0) {
+      setName(radioStation.name.slice(0, 48));
+    }
+    setStep(2);
+  };
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+
+    if (kind === "radio" && step === 1) {
+      handleNextStep();
+      return;
+    }
+
+    if (kind === "radio" && !radioStation) {
+      soundEffects.playError();
+      setError("Wybierz stację radiową dla tego kanału.");
+      return;
+    }
 
     const payload = {
       name: name.trim(),
       maxClipSec,
       maxVoiceSec,
       fifoQueue,
+      kind,
+      radioStation: kind === "radio" ? radioStation : undefined,
       password: isPrivate ? password : undefined,
     };
 
@@ -69,6 +138,8 @@ export function CreateRoomModal({
     try {
       const response = await apiClient.createRoom(serverBaseUrl, token, parsed.data);
       soundEffects.playSuccess();
+      radioPlayer.stopPreview();
+      void nativeBridge.closeRadioMapOverlay();
       onCreated(response.room, isPrivate ? password : undefined);
     } catch (err) {
       soundEffects.playError();
@@ -82,19 +153,47 @@ export function CreateRoomModal({
     }
   }
 
+  const isRadioStep1 = kind === "radio" && step === 1;
+  const isRadioStep2 = kind === "radio" && step === 2;
+  const isPreviewingSelected =
+    Boolean(radioStation) && previewUrl === radioStation?.streamUrl;
+
+  const headerSubtitle =
+    kind === "radio"
+      ? step === 1
+        ? "1/2 · Wybierz stację"
+        : "2/2 · Konfiguracja"
+      : null;
+
   return (
     <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Nowy kanał">
-      <div className="hw-modal-card hw-lcd-scroll">
-        <div className="hw-modal-header">
-          <span className="hw-modal-title">
-            <LedPip state="amber" />
-            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+      <div className={`hw-modal-card${isRadioStep1 ? " hw-modal-card--tall" : ""}`}>
+        <div className="hw-modal-header" data-tauri-drag-region>
+          <span className="hw-modal-title" data-tauri-drag-region>
+            <LedPip state={kind === "radio" ? "green" : "amber"} />
+            <span className="hw-silkscreen" data-tauri-drag-region style={{ fontSize: 10, color: "#d6dce2" }}>
               Utwórz nowy kanał
             </span>
+            {headerSubtitle && (
+              <span
+                data-tauri-drag-region
+                style={{
+                  fontSize: 9,
+                  color: "#86efac",
+                  padding: "1px 5px",
+                  borderRadius: 3,
+                  border: "1px solid rgba(56, 217, 119, 0.35)",
+                  backgroundColor: "rgba(56, 217, 119, 0.1)",
+                  flexShrink: 0,
+                }}
+              >
+                {headerSubtitle}
+              </span>
+            )}
           </span>
           <TactileKey
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             style={{ minHeight: 24, minWidth: 24, padding: "0 6px", fontSize: 11 }}
             aria-label="Zamknij"
           >
@@ -102,104 +201,336 @@ export function CreateRoomModal({
           </TactileKey>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="hw-modal-body">
-            <label className="hw-field-label">
-              Nazwa kanału (2–48 znaków)
-              <input
-                type="text"
-                className="hw-input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="np. Piątkowe Memy"
-                minLength={2}
-                maxLength={48}
-                required
-              />
-            </label>
-
-            <label className="hw-field-label">
-              <span>
-                Maksymalna długość klipu:{" "}
-                <strong style={{ color: "#f5a623" }}>{maxClipSec}s</strong>
-              </span>
-              <input
-                type="range"
-                className="hw-range"
-                min={MIN_ROOM_CLIP_LIMIT_SEC}
-                max={MAX_VIDEO_DURATION_SEC}
-                step={1}
-                value={maxClipSec}
-                onChange={(e) => setMaxClipSec(Number(e.target.value))}
-              />
-              <span className="hw-field-hint">
-                Zakres: {MIN_ROOM_CLIP_LIMIT_SEC}s – {MAX_VIDEO_DURATION_SEC}s
-              </span>
-            </label>
-
-            <label className="hw-field-label">
-              <span>
-                Maksymalna długość głosówki (MSG):{" "}
-                <strong style={{ color: "#f5a623" }}>{maxVoiceSec}s</strong>
-              </span>
-              <input
-                type="range"
-                className="hw-range"
-                min={MIN_ROOM_VOICE_LIMIT_SEC}
-                max={MAX_VOICE_DURATION_SEC}
-                step={1}
-                value={maxVoiceSec}
-                onChange={(e) => setMaxVoiceSec(Number(e.target.value))}
-              />
-              <span className="hw-field-hint">
-                Zakres: {MIN_ROOM_VOICE_LIMIT_SEC}s – {MAX_VOICE_DURATION_SEC}s
-              </span>
-            </label>
-
-            <label className="hw-check-row">
-              <input
-                type="checkbox"
-                checked={fifoQueue}
-                onChange={(e) => setFifoQueue(e.target.checked)}
-              />
-              <span>Kolejka FIFO (tylko 1 filmik naraz na tym kanale)</span>
-            </label>
-
-            <label className="hw-check-row">
-              <input
-                type="checkbox"
-                checked={isPrivate}
-                onChange={(e) => setIsPrivate(e.target.checked)}
-              />
-              <span>Kanał chroniony hasłem</span>
-            </label>
-
-            {isPrivate && (
-              <label className="hw-field-label">
-                Hasło kanału
-                <input
-                  type="password"
-                  className="hw-input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Wpisz hasło kanału"
-                  minLength={1}
-                  maxLength={128}
-                  required
-                />
-              </label>
+        <form className="hw-modal-form" onSubmit={(e) => void handleSubmit(e)}>
+          <div className={`hw-modal-body${isRadioStep1 ? " hw-modal-body--fill" : " hw-lcd-scroll"}`}>
+            {/* Kind switcher on step 1 / standard */}
+            {!isRadioStep2 && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchKind("standard")}
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: 3,
+                    fontSize: 10.5,
+                    fontFamily: "var(--hw-font-mono)",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    backgroundColor:
+                      kind === "standard"
+                        ? "rgba(245, 166, 35, 0.2)"
+                        : "rgba(255, 255, 255, 0.04)",
+                    border:
+                      kind === "standard"
+                        ? "1px solid rgba(245, 166, 35, 0.65)"
+                        : "1px solid rgba(255, 255, 255, 0.12)",
+                    color: kind === "standard" ? "#ffd27d" : "#9aa2ab",
+                  }}
+                >
+                  Kanał zwykły
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchKind("radio")}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 5,
+                    padding: "6px 8px",
+                    borderRadius: 3,
+                    fontSize: 10.5,
+                    fontFamily: "var(--hw-font-mono)",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    backgroundColor:
+                      kind === "radio"
+                        ? "rgba(56, 217, 119, 0.2)"
+                        : "rgba(255, 255, 255, 0.04)",
+                    border:
+                      kind === "radio"
+                        ? "1px solid rgba(56, 217, 119, 0.65)"
+                        : "1px solid rgba(255, 255, 255, 0.12)",
+                    color: kind === "radio" ? "#86efac" : "#9aa2ab",
+                  }}
+                >
+                  <RadioSignalIcon size={11} />
+                  <span>Kanał radiowy</span>
+                </button>
+              </div>
             )}
 
-            {error && <div className="hw-error-box">{error}</div>}
+            {/* RADIO STEP 1: full height for station discovery */}
+            {isRadioStep1 && (
+              <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+                <RadioStationPicker
+                  serverBaseUrl={serverBaseUrl}
+                  token={token}
+                  selected={radioStation}
+                  fillHeight
+                  autoOpenMap
+                  onSelect={(station) => {
+                    setRadioStation(station);
+                    setError(null);
+                    if (!nameTouched || name.trim().length === 0) {
+                      setName(station.name.slice(0, 48));
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {/* STANDARD OR RADIO STEP 2: settings */}
+            {!isRadioStep1 && (
+              <>
+                {isRadioStep2 && radioStation && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "8px 10px",
+                      borderRadius: 4,
+                      backgroundColor: "rgba(56, 217, 119, 0.1)",
+                      border: "1px solid rgba(56, 217, 119, 0.45)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          color: "#d6ffe6",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        <RadioSignalIcon size={11} />
+                        <span>{radioStation.name}</span>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 9.5,
+                          color: "#8be4b0",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {[
+                          radioStation.countryCode,
+                          radioStation.codec,
+                          radioStation.bitrate ? `${radioStation.bitrate} kbps` : null,
+                          radioStation.tags.slice(0, 2).join(", "),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || radioStation.streamUrl}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isPreviewingSelected) {
+                            radioPlayer.stopPreview();
+                          } else {
+                            radioPlayer.startPreview(radioStation.streamUrl);
+                          }
+                        }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "3px 7px",
+                          borderRadius: 3,
+                          background: "rgba(56, 217, 119, 0.2)",
+                          border: "1px solid rgba(56, 217, 119, 0.55)",
+                          color: "#d6ffe6",
+                          fontSize: 9.5,
+                          fontFamily: "var(--hw-font-mono)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {isPreviewingSelected ? (
+                          previewStatus === "connecting" || previewStatus === "buffering" ? (
+                            "..."
+                          ) : (
+                            <>
+                              <StopIcon size={8} />
+                              <span>Stop</span>
+                            </>
+                          )
+                        ) : (
+                          <>
+                            <PlayIcon size={8} />
+                            <span>Odsłuch</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setStep(1);
+                        }}
+                        style={{
+                          padding: "3px 7px",
+                          borderRadius: 3,
+                          background: "rgba(255, 255, 255, 0.06)",
+                          border: "1px solid rgba(255, 255, 255, 0.16)",
+                          color: "#c8d0d8",
+                          fontSize: 9.5,
+                          fontFamily: "var(--hw-font-mono)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Zmień
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <label className="hw-field-label">
+                  Nazwa kanału (2–48 znaków)
+                  <input
+                    type="text"
+                    className="hw-input"
+                    value={name}
+                    onChange={(e) => {
+                      setNameTouched(true);
+                      setName(e.target.value);
+                    }}
+                    placeholder={kind === "radio" ? "np. Radio Kaszëbë" : "np. Piątkowe Memy"}
+                    minLength={2}
+                    maxLength={48}
+                    required
+                  />
+                </label>
+
+                <label className="hw-field-label">
+                  <span>
+                    Maksymalna długość klipu:{" "}
+                    <strong style={{ color: "#f5a623" }}>{maxClipSec}s</strong>
+                  </span>
+                  <input
+                    type="range"
+                    className="hw-range"
+                    min={MIN_ROOM_CLIP_LIMIT_SEC}
+                    max={MAX_VIDEO_DURATION_SEC}
+                    step={1}
+                    value={maxClipSec}
+                    onChange={(e) => setMaxClipSec(Number(e.target.value))}
+                  />
+                  <span className="hw-field-hint">
+                    Zakres: {MIN_ROOM_CLIP_LIMIT_SEC}s – {MAX_VIDEO_DURATION_SEC}s
+                  </span>
+                </label>
+
+                <label className="hw-field-label">
+                  <span>
+                    Maksymalna długość głosówki (MSG):{" "}
+                    <strong style={{ color: "#f5a623" }}>{maxVoiceSec}s</strong>
+                  </span>
+                  <input
+                    type="range"
+                    className="hw-range"
+                    min={MIN_ROOM_VOICE_LIMIT_SEC}
+                    max={MAX_VOICE_DURATION_SEC}
+                    step={1}
+                    value={maxVoiceSec}
+                    onChange={(e) => setMaxVoiceSec(Number(e.target.value))}
+                  />
+                  <span className="hw-field-hint">
+                    Zakres: {MIN_ROOM_VOICE_LIMIT_SEC}s – {MAX_VOICE_DURATION_SEC}s
+                  </span>
+                </label>
+
+                <label className="hw-check-row">
+                  <input
+                    type="checkbox"
+                    checked={fifoQueue}
+                    onChange={(e) => setFifoQueue(e.target.checked)}
+                  />
+                  <span>Kolejka FIFO (tylko 1 filmik naraz na tym kanale)</span>
+                </label>
+
+                <label className="hw-check-row">
+                  <input
+                    type="checkbox"
+                    checked={isPrivate}
+                    onChange={(e) => setIsPrivate(e.target.checked)}
+                  />
+                  <span>Kanał chroniony hasłem</span>
+                </label>
+
+                {isPrivate && (
+                  <label className="hw-field-label">
+                    Hasło kanału
+                    <input
+                      type="password"
+                      className="hw-input"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Wpisz hasło kanału"
+                      minLength={1}
+                      maxLength={128}
+                      required
+                    />
+                  </label>
+                )}
+              </>
+            )}
+
+            {error && <div className="hw-error-box" style={{ flexShrink: 0 }}>{error}</div>}
           </div>
 
           <div className="hw-modal-footer">
-            <TactileKey type="button" onClick={onClose} disabled={submitting}>
-              Anuluj
-            </TactileKey>
-            <TactileKey type="submit" variant="primary" disabled={submitting}>
-              {submitting ? "Tworzenie..." : "Utwórz kanał"}
-            </TactileKey>
+            {isRadioStep1 ? (
+              <>
+                <TactileKey type="button" onClick={handleClose}>
+                  Anuluj
+                </TactileKey>
+                <TactileKey
+                  type="button"
+                  variant="primary"
+                  disabled={!radioStation}
+                  onClick={handleNextStep}
+                >
+                  Dalej →
+                </TactileKey>
+              </>
+            ) : isRadioStep2 ? (
+              <>
+                <TactileKey
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStep(1);
+                  }}
+                  disabled={submitting}
+                >
+                  ← Wstecz
+                </TactileKey>
+                <TactileKey type="submit" variant="primary" disabled={submitting}>
+                  {submitting ? "Tworzenie..." : "Utwórz kanał"}
+                </TactileKey>
+              </>
+            ) : (
+              <>
+                <TactileKey type="button" onClick={handleClose} disabled={submitting}>
+                  Anuluj
+                </TactileKey>
+                <TactileKey type="submit" variant="primary" disabled={submitting}>
+                  {submitting ? "Tworzenie..." : "Utwórz kanał"}
+                </TactileKey>
+              </>
+            )}
           </div>
         </form>
       </div>
@@ -239,10 +570,10 @@ export function JoinPasswordModal({
   return (
     <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Hasło kanału">
       <div className="hw-modal-card">
-        <div className="hw-modal-header">
-          <span className="hw-modal-title">
+        <div className="hw-modal-header" data-tauri-drag-region>
+          <span className="hw-modal-title" data-tauri-drag-region>
             <LedPip state="amber" />
-            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+            <span className="hw-silkscreen" data-tauri-drag-region style={{ fontSize: 10, color: "#d6dce2" }}>
               Kanał chroniony hasłem
             </span>
           </span>
@@ -256,7 +587,7 @@ export function JoinPasswordModal({
           </TactileKey>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form className="hw-modal-form" onSubmit={handleSubmit}>
           <div className="hw-modal-body">
             <p style={{ margin: 0, fontSize: 11.5, color: "#c8d0d8", lineHeight: 1.4 }}>
               Podaj hasło, aby dołączyć do kanału{" "}
@@ -318,6 +649,10 @@ export function RoomSettingsModal({
     room.maxVoiceSec ?? MAX_VOICE_DURATION_SEC,
   );
   const [fifoQueue, setFifoQueue] = useState(Boolean(room.fifoQueue));
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(
+    room.radioStation ?? null,
+  );
+  const [showStationEditor, setShowStationEditor] = useState(false);
   const [passwordMode, setPasswordMode] = useState<PasswordChangeMode>("keep");
   const [roomPassword, setRoomPassword] = useState("");
   const [roomSaving, setRoomSaving] = useState(false);
@@ -350,6 +685,13 @@ export function RoomSettingsModal({
     }
     if (fifoQueue !== Boolean(room.fifoQueue)) {
       payload.fifoQueue = fifoQueue;
+    }
+    if (
+      room.kind === "radio" &&
+      radioStation &&
+      radioStation.streamUrl !== room.radioStation?.streamUrl
+    ) {
+      payload.radioStation = radioStation;
     }
     if (passwordMode === "set") {
       payload.password = roomPassword;
@@ -448,11 +790,11 @@ export function RoomSettingsModal({
 
   return (
     <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ustawienia kanału">
-      <div className="hw-modal-card hw-lcd-scroll">
-        <div className="hw-modal-header">
-          <span className="hw-modal-title">
+      <div className="hw-modal-card">
+        <div className="hw-modal-header" data-tauri-drag-region>
+          <span className="hw-modal-title" data-tauri-drag-region>
             <LedPip state="amber" />
-            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+            <span className="hw-silkscreen" data-tauri-drag-region style={{ fontSize: 10, color: "#d6dce2" }}>
               Ustawienia kanału: {room.name}
             </span>
           </span>
@@ -466,7 +808,7 @@ export function RoomSettingsModal({
           </TactileKey>
         </div>
 
-        <div className="hw-modal-body">
+        <div className="hw-modal-body hw-lcd-scroll">
           <form onSubmit={(e) => void handleSaveRoom(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <label className="hw-field-label">
               Nazwa kanału
@@ -477,7 +819,7 @@ export function RoomSettingsModal({
                 onChange={(e) => setName(e.target.value)}
                 minLength={2}
                 maxLength={48}
-                disabled={room.isDefault}
+                disabled={room.isDefault || isRadioMapRoom(room)}
                 required
               />
             </label>
@@ -526,7 +868,50 @@ export function RoomSettingsModal({
               Ogranicza odtwarzanie do 1 klipu naraz wyłącznie na tym kanale (nie blokuje innych kanałów).
             </span>
 
-            {!room.isDefault && (
+            {room.kind === "radio" && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  padding: 8,
+                  borderRadius: 3,
+                  backgroundColor: "rgba(11, 20, 16, 0.7)",
+                  border: "1px solid rgba(56, 217, 119, 0.35)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <span className="hw-field-label" style={{ margin: 0, color: "#86efac" }}>
+                    Stacja radiowa: {radioStation?.name ?? "—"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStationEditor((v) => !v)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#6be4ff",
+                      fontFamily: "var(--hw-font-mono)",
+                      fontSize: 9.5,
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    {showStationEditor ? "Ukryj" : "Zmień stację"}
+                  </button>
+                </div>
+                {showStationEditor && (
+                  <RadioStationPicker
+                    serverBaseUrl={serverBaseUrl}
+                    token={token}
+                    selected={radioStation}
+                    onSelect={setRadioStation}
+                  />
+                )}
+              </div>
+            )}
+
+            {!room.isDefault && !isRadioMapRoom(room) && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <span className="hw-field-label">Hasło kanału</span>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -583,12 +968,12 @@ export function RoomSettingsModal({
               style={{
                 display: "flex",
                 alignItems: "center",
-                justifyContent: !room.isDefault ? "space-between" : "flex-end",
+                justifyContent: !room.isDefault && !isRadioMapRoom(room) ? "space-between" : "flex-end",
                 gap: 8,
                 flexWrap: "wrap",
               }}
             >
-              {!room.isDefault && (
+              {!room.isDefault && !isRadioMapRoom(room) && (
                 confirmDelete ? (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <TactileKey
@@ -758,11 +1143,11 @@ export function UpdateAvailableModal({
 
   return (
     <div className="hw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Aktualizacja aplikacji">
-      <div className="hw-modal-card hw-lcd-scroll">
-        <div className="hw-modal-header">
-          <span className="hw-modal-title">
+      <div className="hw-modal-card">
+        <div className="hw-modal-header" data-tauri-drag-region>
+          <span className="hw-modal-title" data-tauri-drag-region>
             <LedPip state="amber" pulse={installing} />
-            <span className="hw-silkscreen" style={{ fontSize: 10, color: "#d6dce2" }}>
+            <span className="hw-silkscreen" data-tauri-drag-region style={{ fontSize: 10, color: "#d6dce2" }}>
               Aktualizacja Media Share Comms
             </span>
           </span>

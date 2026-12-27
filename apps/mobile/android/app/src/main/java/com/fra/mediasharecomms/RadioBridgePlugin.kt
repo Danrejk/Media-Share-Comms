@@ -64,6 +64,9 @@ class RadioBridgePlugin : Plugin() {
                 presence = call.getString("presence") ?: "online",
                 overlayEnabled = call.getBoolean("overlayEnabled", true) ?: true,
                 mode = RadioMode.fromWire(call.getString("mode")),
+                radioActive = call.getBoolean("radioActive", false) ?: false,
+                radioSummary = call.getString("radioSummary"),
+                radioMuted = call.getBoolean("radioMuted", false) ?: false,
             ),
         )
         if (MainActivity.isActivityAlive) {
@@ -216,6 +219,26 @@ class RadioBridgePlugin : Plugin() {
     @PluginMethod
     fun hideSubscribeOverlay(call: PluginCall) {
         RadioForegroundService.overlays?.hideSubscribeOverlay()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun pushInviteOverlay(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let { ensureOverlayManager().pushInviteOverlay(it) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun hideInviteOverlay(call: PluginCall) {
+        RadioForegroundService.overlays?.hideInviteOverlay()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun postInviteNotification(call: PluginCall) {
+        call.getObject("payload")?.toString()?.let {
+            RadioNotificationBuilder.postInviteNotification(context, it)
+        }
         call.resolve()
     }
 

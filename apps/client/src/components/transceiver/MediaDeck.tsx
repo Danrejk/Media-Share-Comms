@@ -14,6 +14,7 @@ import {
   MAX_VOICE_DURATION_SEC,
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
+  isRadioMapRoom,
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
@@ -21,6 +22,8 @@ import type {
   LinkPreviewResponse,
   PlaybackPayload,
   QueueEntry,
+  RadioStation,
+  RadioStationHistoryEntry,
   RoomMember,
   RoomSummary,
   UserPublic,
@@ -53,7 +56,9 @@ import { BatchUploadPanel } from "./BatchUploadPanel";
 import { ChatComposer } from "./ChatComposer";
 import { CommsTerminal } from "./CommsTerminal";
 import { DebouncedTextInput } from "./DebouncedTextInput";
+import { LiveRadioMapDeck } from "./LiveRadioMapDeck";
 import { MicLevelMeter } from "./MicLevelMeter";
+import { RadioStationHistoryPanel } from "./RadioStationHistoryPanel";
 
 export type HandheldLcdTab = "media" | "chat";
 
@@ -113,8 +118,23 @@ export interface MediaDeckProps {
   members: RoomMember[];
   onSelectRoom: (room: RoomSummary) => void;
   onToggleJoinRoom: (room: RoomSummary) => void;
+  onInviteRoom: (room: RoomSummary) => void;
+  onEditRoom: (room: RoomSummary) => void;
   onDeleteRoom: (room: RoomSummary) => void;
   onOpenCreateRoom: () => void;
+  onOpenCreateRadioRoom?: () => void;
+  radioNowPlayingByRoomId?: Record<string, string | null>;
+  mutedRadioRoomIds?: ReadonlySet<string>;
+  onToggleMuteRadioRoom?: (roomId: string) => void;
+  radioStrip?: React.ReactNode;
+  serverBaseUrl?: string;
+  authToken?: string | null;
+  liveRadioMapOpen?: boolean;
+  liveRadioMapTuning?: boolean;
+  onToggleLiveRadioMap?: () => void;
+  onTuneRadioMapStation?: (station: RadioStation) => void;
+  radioStationHistory?: RadioStationHistoryEntry[];
+  radioStationHistoryLoading?: boolean;
   onKickMember: (member: RoomMember) => void;
   onBanMember: (member: RoomMember) => void;
   onLogout: () => void;
@@ -309,8 +329,21 @@ export function MediaDeck({
   members,
   onSelectRoom,
   onToggleJoinRoom,
+  onInviteRoom,
+  onEditRoom,
   onDeleteRoom,
   onOpenCreateRoom,
+  onOpenCreateRadioRoom,
+  radioNowPlayingByRoomId,
+  mutedRadioRoomIds,
+  onToggleMuteRadioRoom,
+  radioStrip,
+  serverBaseUrl,
+  authToken,
+  liveRadioMapTuning = false,
+  onTuneRadioMapStation,
+  radioStationHistory = [],
+  radioStationHistoryLoading = false,
   onKickMember,
   onBanMember,
   onLogout,
@@ -755,11 +788,13 @@ export function MediaDeck({
     };
   }, [historyContextMenu]);
 
+  const isRadioMapActive = isRadioMapRoom(activeRoom);
   const isHistoryListVisible =
     activeTab === "media" &&
     !channelsModeOpen &&
     !isVideoRecordingActive &&
-    !stagedClip;
+    !stagedClip &&
+    !isRadioMapActive;
   const lastHistoryId =
     chronologicalHistory.length > 0
       ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
@@ -834,7 +869,7 @@ export function MediaDeck({
   ]);
 
   useEffect(() => {
-    if (activeTab === "media" && activeRoom) {
+    if (activeTab === "media" && activeRoom && !isRadioMapRoom(activeRoom)) {
       onRefreshHistory();
     }
   }, [activeTab, activeRoom?.id]);
@@ -863,6 +898,9 @@ export function MediaDeck({
   // Stage local file: audio files redirect to MSG preview; video/image stay in MED
   const stageLocalFile = useCallback(
     (file: File) => {
+      if (isRadioMapRoom(activeRoom)) {
+        return;
+      }
       const mediaKind = detectFileMediaKind(file);
       const objectUrl = URL.createObjectURL(file);
 
@@ -1056,6 +1094,9 @@ export function MediaDeck({
       return;
     }
     lastShareLinkIdRef.current = incomingShareLink.id;
+    if (isRadioMapRoom(activeRoom)) {
+      return;
+    }
     setLinkInput(incomingShareLink.url);
     if (activeRoom) {
       void stageLinkUrl(incomingShareLink.url);
@@ -1591,6 +1632,17 @@ export function MediaDeck({
               />
             ) : activeTab === "chat" ? (
               <CommsTerminal messages={chatMessages} activeRoom={activeRoom} />
+            ) : isRadioMapActive &&
+              activeRoom &&
+              onTuneRadioMapStation ? (
+              <RadioStationHistoryPanel
+                room={activeRoom}
+                radioStrip={radioStrip}
+                history={radioStationHistory}
+                loading={radioStationHistoryLoading}
+                tuning={liveRadioMapTuning}
+                onTuneStation={onTuneRadioMapStation}
+              />
             ) : isVideoRecordingActive ? (
               /* Live Camera Preview on Top LCD while Recording Video */
               <div
@@ -2273,6 +2325,7 @@ export function MediaDeck({
                   overflow: "hidden",
                 }}
               >
+                {radioStrip}
                 <div
                   className="hw-lcd-dim"
                   style={{
@@ -2621,10 +2674,16 @@ export function MediaDeck({
               rooms={rooms}
               joinedRoomIds={joinedRoomIds}
               activeRoom={activeRoom}
+              radioNowPlayingByRoomId={radioNowPlayingByRoomId}
+              mutedRadioRoomIds={mutedRadioRoomIds}
               onSelectRoom={onSelectRoom}
               onToggleJoinRoom={onToggleJoinRoom}
+              onToggleMuteRadioRoom={onToggleMuteRadioRoom}
+              onInviteRoom={onInviteRoom}
+              onEditRoom={onEditRoom}
               onDeleteRoom={onDeleteRoom}
               onOpenCreateRoom={onOpenCreateRoom}
+              onOpenCreateRadioRoom={onOpenCreateRadioRoom}
             />
           ) : activeTab === "media" ? (
             isVideoRecordingActive || videoRecorder.status === "error" ? (
@@ -2890,6 +2949,17 @@ export function MediaDeck({
                   orientation="vertical"
                 />
               </div>
+            ) : isRadioMapRoom(activeRoom) &&
+              serverBaseUrl &&
+              authToken &&
+              onTuneRadioMapStation ? (
+              <LiveRadioMapDeck
+                room={activeRoom!}
+                serverBaseUrl={serverBaseUrl}
+                token={authToken}
+                tuning={liveRadioMapTuning}
+                onTuneStation={onTuneRadioMapStation}
+              />
             ) : (
             <div
               style={{
@@ -4054,9 +4124,15 @@ export function MediaDeck({
               : ""
           }`}
         >
-          <span>MED</span>
+          <span>{isRadioMapActive ? "RAD" : "MED"}</span>
           <LedPip
-            state={!channelsModeOpen && activeTab === "media" ? "amber" : "off"}
+            state={
+              !channelsModeOpen && activeTab === "media"
+                ? isRadioMapActive
+                  ? "green"
+                  : "amber"
+                : "off"
+            }
           />
         </div>
 
@@ -4083,17 +4159,29 @@ export function MediaDeck({
             aria-label={
               channelsModeOpen
                 ? "Wróć do poprzedniego widoku"
-                : "Przełącz widok Media / Czat"
+                : isRadioMapActive
+                  ? "Przełącz widok Radio / Czat"
+                  : "Przełącz widok Media / Czat"
             }
             title={
               channelsModeOpen
                 ? activeTab === "media"
-                  ? "Wróć do widoku Media (MED)"
+                  ? isRadioMapActive
+                    ? "Wróć do widoku Radio (RAD)"
+                    : "Wróć do widoku Media (MED)"
                   : "Wróć do widoku Czatu (MSG)"
-                : "Przełącz między Media (MED) i Czatem (MSG)"
+                : isRadioMapActive
+                  ? "Przełącz między Radiem (RAD) i Czatem (MSG)"
+                  : "Przełącz między Media (MED) i Czatem (MSG)"
             }
           >
-            <span>{queue.length > 0 ? `MED·${queue.length}` : "MED"}</span>
+            <span>
+              {isRadioMapActive
+                ? "RAD"
+                : queue.length > 0
+                  ? `MED·${queue.length}`
+                  : "MED"}
+            </span>
             <span style={{ color: "#525a63", fontWeight: 400 }}>/</span>
             <span>MSG</span>
           </TactileKey>
