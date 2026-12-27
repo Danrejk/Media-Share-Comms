@@ -1561,7 +1561,7 @@ describe("WebSocket Hub: auth, presence, clock sync, moderation, media:status & 
     slowSock.clearMessages();
     fastSock.clearMessages();
 
-    const STREAM_ID = "bp-stream-1";
+    const STREAM_ID = "88888888-8888-4888-8888-888888888888";
     senderSock.receive({
       type: "live:start",
       roomId: defaultRoom.id,
