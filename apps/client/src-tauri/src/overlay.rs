@@ -38,7 +38,9 @@ pub const MIN_OVERLAY_WIDTH: u32 = 240;
 pub const MIN_OVERLAY_HEIGHT: u32 = 160;
 pub const MIN_OVERFLOW_WIDTH: u32 = 170;
 pub const MIN_OVERFLOW_HEIGHT: u32 = 130;
+#[cfg(test)]
 pub const DEFAULT_MINI_OVERLAY_WIDTH_LOGICAL: u32 = 200;
+#[cfg(test)]
 pub const DEFAULT_MINI_OVERLAY_HEIGHT_LOGICAL: u32 = 126;
 pub const MAX_OVERLAY_EXTRA_HEIGHT_LOGICAL: u32 = 160;
 pub const OVERLAY_MARGIN_PX: i32 = 24;

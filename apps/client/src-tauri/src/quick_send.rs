@@ -410,19 +410,9 @@ fn upload_validated_file(
     Err(map_upload_http_error(status, &body))
 }
 
-/// Validates and streams a local media file using a caller-provided HTTP client
-/// so multi-file batches reuse one TLS configuration and connection pool.
-pub fn upload_file_with_client(
-    client: &Client,
-    session: &QuickSendSession,
-    file_path: &Path,
-) -> Result<String, String> {
-    let validated = validate_quick_send_file(session, file_path)?;
-    upload_validated_file(client, session, file_path, validated)
-}
-
 /// Validates and streams a local media file directly to `POST /api/media/upload`
 /// using the persisted session, returning the submitted clip title on success.
+#[cfg(test)]
 pub fn upload_file_with_session(
     session: &QuickSendSession,
     file_path: &Path,
