@@ -1,8 +1,15 @@
-import type { QueueEntryStatus, RadioStation, RoomKind, UserRole } from "@media-share/shared";
+import type {
+  QueueEntryStatus,
+  RadioStation,
+  RadioStationHistoryEntry,
+  RoomKind,
+  UserRole,
+} from "@media-share/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "../../db/index.js";
 import {
   queueEntries,
+  radioStationHistory,
   roomBans,
   roomMembers,
   rooms,
@@ -120,6 +127,17 @@ export interface RoomsRepository {
     endedAt: Date,
   ): Promise<{ skipped: boolean; found: boolean }>;
   clearRoomQueueFallback(roomId: string, endedAt: Date): Promise<void>;
+  recordRadioStationHistory?(
+    roomId: string,
+    station: RadioStation,
+    playedByUsername: string | null,
+    playedAt: Date,
+    retentionLimit: number,
+  ): Promise<void>;
+  listRadioStationHistory?(
+    roomId: string,
+    limit: number,
+  ): Promise<RadioStationHistoryEntry[]>;
 }
 
 export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
@@ -565,6 +583,85 @@ export function createDrizzleRoomsRepository(db: AppDatabase): RoomsRepository {
             inArray(queueEntries.status, ["playing", "queued"]),
           ),
         );
+    },
+
+    async recordRadioStationHistory(
+      roomId: string,
+      station: RadioStation,
+      playedByUsername: string | null,
+      playedAt: Date,
+      retentionLimit: number,
+    ): Promise<void> {
+      const latest = await db
+        .select({
+          id: radioStationHistory.id,
+          station: radioStationHistory.station,
+        })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .limit(1);
+
+      const prev = latest[0];
+      if (
+        prev &&
+        prev.station.streamUrl.toLowerCase() === station.streamUrl.toLowerCase()
+      ) {
+        await db
+          .update(radioStationHistory)
+          .set({ station, playedByUsername, playedAt })
+          .where(eq(radioStationHistory.id, prev.id));
+        return;
+      }
+
+      await db.insert(radioStationHistory).values({
+        roomId,
+        station,
+        playedByUsername,
+        playedAt,
+      });
+
+      const excess = await db
+        .select({ id: radioStationHistory.id })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .offset(Math.max(1, retentionLimit));
+
+      if (excess.length > 0) {
+        await db.delete(radioStationHistory).where(
+          inArray(
+            radioStationHistory.id,
+            excess.map((row) => row.id),
+          ),
+        );
+      }
+    },
+
+    async listRadioStationHistory(
+      roomId: string,
+      limit: number,
+    ): Promise<RadioStationHistoryEntry[]> {
+      const rows = await db
+        .select({
+          id: radioStationHistory.id,
+          roomId: radioStationHistory.roomId,
+          station: radioStationHistory.station,
+          playedByUsername: radioStationHistory.playedByUsername,
+          playedAt: radioStationHistory.playedAt,
+        })
+        .from(radioStationHistory)
+        .where(eq(radioStationHistory.roomId, roomId))
+        .orderBy(desc(radioStationHistory.playedAt))
+        .limit(Math.max(1, Math.min(100, limit)));
+
+      return rows.map((row) => ({
+        id: row.id,
+        roomId: row.roomId,
+        station: row.station,
+        playedByUsername: row.playedByUsername ?? null,
+        playedAt: row.playedAt.toISOString(),
+      }));
     },
   };
 }

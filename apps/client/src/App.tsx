@@ -6,6 +6,7 @@ import {
   MIN_VIDEO_DURATION_SEC,
   MIN_VOICE_DURATION_SEC,
   PREBUFFER_LEAD_MS,
+  isRadioMapRoom,
 } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
@@ -15,6 +16,8 @@ import type {
   LiveStreamKind,
   PlaybackPayload,
   QueueEntry,
+  RadioStation,
+  RadioStationHistoryEntry,
   RoomMember,
   RoomSignalKind,
   RoomSummary,
@@ -47,6 +50,7 @@ import {
 } from "./components/Modals";
 import type { PendingUpdateInfo } from "./components/Modals";
 import { MediaOverlayWindow } from "./components/MediaOverlayWindow";
+import { RadioMapHologram } from "./components/RadioMapHologram";
 import {
   attachRadioFilterToMediaElement,
   type AttachedMediaElementRadioFilter,
@@ -397,6 +401,34 @@ function MainApp() {
     Record<string, RadioStreamStatus>
   >({});
   const [radioDucked, setRadioDucked] = useState<boolean>(false);
+  const [liveRadioMapOpen, setLiveRadioMapOpen] = useState(false);
+  const [liveRadioMapUserHidden, setLiveRadioMapUserHidden] = useState(false);
+  const [liveRadioMapTuning, setLiveRadioMapTuning] = useState(false);
+  const [dockedRadioMapSupported, setDockedRadioMapSupported] = useState<boolean | null>(
+    isTauri ? null : false,
+  );
+  useEffect(() => {
+    if (!isTauri) {
+      setDockedRadioMapSupported(false);
+      return;
+    }
+    let cancelled = false;
+    void nativeBridge.isDockedRadioMapSupported().then((ok) => {
+      if (!cancelled) {
+        setDockedRadioMapSupported(ok);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isTauri]);
+  const useDockedRadioMap = dockedRadioMapSupported === true;
+  const [radioStationHistory, setRadioStationHistory] = useState<
+    RadioStationHistoryEntry[]
+  >([]);
+  const [radioStationHistoryLoading, setRadioStationHistoryLoading] = useState(false);
+  const [radioPreviewUrl, setRadioPreviewUrl] = useState<string | null>(null);
+  const [radioPreviewStatus, setRadioPreviewStatus] = useState<RadioStreamStatus>("idle");
   const [joinPasswordFocus, setJoinPasswordFocus] = useState<boolean>(true);
   const [joinPasswordError, setJoinPasswordError] = useState<string | null>(null);
   const [joinPasswordSubmitting, setJoinPasswordSubmitting] = useState(false);
@@ -3537,6 +3569,8 @@ function MainApp() {
   useEffect(() => {
     return radioPlayer.subscribe((snap) => {
       setRadioChannelStatuses(snap.statuses);
+      setRadioPreviewUrl(snap.previewUrl);
+      setRadioPreviewStatus(snap.previewStatus);
       setRadioDucked(snap.ducked);
     });
   }, []);
@@ -3692,18 +3726,250 @@ function MainApp() {
         return;
       }
       void performJoinRoom(room.id, undefined, {
-        focus: joinedRoomIdsRef.current.size === 0,
-      }).catch((err: unknown) => {
+        focus: joinedRoomIdsRef.current.size === 0 || isRadioMapRoom(room),
+      })
+        .then(() => {
+          if (isRadioMapRoom(room)) {
+            setChannelsModeOpen(false);
+            setActiveTab("media");
+            setLiveRadioMapUserHidden(false);
+          }
+        })
+        .catch((err: unknown) => {
+          soundEffects.playError();
+          setBannerError(
+            err instanceof ApiClientError
+              ? err.message
+              : "Nie udało się dołączyć do kanału.",
+          );
+        });
+    },
+    [performJoinRoom, performLeaveRoom],
+  );
+
+  // Reset "user hid live map" whenever the focused room changes
+  const activeIsRadioMap = isRadioMapRoom(activeRoom);
+  useEffect(() => {
+    setLiveRadioMapUserHidden(false);
+  }, [activeRoom?.id]);
+
+  const fetchRadioStationHistory = useCallback(
+    async (roomId: string) => {
+      if (!token) return;
+      setRadioStationHistoryLoading(true);
+      try {
+        const res = await apiClient.getRadioRoomHistory(
+          serverBaseUrl,
+          token,
+          roomId,
+        );
+        setRadioStationHistory(res.entries);
+      } catch {
+        // Non-fatal; keep existing list
+      } finally {
+        setRadioStationHistoryLoading(false);
+      }
+    },
+    [serverBaseUrl, token],
+  );
+
+  useEffect(() => {
+    if (!activeIsRadioMap || !activeRoom || !token) {
+      setRadioStationHistory([]);
+      return;
+    }
+    void fetchRadioStationHistory(activeRoom.id);
+  }, [
+    activeIsRadioMap,
+    activeRoom?.id,
+    activeRoom?.radioStation?.streamUrl,
+    token,
+    fetchRadioStationHistory,
+  ]);
+
+  const handleTuneRadioMapStation = useCallback(
+    async (station: RadioStation) => {
+      if (!activeRoom || !token || !isRadioMapRoom(activeRoom)) {
+        return;
+      }
+      setLiveRadioMapTuning(true);
+      setBannerError(null);
+      try {
+        const res = await apiClient.updateRoomSettings(
+          serverBaseUrl,
+          token,
+          activeRoom.id,
+          { radioStation: station },
+        );
+        radioPlayer.stopPreview();
+        updateRoomState(res.room.id, (prev) => ({ ...prev, room: res.room }), res.room);
+        setRooms((prev) =>
+          prev.map((r) => (r.id === res.room.id ? res.room : r)),
+        );
+        void fetchRadioStationHistory(res.room.id);
+      } catch (err) {
         soundEffects.playError();
         setBannerError(
           err instanceof ApiClientError
             ? err.message
-            : "Nie udało się dołączyć do kanału.",
+            : "Nie udało się przełączyć stacji na kanale Radio Mapa.",
         );
-      });
+      } finally {
+        setLiveRadioMapTuning(false);
+      }
     },
-    [performJoinRoom, performLeaveRoom],
+    [activeRoom, token, serverBaseUrl, updateRoomState, fetchRadioStationHistory],
   );
+
+  const handleToggleLiveRadioMap = useCallback(() => {
+    if (!activeRoom || !token || !activeIsRadioMap) return;
+    if (liveRadioMapOpen) {
+      setLiveRadioMapOpen(false);
+      setLiveRadioMapUserHidden(true);
+      soundEffects.playHologramOut();
+      if (useDockedRadioMap) {
+        void nativeBridge.closeRadioMapOverlay();
+      }
+    } else {
+      setLiveRadioMapUserHidden(false);
+      setLiveRadioMapOpen(true);
+      soundEffects.playHologramIn();
+      if (useDockedRadioMap) {
+        const chassisTop = Math.max(
+          0,
+          Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+        );
+        void nativeBridge.openRadioMapOverlay({
+          serverBaseUrl,
+          token,
+          selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+          previewUrl: radioPreviewUrl,
+          previewStatus: radioPreviewStatus,
+          chassisTopOffsetLogical: chassisTop,
+          mode: "live-channel",
+        });
+      }
+    }
+  }, [
+    activeRoom,
+    token,
+    activeIsRadioMap,
+    liveRadioMapOpen,
+    useDockedRadioMap,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Auto-open/close the live hologram map when entering/leaving the permanent "RADIO MAPA" room
+  const liveRadioMapOpenRef = useRef(false);
+  liveRadioMapOpenRef.current = liveRadioMapOpen;
+  useEffect(() => {
+    if (createRoomOpen || roomSettingsOpen) {
+      if (liveRadioMapOpenRef.current) {
+        setLiveRadioMapOpen(false);
+      }
+      return;
+    }
+    if (!activeIsRadioMap || !activeRoom || !token) {
+      if (liveRadioMapOpenRef.current) {
+        setLiveRadioMapOpen(false);
+        if (isTauri) {
+          void nativeBridge.closeRadioMapOverlay();
+        }
+      }
+      return;
+    }
+    if (
+      useDockedRadioMap &&
+      !liveRadioMapUserHidden &&
+      !liveRadioMapOpenRef.current &&
+      !document.hidden
+    ) {
+      const chassisTop = Math.max(
+        0,
+        Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+      );
+      setLiveRadioMapOpen(true);
+      soundEffects.playHologramIn();
+      void nativeBridge.openRadioMapOverlay({
+        serverBaseUrl,
+        token,
+        selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+        previewUrl: radioPreviewUrl,
+        previewStatus: radioPreviewStatus,
+        chassisTopOffsetLogical: chassisTop,
+        mode: "live-channel",
+      });
+    }
+  }, [
+    activeIsRadioMap,
+    activeRoom,
+    token,
+    createRoomOpen,
+    roomSettingsOpen,
+    liveRadioMapUserHidden,
+    isTauri,
+    useDockedRadioMap,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Keep docked live-channel hologram synced with currently playing station & preview
+  useEffect(() => {
+    if (!useDockedRadioMap || !liveRadioMapOpen || !activeIsRadioMap || !activeRoom || !token) {
+      return;
+    }
+    if (createRoomOpen || roomSettingsOpen) {
+      return;
+    }
+    const chassisTop = Math.max(
+      0,
+      Math.round(document.querySelector(".hw-wt-chassis")?.getBoundingClientRect().top ?? 58),
+    );
+    void nativeBridge.syncRadioMapOverlay({
+      serverBaseUrl,
+      token,
+      selectedStationUrl: activeRoom.radioStation?.streamUrl ?? null,
+      previewUrl: radioPreviewUrl,
+      previewStatus: radioPreviewStatus,
+      chassisTopOffsetLogical: chassisTop,
+      mode: "live-channel",
+    });
+  }, [
+    useDockedRadioMap,
+    liveRadioMapOpen,
+    activeIsRadioMap,
+    activeRoom,
+    token,
+    createRoomOpen,
+    roomSettingsOpen,
+    serverBaseUrl,
+    radioPreviewUrl,
+    radioPreviewStatus,
+  ]);
+
+  // Handle actions sent from the docked live-channel hologram window
+  useEffect(() => {
+    if (!useDockedRadioMap || !activeIsRadioMap || createRoomOpen || roomSettingsOpen) {
+      return;
+    }
+    return nativeBridge.onRadioMapAction((action) => {
+      if (action.type === "select") {
+        void handleTuneRadioMapStation(action.station);
+      } else if (action.type === "preview") {
+        radioPlayer.startPreview(action.streamUrl);
+      } else if (action.type === "stop_preview") {
+        radioPlayer.stopPreview();
+      } else if (action.type === "close") {
+        setLiveRadioMapOpen(false);
+        setLiveRadioMapUserHidden(true);
+        soundEffects.playHologramOut();
+        void nativeBridge.closeRadioMapOverlay();
+      }
+    });
+  }, [useDockedRadioMap, activeIsRadioMap, createRoomOpen, roomSettingsOpen, handleTuneRadioMapStation]);
 
   async function handleSubmitRoomPassword(password: string) {
     if (!joinPasswordRoom) {
@@ -3895,6 +4161,10 @@ function MainApp() {
 
   async function handleReplayHistoryItem(entry: QueueEntry): Promise<boolean> {
     if (!activeRoom || !token) {
+      return false;
+    }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
       return false;
     }
     setReplayingId(entry.id);
@@ -4589,6 +4859,10 @@ function MainApp() {
     if (!activeRoom || !token || mediaSubmitting) {
       return false;
     }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+      return false;
+    }
     const url = payload.url.trim();
     if (!url) {
       return false;
@@ -4633,6 +4907,10 @@ function MainApp() {
 
   async function handleUploadFile(payload: SubmitFilePayload): Promise<boolean> {
     if (!activeRoom || !token || mediaSubmitting) {
+      return false;
+    }
+    if (isRadioMapRoom(activeRoom)) {
+      setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
       return false;
     }
     setMediaSubmitting(true);
@@ -4813,6 +5091,10 @@ function MainApp() {
             setIncomingDropFile({ id: dropFileSeqRef.current, file: firstFile });
           }
         } else {
+          if (isRadioMapRoom(activeRoom)) {
+            setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+            return;
+          }
           enqueueBatchFiles(files, activeRoom);
         }
       }}
@@ -5817,6 +6099,22 @@ function MainApp() {
               muted={radioMuted}
               ducked={radioDucked}
               hudMode={radioHudMode}
+              extraActions={
+                activeIsRadioMap ? (
+                  <button
+                    type="button"
+                    className={`hw-radio-pill-btn${liveRadioMapOpen ? " is-active" : ""}`}
+                    onClick={handleToggleLiveRadioMap}
+                    title={
+                      liveRadioMapOpen
+                        ? "Schowaj mapę hologramową"
+                        : "Pokaż mapę hologramową"
+                    }
+                  >
+                    MAPA
+                  </button>
+                ) : undefined
+              }
               onToggleMute={handleToggleRadioMute}
               onToggleChannelMute={handleToggleRadioChannelMute}
               onToggleHud={handleToggleRadioHud}
@@ -5851,6 +6149,14 @@ function MainApp() {
           radioNowPlayingByRoomId={radioNowPlayingByRoomId}
           mutedRadioRoomIds={mutedRadioRoomIds}
           onToggleMuteRadioRoom={handleToggleRadioChannelMute}
+          serverBaseUrl={serverBaseUrl}
+          authToken={token}
+          liveRadioMapOpen={liveRadioMapOpen}
+          liveRadioMapTuning={liveRadioMapTuning}
+          onToggleLiveRadioMap={handleToggleLiveRadioMap}
+          onTuneRadioMapStation={(station) => void handleTuneRadioMapStation(station)}
+          radioStationHistory={radioStationHistory}
+          radioStationHistoryLoading={radioStationHistoryLoading}
           onKickMember={(member) => void handleKickMember(member)}
           onBanMember={(member) => void handleBanMember(member)}
           onLogout={() => {
@@ -5878,7 +6184,11 @@ function MainApp() {
           onRetryBatchItem={retryBatchItem}
           onEnqueueBatch={(files) => {
             if (activeRoom) {
-              enqueueBatchFiles(files, activeRoom);
+              if (isRadioMapRoom(activeRoom)) {
+            setBannerError("Na kanale RADIO MAPA nie można wysyłać mediów.");
+            return;
+          }
+          enqueueBatchFiles(files, activeRoom);
             }
           }}
           onDismissNotice={() => {
@@ -5928,6 +6238,26 @@ function MainApp() {
           stopLiveVideoRef={stopLiveVideoRef}
         />
       </WalkieTalkieShell>
+
+      {dockedRadioMapSupported === false && liveRadioMapOpen && activeIsRadioMap && activeRoom && token && !createRoomOpen && !roomSettingsOpen && (
+        <RadioMapHologram
+          serverBaseUrl={serverBaseUrl}
+          token={token}
+          selectedStationUrl={activeRoom.radioStation?.streamUrl ?? null}
+          previewUrl={radioPreviewUrl}
+          previewStatus={radioPreviewStatus}
+          dockSide="fullscreen"
+          mode="live-channel"
+          onSelectStation={(st) => void handleTuneRadioMapStation(st)}
+          onPreviewStation={(url) => radioPlayer.startPreview(url)}
+          onStopPreview={() => radioPlayer.stopPreview()}
+          onClose={() => {
+            setLiveRadioMapOpen(false);
+            setLiveRadioMapUserHidden(true);
+            soundEffects.playHologramOut();
+          }}
+        />
+      )}
 
       {!isTauri && !isAndroid && (browserChatOverlayItems.length > 0 || browserLiveVoices.length > 0) && (
         <WalkieTalkieOverlayStack

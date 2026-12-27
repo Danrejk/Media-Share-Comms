@@ -6,6 +6,7 @@ mod layer_shell;
 mod memory;
 mod overlay;
 mod quick_send;
+mod radio_map_overlay;
 mod radio_overlay;
 mod subscribe_overlay;
 mod toast_overlay;
@@ -137,6 +138,7 @@ pub fn run() {
         .manage(chat_overlay::ChatOverlayState::default())
         .manage(toast_overlay::ToastOverlayState::default())
         .manage(radio_overlay::RadioOverlayState::default())
+        .manage(radio_map_overlay::RadioMapOverlayState::default())
         .manage(subscribe_overlay::SubscribeOverlayState::default());
     if let Some(overlay_state) = overlay::create_initial_overlay_state() {
         builder = builder.manage(overlay_state);
@@ -181,18 +183,29 @@ pub fn run() {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        radio_map_overlay::set_main_window_suspended(window.app_handle(), true);
                         let _ = window.hide();
                         memory::set_main_window_hidden(window.app_handle(), true);
                     }
+                    WindowEvent::Moved(_) => {
+                        radio_map_overlay::handle_main_window_moved_or_resized(window.app_handle());
+                    }
                     WindowEvent::Resized(_) => {
                         if window.is_minimized().unwrap_or(false) {
+                            radio_map_overlay::set_main_window_suspended(window.app_handle(), true);
                             memory::set_main_window_hidden(window.app_handle(), true);
                         } else if window.is_visible().unwrap_or(false) {
+                            radio_map_overlay::set_main_window_suspended(window.app_handle(), false);
+                            radio_map_overlay::handle_main_window_moved_or_resized(window.app_handle());
                             memory::set_main_window_hidden(window.app_handle(), false);
                         }
                     }
                     WindowEvent::Focused(focused) => {
-                        if *focused && !window.is_minimized().unwrap_or(false) {
+                        if *focused
+                            && !window.is_minimized().unwrap_or(false)
+                            && window.is_visible().unwrap_or(false)
+                        {
+                            radio_map_overlay::set_main_window_suspended(window.app_handle(), false);
                             memory::set_main_window_hidden(window.app_handle(), false);
                         }
                     }
@@ -237,6 +250,18 @@ pub fn run() {
                 }
                 WindowEvent::Destroyed => {
                     radio_overlay::handle_radio_overlay_window_destroyed(
+                        window.app_handle(),
+                        label,
+                    );
+                }
+                _ => {}
+            },
+            label if radio_map_overlay::is_radio_map_window_label(label) => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                }
+                WindowEvent::Destroyed => {
+                    radio_map_overlay::handle_radio_map_window_destroyed(
                         window.app_handle(),
                         label,
                     );
@@ -299,6 +324,12 @@ pub fn run() {
             commands::end_radio_overlay_drag,
             commands::move_radio_overlay_by,
             commands::set_radio_state_in_tray,
+            commands::open_radio_map_overlay,
+            commands::sync_radio_map_overlay,
+            commands::close_radio_map_overlay,
+            commands::get_radio_map_overlay_state,
+            commands::emit_radio_map_action,
+            commands::is_docked_radio_map_supported,
             commands::check_update,
             commands::install_update,
             commands::sync_quick_send_session,

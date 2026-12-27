@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from "react";
+import { isRadioMapRoom } from "@media-share/shared";
 import type {
   ActivePresenceStatus,
   ClientDeviceKind,
@@ -330,6 +331,7 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
 
   const renderRoomRow = (room: RoomSummary) => {
     const isRadio = room.kind === "radio";
+    const isRadioMap = isRadioMapRoom(room);
     const isActive = activeRoom?.id === room.id;
     const isJoined = joinedSet.has(room.id);
     const isRadioMuted = isRadio && (mutedRadioRoomIds?.has(room.id) ?? false);
@@ -344,6 +346,7 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
       : null;
     const canDelete =
       !room.isDefault &&
+      !isRadioMap &&
       (currentUser.role === "admin" || room.ownerId === currentUser.id);
     const isConfirmingDelete = confirmDeleteRoomId === room.id;
     const rowTooltip = isRadio
@@ -371,22 +374,32 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
           padding: "3px 6px",
           borderRadius: 3,
           cursor: "pointer",
-          backgroundColor: isActive
-            ? isRadio
-              ? "rgba(56, 217, 119, 0.16)"
-              : "rgba(245, 166, 35, 0.14)"
-            : isJoined
+          backgroundColor: isRadioMap
+            ? isActive
+              ? "rgba(107, 228, 255, 0.2)"
+              : isJoined
+                ? "rgba(107, 228, 255, 0.12)"
+                : "rgba(56, 217, 150, 0.06)"
+            : isActive
               ? isRadio
-                ? "rgba(56, 217, 119, 0.1)"
-                : "rgba(74, 222, 128, 0.08)"
-              : "rgba(255, 255, 255, 0.025)",
-          border: isActive
-            ? isRadio
-              ? "1px solid rgba(56, 217, 119, 0.6)"
-              : "1px solid rgba(245, 166, 35, 0.55)"
-            : isJoined
-              ? "1px solid rgba(74, 222, 128, 0.36)"
-              : "1px solid rgba(255, 255, 255, 0.07)",
+                ? "rgba(56, 217, 119, 0.16)"
+                : "rgba(245, 166, 35, 0.14)"
+              : isJoined
+                ? isRadio
+                  ? "rgba(56, 217, 119, 0.1)"
+                  : "rgba(74, 222, 128, 0.08)"
+                : "rgba(255, 255, 255, 0.025)",
+          border: isRadioMap
+            ? isActive
+              ? "1px solid rgba(107, 228, 255, 0.78)"
+              : "1px solid rgba(107, 228, 255, 0.4)"
+            : isActive
+              ? isRadio
+                ? "1px solid rgba(56, 217, 119, 0.6)"
+                : "1px solid rgba(245, 166, 35, 0.55)"
+              : isJoined
+                ? "1px solid rgba(74, 222, 128, 0.36)"
+                : "1px solid rgba(255, 255, 255, 0.07)",
         }}
         title={rowTooltip}
       >
@@ -443,6 +456,26 @@ export const ChannelListLcdPanel = memo(function ChannelListLcdPanel({
               {room.hasPassword ? "* " : ""}
               {room.name}
             </span>
+            {isRadioMap && (
+              <span
+                style={{
+                  flexShrink: 0,
+                  padding: "0 4px",
+                  borderRadius: 2,
+                  backgroundColor: "rgba(107, 228, 255, 0.18)",
+                  border: "1px solid rgba(107, 228, 255, 0.58)",
+                  color: "#b5f2ff",
+                  fontFamily: "var(--hw-font-mono)",
+                  fontSize: 8,
+                  fontWeight: 700,
+                  lineHeight: 1.35,
+                  letterSpacing: "0.04em",
+                }}
+                title="Stały kanał radiowy z interaktywną mapą stacji"
+              >
+                CUSTOM
+              </span>
+            )}
             {!isRadio && room.fifoQueue && (
               <span
                 style={{

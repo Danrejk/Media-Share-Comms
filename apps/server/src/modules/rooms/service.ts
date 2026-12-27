@@ -1,27 +1,29 @@
-import type {
-  BanUserRequest,
-  CancelQueueEntryResponse,
-  ClientDeviceKind,
-  CreateRoomRequest,
-  CreateRoomResponse,
-  DeleteRoomResponse,
-  JoinRoomRequest,
-  JoinRoomResponse,
-  KickUserRequest,
-  ListRoomBansResponse,
-  ListRoomsResponse,
-  ModerationActionResponse,
-  PresenceStatus,
-  RoomBanEntry,
-  RoomMember,
-  RoomNudgeResponse,
-  RoomSummary,
-  SkipClipRequest,
-  UpdateRoomSettingsRequest,
-  UpdateRoomSettingsResponse,
-  UserPublic,
-  VoteSkipRequest,
-  VoteSkipResponse,
+import {
+  RADIO_MAP_ROOM_SLUG,
+  RADIO_STATION_HISTORY_LIMIT,
+  type BanUserRequest,
+  type CancelQueueEntryResponse,
+  type ClientDeviceKind,
+  type CreateRoomRequest,
+  type CreateRoomResponse,
+  type DeleteRoomResponse,
+  type JoinRoomRequest,
+  type JoinRoomResponse,
+  type KickUserRequest,
+  type ListRoomBansResponse,
+  type ListRoomsResponse,
+  type ModerationActionResponse,
+  type PresenceStatus,
+  type RoomBanEntry,
+  type RoomMember,
+  type RoomNudgeResponse,
+  type RoomSummary,
+  type SkipClipRequest,
+  type UpdateRoomSettingsRequest,
+  type UpdateRoomSettingsResponse,
+  type UserPublic,
+  type VoteSkipRequest,
+  type VoteSkipResponse,
 } from "@media-share/shared";
 import {
   hashPassword,
@@ -226,6 +228,9 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
     const baseSlug = slugifyRoomName(name);
     for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt += 1) {
       const candidate = generateCandidateSlug(baseSlug, attempt);
+      if (candidate === RADIO_MAP_ROOM_SLUG) {
+        continue;
+      }
       const existing = await repo.findRoomBySlug(candidate);
       if (!existing) {
         return candidate;
@@ -245,6 +250,13 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         const bIsRadio = b.kind === "radio" ? 1 : 0;
         if (aIsRadio !== bIsRadio) {
           return aIsRadio - bIsRadio;
+        }
+        if (aIsRadio && bIsRadio) {
+          const aIsMap = a.slug === RADIO_MAP_ROOM_SLUG ? 1 : 0;
+          const bIsMap = b.slug === RADIO_MAP_ROOM_SLUG ? 1 : 0;
+          if (aIsMap !== bIsMap) {
+            return bIsMap - aIsMap;
+          }
         }
         return a.createdAt.getTime() - b.createdAt.getTime();
       });
@@ -391,11 +403,38 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
     ): Promise<UpdateRoomSettingsResponse> {
       const room = await requireRoom(roomId);
 
-      if (!canModerateRoom(actor, room)) {
+      const isRadioMap = room.slug === RADIO_MAP_ROOM_SLUG;
+      const isRadioMapTuneOnly =
+        isRadioMap &&
+        input.radioStation !== undefined &&
+        input.name === undefined &&
+        input.maxClipSec === undefined &&
+        input.maxVoiceSec === undefined &&
+        input.fifoQueue === undefined &&
+        input.password === undefined;
+
+      if (isRadioMapTuneOnly) {
+        const banned = await repo.isUserBanned(room.id, actor.id);
+        if (banned) {
+          throw new RoomsServiceError(
+            403,
+            "USER_BANNED",
+            "You are banned from this room",
+          );
+        }
+      } else if (!canModerateRoom(actor, room)) {
         throw new RoomsServiceError(
           403,
           "FORBIDDEN",
           "Only the room owner or a server administrator can update room settings",
+        );
+      }
+
+      if (isRadioMap && (input.name !== undefined || input.password !== undefined)) {
+        throw new RoomsServiceError(
+          400,
+          "INVALID_ROOM_SETTING",
+          "Nie można zmienić nazwy ani hasła stałego kanału Radio Mapa.",
         );
       }
 
@@ -445,6 +484,24 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
         throw new RoomsServiceError(404, "ROOM_NOT_FOUND", "Room not found");
       }
 
+      if (
+        input.radioStation !== undefined &&
+        updated.kind === "radio" &&
+        updated.radioStation
+      ) {
+        try {
+          await repo.recordRadioStationHistory?.(
+            updated.id,
+            updated.radioStation,
+            actor.username,
+            new Date(getNowMs()),
+            RADIO_STATION_HISTORY_LIMIT,
+          );
+        } catch {
+          // History persistence is non-fatal for live station tuning.
+        }
+      }
+
       const coordinator = getCoordinator();
       if (coordinator) {
         if (
@@ -480,6 +537,14 @@ export function createRoomsService(deps: RoomsServiceDeps): RoomsService {
           400,
           "CANNOT_DELETE_DEFAULT_ROOM",
           "Nie można usunąć domyślnego kanału.",
+        );
+      }
+
+      if (room.slug === RADIO_MAP_ROOM_SLUG) {
+        throw new RoomsServiceError(
+          400,
+          "CANNOT_DELETE_DEFAULT_ROOM",
+          "Nie można usunąć stałego kanału Radio Mapa.",
         );
       }
 

@@ -18,12 +18,15 @@
     "@tauri-apps/plugin-autostart": "^2.5.0",
     "@tauri-apps/plugin-updater": "^2.9.0",
     "react": "^19.1.1",
-    "react-dom": "^19.1.1"
+    "react-dom": "^19.1.1",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.7.1",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
+    "@types/topojson-client": "^3.1.5",
     "@vitejs/plugin-react": "^5.0.2",
     "vite": "^7.1.5"
   }

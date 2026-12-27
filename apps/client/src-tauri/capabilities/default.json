@@ -11,7 +11,9 @@
     "toast_overlay",
     "toast_overlay_*",
     "radio_overlay",
-    "radio_overlay_*"
+    "radio_overlay_*",
+    "radio_map",
+    "radio_map_*"
   ],
   "permissions": [
     "core:default",

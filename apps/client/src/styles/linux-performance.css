@@ -32,7 +32,8 @@ html.msc-linux .hud-optic-sweep,
 html.msc-linux .hud-crt-sync-layer,
 html.msc-linux .hud-crt-scan-beam,
 html.msc-linux .hud-vox-holo-sweep,
-html.msc-linux .hud-vox-scanline {
+html.msc-linux .hud-vox-scanline,
+html.msc-linux .holo-radio-map-scanlines {
   display: none !important;
 }
 

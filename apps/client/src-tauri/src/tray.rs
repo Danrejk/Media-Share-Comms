@@ -122,6 +122,7 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         let _ = main_window.show();
         let _ = main_window.set_focus();
     }
+    crate::radio_map_overlay::set_main_window_suspended(app, false);
     crate::memory::set_main_window_hidden(app, false);
     let _ = app.emit_to(
         MAIN_WINDOW_LABEL,
@@ -135,6 +136,7 @@ fn toggle_main_window(app: &AppHandle) {
         let visible = main_window.is_visible().unwrap_or(false);
         let minimized = main_window.is_minimized().unwrap_or(false);
         if visible && !minimized {
+            crate::radio_map_overlay::set_main_window_suspended(app, true);
             let _ = main_window.hide();
             crate::memory::set_main_window_hidden(app, true);
             return;

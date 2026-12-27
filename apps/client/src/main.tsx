@@ -161,6 +161,25 @@ async function bootstrap() {
     return;
   }
 
+  if (winMode === "radio-map") {
+    document.documentElement.classList.add("radio-map-overlay-mode");
+    document.body.classList.add("radio-map-overlay-mode");
+    await Promise.all([
+      import("./styles/hardware-tokens.css"),
+      import("./styles/hardware-surfaces.css"),
+      import("./styles/hud-overlays.css"),
+    ]);
+    const { RadioMapOverlayWindow } = await import(
+      "./components/RadioMapOverlayWindow"
+    );
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <RadioMapOverlayWindow />
+      </StrictMode>,
+    );
+    return;
+  }
+
   if (winMode === "bg-radio") {
     document.documentElement.classList.add("msc-window-hidden");
     const { App } = await import("./App");

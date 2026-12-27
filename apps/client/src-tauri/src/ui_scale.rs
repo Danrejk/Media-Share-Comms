@@ -11,6 +11,7 @@ use tauri::{AppHandle, LogicalSize, Manager, Size};
 use crate::chat_overlay;
 use crate::overlay::{self, MAIN_WINDOW_LABEL};
 use crate::quick_send::resolve_app_config_dir;
+use crate::radio_map_overlay;
 use crate::radio_overlay;
 use crate::toast_overlay;
 
@@ -146,6 +147,7 @@ pub fn apply_ui_scale(app: &AppHandle, scale: f64) -> Result<(), String> {
     chat_overlay::apply_ui_scale_to_window(app, scale);
     toast_overlay::apply_ui_scale_to_window(app, scale);
     radio_overlay::apply_ui_scale_to_window(app, scale);
+    radio_map_overlay::apply_ui_scale_to_window(app, scale);
 
     Ok(())
 }

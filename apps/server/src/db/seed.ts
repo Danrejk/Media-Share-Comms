@@ -5,10 +5,13 @@ import {
   DEFAULT_ROOM_SLUG,
   MAX_VIDEO_DURATION_SEC,
   MAX_VOICE_DURATION_SEC,
+  RADIO_MAP_ROOM_NAME,
+  RADIO_MAP_ROOM_SLUG,
 } from "@media-share/shared";
 import argon2 from "argon2";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { loadEnv, type AppEnv } from "../config/env.js";
+import { POLISH_RADIO_PRESETS } from "../modules/radio/radioBrowserClient.js";
 import { createDatabase, type AppDatabase } from "./index.js";
 import { rooms, serverSettings, users } from "./schema.js";
 
@@ -20,6 +23,79 @@ export interface SeedResult {
   adminUserId: string | null;
   defaultRoomCreated: boolean;
   defaultRoomId: string;
+  radioMapRoomCreated: boolean;
+  radioMapRoomId: string;
+}
+
+/**
+ * Idempotently ensures the permanent "Radio Mapa" room exists.
+ * Kept `isDefault: false` so `Główny` remains the sole default auto-join room.
+ */
+export async function ensureRadioMapRoom(
+  db: AppDatabase,
+  ownerId: string | null = null,
+): Promise<{ created: boolean; roomId: string }> {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS radio_station_history (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      room_id uuid NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      station jsonb NOT NULL,
+      played_by_username varchar(32),
+      played_at timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS radio_station_history_room_played_idx
+      ON radio_station_history (room_id, played_at DESC)
+  `);
+
+  const existing = await db
+    .select({ id: rooms.id, name: rooms.name })
+    .from(rooms)
+    .where(eq(rooms.slug, RADIO_MAP_ROOM_SLUG))
+    .limit(1);
+
+  if (existing[0]) {
+    if (existing[0].name !== RADIO_MAP_ROOM_NAME) {
+      await db
+        .update(rooms)
+        .set({ name: RADIO_MAP_ROOM_NAME, updatedAt: new Date() })
+        .where(eq(rooms.id, existing[0].id));
+    }
+    return { created: false, roomId: existing[0].id };
+  }
+
+  const defaultStation = POLISH_RADIO_PRESETS[0]?.fallback ?? null;
+  const inserted = await db
+    .insert(rooms)
+    .values({
+      slug: RADIO_MAP_ROOM_SLUG,
+      name: RADIO_MAP_ROOM_NAME,
+      isDefault: false,
+      passwordHash: null,
+      ownerId,
+      maxClipSec: MAX_VIDEO_DURATION_SEC,
+      maxVoiceSec: MAX_VOICE_DURATION_SEC,
+      fifoQueue: false,
+      kind: "radio",
+      radioStation: defaultStation,
+    })
+    .onConflictDoNothing({ target: rooms.slug })
+    .returning({ id: rooms.id });
+
+  if (inserted[0]) {
+    return { created: true, roomId: inserted[0].id };
+  }
+
+  const refetched = await db
+    .select({ id: rooms.id })
+    .from(rooms)
+    .where(eq(rooms.slug, RADIO_MAP_ROOM_SLUG))
+    .limit(1);
+  if (!refetched[0]) {
+    throw new Error(`Failed to resolve radio map room "${RADIO_MAP_ROOM_NAME}"`);
+  }
+  return { created: false, roomId: refetched[0].id };
 }
 
 /**
@@ -139,12 +215,16 @@ export async function runSeed(
     }
   }
 
+  const radioMap = await ensureRadioMapRoom(db, adminUserId);
+
   return {
     serverPasswordInitialized,
     adminBootstrapped,
     adminUserId,
     defaultRoomCreated,
     defaultRoomId,
+    radioMapRoomCreated: radioMap.created,
+    radioMapRoomId: radioMap.roomId,
   };
 }
 

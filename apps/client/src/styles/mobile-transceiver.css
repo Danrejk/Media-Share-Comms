@@ -499,6 +499,9 @@ html.msc-android .hw-lcd-scroll {
 }
 
 html.msc-android .hw-modal-backdrop {
+  top: 0;
+  inset: 0;
+  border-radius: inherit;
   padding: 10px;
   box-sizing: border-box;
 }

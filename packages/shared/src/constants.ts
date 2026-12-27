@@ -34,6 +34,16 @@ export const ROOM_CHAT_RETENTION_LIMIT = 150;
 export const DEFAULT_ROOM_NAME = "Główny";
 export const DEFAULT_ROOM_SLUG = "glowny";
 
+export const RADIO_MAP_ROOM_NAME = "RADIO MAPA";
+export const RADIO_MAP_ROOM_SLUG = "radio-mapa";
+export const RADIO_STATION_HISTORY_LIMIT = 50;
+
+export function isRadioMapRoom(
+  room: { slug?: string | null; kind?: string | null } | null | undefined,
+): boolean {
+  return Boolean(room && room.slug === RADIO_MAP_ROOM_SLUG && room.kind === "radio");
+}
+
 export const PREBUFFER_LEAD_MS = 2000;
 export const ROOM_HISTORY_DEFAULT_LIMIT = 25;
 export const ROOM_HISTORY_MAX_LIMIT = 100;

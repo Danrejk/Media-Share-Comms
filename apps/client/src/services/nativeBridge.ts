@@ -2,6 +2,7 @@ import type {
   ActivePresenceStatus,
   ChatMessage,
   PlaybackPayload,
+  RadioStation,
   VoteSkipState,
 } from "@media-share/shared";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -129,6 +130,25 @@ export type RadioOverlayActionEvent =
   | { type: "set_mode"; mode: "expanded" | "minimized" }
   | { type: "dismiss" }
   | { type: "toggle_ducking" };
+
+export interface RadioMapStatePayload {
+  serverBaseUrl: string;
+  token: string;
+  selectedStationUrl: string | null;
+  previewUrl: string | null;
+  previewStatus: string;
+  initialCountryCode?: string | null;
+  initialTag?: string | null;
+  chassisTopOffsetLogical?: number;
+  dockSide?: "right" | "left";
+  mode?: "picker" | "live-channel";
+}
+
+export type RadioMapActionEvent =
+  | { type: "select"; station: RadioStation }
+  | { type: "preview"; streamUrl: string }
+  | { type: "stop_preview" }
+  | { type: "close" };
 
 /**
  * Commands sent from the main window / Rust shell to the dedicated non-closable
@@ -286,6 +306,19 @@ export interface NativeBridge {
     muted: boolean,
   ): Promise<void>;
 
+  // Dedicated docked Hologram Radio Map overlay
+  openRadioMapOverlay(payload: RadioMapStatePayload): Promise<void>;
+  syncRadioMapOverlay(payload: RadioMapStatePayload): Promise<void>;
+  closeRadioMapOverlay(): Promise<void>;
+  getRadioMapOverlayState(): Promise<RadioMapStatePayload | null>;
+  onRadioMapState(
+    handler: (payload: RadioMapStatePayload) => void,
+    onReady?: () => void,
+  ): Unsubscribe;
+  emitRadioMapAction(action: RadioMapActionEvent): Promise<void>;
+  onRadioMapAction(handler: (action: RadioMapActionEvent) => void): Unsubscribe;
+  isDockedRadioMapSupported(): Promise<boolean>;
+
   // Two-way Tray <-> Main Window sync (AFK/DND, volume/mute, update trigger)
   setPresenceInTray(status: ActivePresenceStatus): Promise<void>;
   setVolumeInTray(volume: number, muted: boolean): Promise<void>;
@@ -344,7 +377,10 @@ const TOAST_OVERLAY_PUSH_EVENT = "toast_overlay:push";
 const TOAST_OVERLAY_CLEAR_EVENT = "toast_overlay:clear";
 const RADIO_OVERLAY_STATE_EVENT = "radio_overlay:state";
 const RADIO_OVERLAY_ACTION_EVENT = "radio_overlay:action";
+const RADIO_MAP_STATE_EVENT = "radio_map:state";
+const RADIO_MAP_ACTION_EVENT = "radio_map:action";
 const SUBSCRIBE_OVERLAY_WINDOW_LABEL = "subscribe_overlay";
+const RADIO_MAP_WINDOW_LABEL = "radio_map";
 const SUBSCRIBE_OVERLAY_TRIGGER_EVENT = "subscribe_overlay:trigger";
 const SUBSCRIBE_OVERLAY_CLEAR_EVENT = "subscribe_overlay:clear";
 const SUBSCRIBE_OVERLAY_BROADCAST_CHANNEL = "media-share-comms:subscribe-overlay";
@@ -1808,6 +1844,91 @@ export const nativeBridge: NativeBridge = {
       await invoke("set_radio_state_in_tray", { active, hudVisible, muted });
     } catch {
       // Ignore if tray command not yet available.
+    }
+  },
+
+  async openRadioMapOverlay(payload) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("open_radio_map_overlay", { payload });
+  },
+
+  async syncRadioMapOverlay(payload) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke("sync_radio_map_overlay", { payload });
+    } catch {
+      // Ignore when window is not open.
+    }
+  },
+
+  async closeRadioMapOverlay() {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invoke("close_radio_map_overlay");
+    } catch {
+      // Ignore if already closed.
+    }
+  },
+
+  async getRadioMapOverlayState() {
+    if (!isTauriEnvironment()) {
+      return null;
+    }
+    try {
+      return await invoke<RadioMapStatePayload | null>(
+        "get_radio_map_overlay_state",
+      );
+    } catch {
+      return null;
+    }
+  },
+
+  onRadioMapState(handler, onReady) {
+    if (!isTauriEnvironment()) {
+      onReady?.();
+      return () => {};
+    }
+    const targetLabel = getCurrentTauriWindowLabel() ?? RADIO_MAP_WINDOW_LABEL;
+    return subscribeTauriEvent<RadioMapStatePayload>(
+      RADIO_MAP_STATE_EVENT,
+      targetLabel,
+      handler,
+      onReady,
+    );
+  },
+
+  async emitRadioMapAction(action) {
+    if (!isTauriEnvironment()) {
+      return;
+    }
+    await invoke("emit_radio_map_action", { action });
+  },
+
+  onRadioMapAction(handler) {
+    if (!isTauriEnvironment()) {
+      return () => {};
+    }
+    return subscribeTauriEvent<RadioMapActionEvent>(
+      RADIO_MAP_ACTION_EVENT,
+      MAIN_WINDOW_LABEL,
+      handler,
+    );
+  },
+
+  async isDockedRadioMapSupported() {
+    if (!isTauriEnvironment()) {
+      return false;
+    }
+    try {
+      return await invoke<boolean>("is_docked_radio_map_supported");
+    } catch {
+      return true;
     }
   },
 };

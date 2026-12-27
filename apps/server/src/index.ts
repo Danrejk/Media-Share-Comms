@@ -1,10 +1,16 @@
 import { buildApp } from "./app.js";
 import { loadEnv } from "./config/env.js";
 import { createDatabase } from "./db/index.js";
+import { ensureRadioMapRoom } from "./db/seed.js";
 
 async function start(): Promise<void> {
   const env = loadEnv();
   const dbContext = createDatabase(env.DATABASE_URL);
+  try {
+    await ensureRadioMapRoom(dbContext.db);
+  } catch (err) {
+    console.warn("[server] Failed to ensure permanent Radio Mapa room:", err);
+  }
   const app = await buildApp({ env, dbContext });
 
   const shutdown = async (signal: string) => {

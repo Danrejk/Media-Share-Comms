@@ -570,12 +570,13 @@ export function AccountModal({
         }
       }}
     >
-      <div className="hw-modal-card hw-lcd-scroll">
-        <div className="hw-modal-header">
-          <span className="hw-modal-title">
+      <div className="hw-modal-card">
+        <div className="hw-modal-header" data-tauri-drag-region>
+          <span className="hw-modal-title" data-tauri-drag-region>
             <LedPip state="amber" />
             <span
               className="hw-silkscreen"
+              data-tauri-drag-region
               style={{ fontSize: 10, color: "#d6dce2" }}
             >
               Konto i awatar

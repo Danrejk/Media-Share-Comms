@@ -8,6 +8,7 @@ import {
   MAX_FILE_SIZE_MB,
   MAX_VOICE_FILE_SIZE_BYTES,
   MAX_VOICE_FILE_SIZE_MB,
+  RADIO_MAP_ROOM_SLUG,
   ROOM_MEDIA_RETENTION_LIMIT,
   chatAudioAttachmentSchema,
   enqueueJobResponseSchema,
@@ -392,6 +393,16 @@ export class MediaPipelineService {
     return room;
   }
 
+  private assertMediaAllowedInRoom(room: RoomAccessRecord): void {
+    if (room.slug === RADIO_MAP_ROOM_SLUG) {
+      throw new MediaHttpError(
+        403,
+        "MEDIA_DISABLED_IN_ROOM",
+        "Na kanale RADIO MAPA nie można wysyłać mediów — użyj czatu lub zmień stację.",
+      );
+    }
+  }
+
   private async pruneRoomMediaLimit(roomId: string, now: Date): Promise<void> {
     if (!this.repository.pruneExcessMediaForRoom) {
       return;
@@ -606,6 +617,7 @@ export class MediaPipelineService {
       }
 
       const room = await this.assertRoomAccess(input.roomId, input.user.id);
+      this.assertMediaAllowedInRoom(room);
 
       const safeFileName = sanitizeTitle(
         input.originalFileName,
@@ -999,7 +1011,8 @@ export class MediaPipelineService {
     mediaItemId: string;
     user: MediaSender;
   }): Promise<EnqueueMediaResponse> {
-    await this.assertRoomAccess(input.roomId, input.user.id);
+    const room = await this.assertRoomAccess(input.roomId, input.user.id);
+    this.assertMediaAllowedInRoom(room);
 
     const record = await this.repository.getMediaItemWithSender(
       input.mediaItemId,
@@ -1050,6 +1063,7 @@ export class MediaPipelineService {
     const initialSafe = await assertSafeMediaUrl(input.url, this.dnsLookup);
     // Verify room membership/ban before any outbound redirect probes or secondary DNS checks.
     const room = await this.assertRoomAccess(input.roomId, input.user.id);
+    this.assertMediaAllowedInRoom(room);
     const previewCacheKey = buildPreviewCacheKey(initialSafe.href);
     const cachedPreview = this.getPreviewCacheEntry(previewCacheKey);
 

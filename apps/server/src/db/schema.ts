@@ -238,6 +238,27 @@ export const chatMessages = pgTable(
   ],
 );
 
+export const radioStationHistory = pgTable(
+  "radio_station_history",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    roomId: uuid("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    station: jsonb("station").$type<RadioStation>().notNull(),
+    playedByUsername: varchar("played_by_username", { length: 32 }),
+    playedAt: timestamp("played_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("radio_station_history_room_played_idx").on(
+      table.roomId,
+      table.playedAt,
+    ),
+  ],
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 export type ServerSettingsRow = typeof serverSettings.$inferSelect;
@@ -247,3 +268,4 @@ export type RoomBanRow = typeof roomBans.$inferSelect;
 export type MediaItemRow = typeof mediaItems.$inferSelect;
 export type QueueEntryRow = typeof queueEntries.$inferSelect;
 export type ChatMessageRow = typeof chatMessages.$inferSelect;
+export type RadioStationHistoryRow = typeof radioStationHistory.$inferSelect;
