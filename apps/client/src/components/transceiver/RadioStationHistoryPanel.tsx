@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { RADIO_STATION_HISTORY_LIMIT } from "@media-share/shared";
 import type {
@@ -47,64 +47,23 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
   const currentStation = room.radioStation;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const prevRoomIdRef = useRef<string | null>(null);
-  const prevLoadingRef = useRef<boolean>(false);
-  const prevLastEntryIdRef = useRef<string | null>(null);
-  const settleScrollTimersRef = useRef<number[]>([]);
 
   const chronologicalHistory = useMemo(
     () => [...history].reverse(),
     [history],
   );
-  const lastEntryId =
-    chronologicalHistory.length > 0
-      ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
-      : null;
 
-  const cancelPendingScrollSettle = useCallback(() => {
-    for (const timerId of settleScrollTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    settleScrollTimersRef.current = [];
-  }, []);
-
+  // Outer list uses flex-direction: column-reverse so the browser natively
+  // anchors the scroll position at the bottom on frame 0 (no flash, no timers).
   useLayoutEffect(() => {
     const currentRoomId = room.id;
-    const wasLoading = prevLoadingRef.current;
-    prevLoadingRef.current = loading;
-
-    if (loading) {
-      return;
-    }
-
-    const roomChanged = prevRoomIdRef.current !== currentRoomId;
-    const finishedLoading = wasLoading && !loading;
-    const newEntryArrived =
-      lastEntryId !== null && lastEntryId !== prevLastEntryIdRef.current;
-
-    prevRoomIdRef.current = currentRoomId;
-    prevLastEntryIdRef.current = lastEntryId;
-
-    if (!roomChanged && !finishedLoading && !newEntryArrived) {
-      return;
-    }
-
-    cancelPendingScrollSettle();
-    const scrollToBottom = () => {
+    if (prevRoomIdRef.current !== currentRoomId) {
+      prevRoomIdRef.current = currentRoomId;
       if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        scrollRef.current.scrollTop = 0;
       }
-    };
-    scrollToBottom();
-    const rafId = window.requestAnimationFrame(scrollToBottom);
-    settleScrollTimersRef.current = [
-      window.setTimeout(scrollToBottom, 80),
-      window.setTimeout(scrollToBottom, 220),
-    ];
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      cancelPendingScrollSettle();
-    };
-  }, [room.id, loading, lastEntryId, cancelPendingScrollSettle]);
+    }
+  }, [room.id]);
 
   return (
     <div
@@ -142,22 +101,27 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
       <div
         ref={scrollRef}
         className="hw-lcd-scroll"
-        onWheel={cancelPendingScrollSettle}
-        onPointerDown={cancelPendingScrollSettle}
-        onTouchStart={cancelPendingScrollSettle}
         style={{
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
           display: "flex",
-          flexDirection: "column",
-          gap: 3,
+          flexDirection: "column-reverse",
           padding: 4,
           borderRadius: 3,
           backgroundColor: "rgba(0, 0, 0, 0.28)",
           border: "1px solid rgba(107, 228, 255, 0.16)",
         }}
       >
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 3,
+            flexShrink: 0,
+            marginBottom: "auto",
+          }}
+        >
         {loading && history.length === 0 ? (
           <span className="hw-lcd-dim" style={{ fontSize: 10, padding: 6 }}>
             Ładowanie historii stacji...
@@ -264,6 +228,7 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
             );
           })
         )}
+        </div>
       </div>
     </div>
   );

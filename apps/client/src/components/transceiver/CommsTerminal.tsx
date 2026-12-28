@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary } from "@media-share/shared";
 import {
   loadAudioSettings,
@@ -62,41 +62,20 @@ export const CommsTerminal = memo(function CommsTerminal({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prevRoomIdRef = useRef<string | null>(null);
-  const prevLastMessageIdRef = useRef<string | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [progressRatio, setProgressRatio] = useState(0);
 
-  const lastMessageId =
-    messages.length > 0 ? messages[messages.length - 1]?.id ?? null : null;
-
-  const scrollToBottom = useCallback(() => {
-    const container = scrollRef.current;
-    if (!container) {
-      return;
-    }
-    container.scrollTop = container.scrollHeight;
-  }, []);
-
-  // Scroll to bottom strictly on room switch or when a new message arrives.
-  // Never re-scroll on resize/re-render so manual scrolling is never interrupted.
+  // Outer list uses flex-direction: column-reverse so the browser natively
+  // anchors the scroll position at the bottom on frame 0 (no flash, no timers).
   useLayoutEffect(() => {
     const currentRoomId = activeRoom?.id ?? null;
-    const roomChanged = prevRoomIdRef.current !== currentRoomId;
-    const newMessageArrived =
-      lastMessageId !== null && lastMessageId !== prevLastMessageIdRef.current;
-
-    prevRoomIdRef.current = currentRoomId;
-    prevLastMessageIdRef.current = lastMessageId;
-
-    if (!roomChanged && !newMessageArrived) {
-      return;
+    if (prevRoomIdRef.current !== currentRoomId) {
+      prevRoomIdRef.current = currentRoomId;
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
     }
-    scrollToBottom();
-    const rafId = window.requestAnimationFrame(scrollToBottom);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-    };
-  }, [lastMessageId, activeRoom?.id, scrollToBottom]);
+  }, [activeRoom?.id]);
 
   useEffect(() => {
     return () => {
@@ -187,6 +166,8 @@ export const CommsTerminal = memo(function CommsTerminal({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
+          display: "flex",
+          flexDirection: "column-reverse",
           fontSize: 11,
           lineHeight: 1.35,
           paddingRight: 2,
@@ -200,6 +181,7 @@ export const CommsTerminal = memo(function CommsTerminal({
             gap: 5,
             minHeight: "min-content",
             flexShrink: 0,
+            marginBottom: "auto",
           }}
         >
         {messages.length === 0 ? (

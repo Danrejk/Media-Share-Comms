@@ -795,91 +795,26 @@ export function MediaDeck({
     !isVideoRecordingActive &&
     !stagedClip &&
     !isRadioMapActive;
-  const lastHistoryId =
-    chronologicalHistory.length > 0
-      ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
-      : null;
-  const currentNowPlayingId = nowPlaying?.queueEntryId ?? null;
   const prevMedRoomIdRef = useRef<string | null>(null);
   const prevHistoryVisibleRef = useRef<boolean>(false);
-  const prevHistoryLoadingRef = useRef<boolean>(false);
-  const prevLastHistoryIdRef = useRef<string | null>(null);
-  const prevNowPlayingIdRef = useRef<string | null>(null);
-  const settleScrollTimersRef = useRef<number[]>([]);
 
-  const cancelPendingScrollSettle = useCallback(() => {
-    for (const timerId of settleScrollTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    settleScrollTimersRef.current = [];
-  }, []);
-
+  // Outer list uses flex-direction: column-reverse so the browser natively
+  // anchors the scroll position at the bottom on frame 0 (no flash, no timers).
+  // Only reset scrollTop = 0 synchronously when switching room or re-entering MED.
   useLayoutEffect(() => {
     const currentRoomId = activeRoom?.id ?? null;
-    const wasVisible = prevHistoryVisibleRef.current;
-    const wasLoading = prevHistoryLoadingRef.current;
-
     if (!isHistoryListVisible) {
       prevHistoryVisibleRef.current = false;
-      prevHistoryLoadingRef.current = historyLoading;
-      cancelPendingScrollSettle();
       return;
     }
-
-    prevHistoryLoadingRef.current = historyLoading;
-
-    if (historyLoading) {
-      return;
-    }
-
-    prevHistoryVisibleRef.current = true;
     const roomChanged = prevMedRoomIdRef.current !== currentRoomId;
-    const becameVisible = !wasVisible && isHistoryListVisible;
-    const finishedLoading = wasLoading && !historyLoading;
-    const newItemAdded =
-      lastHistoryId !== null && lastHistoryId !== prevLastHistoryIdRef.current;
-    const playbackStarted =
-      currentNowPlayingId !== null &&
-      currentNowPlayingId !== prevNowPlayingIdRef.current;
-
+    const becameVisible = !prevHistoryVisibleRef.current;
     prevMedRoomIdRef.current = currentRoomId;
-    prevLastHistoryIdRef.current = lastHistoryId;
-    prevNowPlayingIdRef.current = currentNowPlayingId;
-
-    if (
-      !roomChanged &&
-      !becameVisible &&
-      !finishedLoading &&
-      !newItemAdded &&
-      !playbackStarted
-    ) {
-      return;
+    prevHistoryVisibleRef.current = true;
+    if ((roomChanged || becameVisible) && medScrollRef.current) {
+      medScrollRef.current.scrollTop = 0;
     }
-
-    cancelPendingScrollSettle();
-    const scrollToBottom = () => {
-      if (medScrollRef.current) {
-        medScrollRef.current.scrollTop = medScrollRef.current.scrollHeight;
-      }
-    };
-    scrollToBottom();
-    const rafId = window.requestAnimationFrame(scrollToBottom);
-    settleScrollTimersRef.current = [
-      window.setTimeout(scrollToBottom, 80),
-      window.setTimeout(scrollToBottom, 220),
-    ];
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      cancelPendingScrollSettle();
-    };
-  }, [
-    isHistoryListVisible,
-    activeRoom?.id,
-    lastHistoryId,
-    currentNowPlayingId,
-    historyLoading,
-    cancelPendingScrollSettle,
-  ]);
+  }, [isHistoryListVisible, activeRoom?.id]);
 
   useEffect(() => {
     if (activeTab === "media" && activeRoom && !isRadioMapRoom(activeRoom)) {
@@ -2362,19 +2297,24 @@ export function MediaDeck({
                 <div
                   ref={medScrollRef}
                   className="hw-lcd-scroll"
-                  onWheel={cancelPendingScrollSettle}
-                  onPointerDown={cancelPendingScrollSettle}
-                  onTouchStart={cancelPendingScrollSettle}
                   style={{
                     flex: 1,
                     minHeight: 0,
                     overflowY: "auto",
                     display: "flex",
-                    flexDirection: "column",
-                    gap: 2,
+                    flexDirection: "column-reverse",
                     paddingRight: 2,
                   }}
                 >
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 2,
+                      flexShrink: 0,
+                      marginBottom: "auto",
+                    }}
+                  >
                   {historyError ? (
                     <div
                       style={{
@@ -2523,6 +2463,7 @@ export function MediaDeck({
                       );
                     })
                   )}
+                  </div>
                 </div>
               </div>
               {historyContextMenu &&
