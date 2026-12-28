@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { RADIO_STATION_HISTORY_LIMIT } from "@media-share/shared";
 import type {
@@ -45,6 +45,66 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
   onTuneStation,
 }: RadioStationHistoryPanelProps) {
   const currentStation = room.radioStation;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const prevRoomIdRef = useRef<string | null>(null);
+  const prevLoadingRef = useRef<boolean>(false);
+  const prevLastEntryIdRef = useRef<string | null>(null);
+  const settleScrollTimersRef = useRef<number[]>([]);
+
+  const chronologicalHistory = useMemo(
+    () => [...history].reverse(),
+    [history],
+  );
+  const lastEntryId =
+    chronologicalHistory.length > 0
+      ? chronologicalHistory[chronologicalHistory.length - 1]?.id ?? null
+      : null;
+
+  const cancelPendingScrollSettle = useCallback(() => {
+    for (const timerId of settleScrollTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    settleScrollTimersRef.current = [];
+  }, []);
+
+  useLayoutEffect(() => {
+    const currentRoomId = room.id;
+    const wasLoading = prevLoadingRef.current;
+    prevLoadingRef.current = loading;
+
+    if (loading) {
+      return;
+    }
+
+    const roomChanged = prevRoomIdRef.current !== currentRoomId;
+    const finishedLoading = wasLoading && !loading;
+    const newEntryArrived =
+      lastEntryId !== null && lastEntryId !== prevLastEntryIdRef.current;
+
+    prevRoomIdRef.current = currentRoomId;
+    prevLastEntryIdRef.current = lastEntryId;
+
+    if (!roomChanged && !finishedLoading && !newEntryArrived) {
+      return;
+    }
+
+    cancelPendingScrollSettle();
+    const scrollToBottom = () => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    };
+    scrollToBottom();
+    const rafId = window.requestAnimationFrame(scrollToBottom);
+    settleScrollTimersRef.current = [
+      window.setTimeout(scrollToBottom, 80),
+      window.setTimeout(scrollToBottom, 220),
+    ];
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      cancelPendingScrollSettle();
+    };
+  }, [room.id, loading, lastEntryId, cancelPendingScrollSettle]);
 
   return (
     <div
@@ -78,9 +138,13 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
         <span style={{ color: "#7eb8a2", fontSize: 8.5 }}>TYLKO RADIO + MSG</span>
       </div>
 
-      {/* Scrollable history list */}
+      {/* Scrollable history list (oldest at top, newest at bottom) */}
       <div
+        ref={scrollRef}
         className="hw-lcd-scroll"
+        onWheel={cancelPendingScrollSettle}
+        onPointerDown={cancelPendingScrollSettle}
+        onTouchStart={cancelPendingScrollSettle}
         style={{
           flex: 1,
           minHeight: 0,
@@ -103,7 +167,7 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
             Brak poprzednich stacji. Wybierz stację z mapy lub listy poniżej.
           </span>
         ) : (
-          history.map((entry) => {
+          chronologicalHistory.map((entry) => {
             const st = entry.station;
             const isPlaying = currentStation?.streamUrl === st.streamUrl;
             const meta = [
@@ -126,6 +190,7 @@ export const RadioStationHistoryPanel = memo(function RadioStationHistoryPanel({
                   gap: 6,
                   padding: "3px 6px",
                   borderRadius: 3,
+                  flexShrink: 0,
                   backgroundColor: isPlaying
                     ? "rgba(107, 228, 255, 0.16)"
                     : "rgba(255, 255, 255, 0.025)",

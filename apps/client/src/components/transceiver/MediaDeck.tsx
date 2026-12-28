@@ -802,6 +802,7 @@ export function MediaDeck({
   const currentNowPlayingId = nowPlaying?.queueEntryId ?? null;
   const prevMedRoomIdRef = useRef<string | null>(null);
   const prevHistoryVisibleRef = useRef<boolean>(false);
+  const prevHistoryLoadingRef = useRef<boolean>(false);
   const prevLastHistoryIdRef = useRef<string | null>(null);
   const prevNowPlayingIdRef = useRef<string | null>(null);
   const settleScrollTimersRef = useRef<number[]>([]);
@@ -816,12 +817,17 @@ export function MediaDeck({
   useLayoutEffect(() => {
     const currentRoomId = activeRoom?.id ?? null;
     const wasVisible = prevHistoryVisibleRef.current;
+    const wasLoading = prevHistoryLoadingRef.current;
 
     if (!isHistoryListVisible) {
       prevHistoryVisibleRef.current = false;
+      prevHistoryLoadingRef.current = historyLoading;
       cancelPendingScrollSettle();
       return;
     }
+
+    prevHistoryLoadingRef.current = historyLoading;
+
     if (historyLoading) {
       return;
     }
@@ -829,6 +835,7 @@ export function MediaDeck({
     prevHistoryVisibleRef.current = true;
     const roomChanged = prevMedRoomIdRef.current !== currentRoomId;
     const becameVisible = !wasVisible && isHistoryListVisible;
+    const finishedLoading = wasLoading && !historyLoading;
     const newItemAdded =
       lastHistoryId !== null && lastHistoryId !== prevLastHistoryIdRef.current;
     const playbackStarted =
@@ -839,7 +846,13 @@ export function MediaDeck({
     prevLastHistoryIdRef.current = lastHistoryId;
     prevNowPlayingIdRef.current = currentNowPlayingId;
 
-    if (!roomChanged && !becameVisible && !newItemAdded && !playbackStarted) {
+    if (
+      !roomChanged &&
+      !becameVisible &&
+      !finishedLoading &&
+      !newItemAdded &&
+      !playbackStarted
+    ) {
       return;
     }
 
