@@ -79,28 +79,69 @@ describe("radioMediaSession", () => {
     expect(mediaSession.playbackState).toBe("none");
   });
 
-  it("mutes radio on system pause and stop actions, and unmutes on play", () => {
-    const { mediaSession, handlers } = createFakeMediaSession();
-    const onPause = vi.fn();
-    const onPlay = vi.fn();
+  it("does not recreate MediaMetadata when only muted changes", () => {
+    const { mediaSession } = createFakeMediaSession();
+    const createMetadata = vi.fn((init) => ({ ...init }));
+    const meta = {
+      title: "Track One",
+      artist: "RMF FM",
+      album: "Radio Room",
+    };
 
-    const cleanup = bindRadioMediaSessionHandlers({ onPause, onPlay }, mediaSession);
+    syncRadioMediaSessionState({ mediaSession, metadata: meta, muted: false, createMetadata });
+    syncRadioMediaSessionState({ mediaSession, metadata: meta, muted: true, createMetadata });
+    expect(createMetadata).toHaveBeenCalledTimes(1);
+    expect(mediaSession.playbackState).toBe("paused");
+
+    clearRadioMediaSession(mediaSession);
+    syncRadioMediaSessionState({ mediaSession, metadata: meta, muted: false, createMetadata });
+    expect(createMetadata).toHaveBeenCalledTimes(2);
+    expect(mediaSession.playbackState).toBe("playing");
+  });
+
+  it("toggles mute on pause, strictly mutes on stop, and strictly unmutes on play", () => {
+    const { mediaSession, handlers } = createFakeMediaSession();
+    let muted = false;
+    const onPause = vi.fn(() => {
+      muted = !muted;
+      return muted;
+    });
+    const onStop = vi.fn(() => {
+      muted = true;
+    });
+    const onPlay = vi.fn(() => {
+      muted = false;
+    });
+
+    const cleanup = bindRadioMediaSessionHandlers({ onPause, onStop, onPlay }, mediaSession);
 
     expect(handlers.get("pause")).toBeTypeOf("function");
     expect(handlers.get("stop")).toBeTypeOf("function");
     expect(handlers.get("play")).toBeTypeOf("function");
 
+    // First pause -> mutes
     handlers.get("pause")?.({ action: "pause" });
     expect(onPause).toHaveBeenCalledTimes(1);
+    expect(muted).toBe(true);
     expect(mediaSession.playbackState).toBe("paused");
 
-    handlers.get("play")?.({ action: "play" });
-    expect(onPlay).toHaveBeenCalledTimes(1);
+    // Second pause (platforms that keep dispatching "pause" for muted streams) -> unmutes
+    handlers.get("pause")?.({ action: "pause" });
+    expect(onPause).toHaveBeenCalledTimes(2);
+    expect(muted).toBe(false);
     expect(mediaSession.playbackState).toBe("playing");
 
+    // Stop -> always mutes
     handlers.get("stop")?.({ action: "stop" });
-    expect(onPause).toHaveBeenCalledTimes(2);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(muted).toBe(true);
     expect(mediaSession.playbackState).toBe("paused");
+
+    // Play -> always unmutes
+    handlers.get("play")?.({ action: "play" });
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    expect(muted).toBe(false);
+    expect(mediaSession.playbackState).toBe("playing");
 
     cleanup();
     expect(handlers.get("pause")).toBeNull();

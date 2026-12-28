@@ -14,7 +14,15 @@ export interface RadioMediaSessionLike {
 }
 
 export interface RadioMediaSessionHandlers {
-  onPause: () => void;
+  /**
+   * Called on system "pause". Returning a boolean updates playbackState
+   * synchronously (`true` -> "paused", `false` -> "playing") so platforms
+   * that dispatch "pause" as a toggle can both mute and unmute cleanly.
+   */
+  onPause: () => boolean | void;
+  /** Called on system "stop". Defaults to `onPause` if omitted. */
+  onStop?: () => void;
+  /** Called on system "play" to unmute/resume playback. */
   onPlay: () => void;
 }
 
@@ -26,6 +34,7 @@ export interface SyncRadioMediaSessionOptions {
 }
 
 const HANDLED_ACTIONS: readonly MediaSessionAction[] = ["pause", "stop", "play"];
+const lastMetadataKeyBySession = new WeakMap<object, string>();
 
 function getDefaultMediaSession(): RadioMediaSessionLike | null {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) {
@@ -57,6 +66,7 @@ export function syncRadioMediaSessionState({
   }
 
   if (!metadata) {
+    lastMetadataKeyBySession.delete(mediaSession);
     try {
       mediaSession.metadata = null;
     } catch {
@@ -70,13 +80,17 @@ export function syncRadioMediaSessionState({
     return;
   }
 
-  try {
-    const nextMeta = createMetadata(metadata);
-    if (nextMeta !== null) {
-      mediaSession.metadata = nextMeta;
+  const metaKey = `${metadata.title}\0${metadata.artist}\0${metadata.album}`;
+  if (lastMetadataKeyBySession.get(mediaSession) !== metaKey) {
+    try {
+      const nextMeta = createMetadata(metadata);
+      if (nextMeta !== null) {
+        mediaSession.metadata = nextMeta;
+        lastMetadataKeyBySession.set(mediaSession, metaKey);
+      }
+    } catch {
+      // Ignore MediaMetadata errors on older WebView/browser versions.
     }
-  } catch {
-    // Ignore MediaMetadata errors on older WebView/browser versions.
   }
 
   try {
@@ -88,7 +102,9 @@ export function syncRadioMediaSessionState({
 
 /**
  * Registers system media player action handlers so clicking Pause/Stop in the
- * OS media controls mutes the currently playing radio, and clicking Play unmutes it.
+ * OS media controls mutes the currently playing radio, and clicking Play (or
+ * toggling Pause again on platforms that keep dispatching "pause" for muted
+ * streams) unmutes it.
  * Returns a cleanup function that clears all registered handlers.
  */
 export function bindRadioMediaSessionHandlers(
@@ -110,26 +126,35 @@ export function bindRadioMediaSessionHandlers(
     }
   };
 
-  const handlePauseOrStop: MediaSessionActionHandler = () => {
+  const setPlaybackState = (state: MediaSessionPlaybackState) => {
     try {
-      mediaSession.playbackState = "paused";
+      mediaSession.playbackState = state;
     } catch {
       // Ignore playbackState errors.
     }
-    handlers.onPause();
+  };
+
+  const handlePause: MediaSessionActionHandler = () => {
+    const nextMuted = handlers.onPause();
+    setPlaybackState(nextMuted === false ? "playing" : "paused");
+  };
+
+  const handleStop: MediaSessionActionHandler = () => {
+    setPlaybackState("paused");
+    if (handlers.onStop) {
+      handlers.onStop();
+    } else {
+      handlers.onPause();
+    }
   };
 
   const handlePlay: MediaSessionActionHandler = () => {
-    try {
-      mediaSession.playbackState = "playing";
-    } catch {
-      // Ignore playbackState errors.
-    }
+    setPlaybackState("playing");
     handlers.onPlay();
   };
 
-  setHandler("pause", handlePauseOrStop);
-  setHandler("stop", handlePauseOrStop);
+  setHandler("pause", handlePause);
+  setHandler("stop", handleStop);
   setHandler("play", handlePlay);
 
   return () => {
@@ -145,6 +170,7 @@ export function clearRadioMediaSession(
   if (!mediaSession) {
     return;
   }
+  lastMetadataKeyBySession.delete(mediaSession);
   try {
     mediaSession.metadata = null;
   } catch {

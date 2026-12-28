@@ -742,6 +742,13 @@ class RadioPlayerService {
   setMuted(muted: boolean): void {
     this.muted = muted;
     this.applyAllGains(true);
+    if (!muted) {
+      for (const ctrl of this.controllers.values()) {
+        if (!ctrl.disposed && ctrl.audio.paused && ctrl.status !== "error") {
+          void Promise.resolve(ctrl.audio.play()).catch(() => {});
+        }
+      }
+    }
   }
 
   setChannelMuted(roomId: string, muted: boolean): void {

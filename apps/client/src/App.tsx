@@ -4958,6 +4958,9 @@ function MainApp() {
     });
   }, [joinedRadioRooms, radioMuted, radioNowPlayingByRoomId]);
 
+  const radioMutedRef = useRef<boolean>(radioMuted);
+  radioMutedRef.current = radioMuted;
+
   useEffect(() => {
     if (joinedRadioRooms.length === 0) {
       clearRadioMediaSession();
@@ -4965,10 +4968,19 @@ function MainApp() {
     }
     return bindRadioMediaSessionHandlers({
       onPause: () => {
+        const nextMuted = !radioMutedRef.current;
+        radioMutedRef.current = nextMuted;
+        setRadioMuted(nextMuted);
+        saveRadioMuted(nextMuted);
+        return nextMuted;
+      },
+      onStop: () => {
+        radioMutedRef.current = true;
         setRadioMuted(true);
         saveRadioMuted(true);
       },
       onPlay: () => {
+        radioMutedRef.current = false;
         setRadioMuted(false);
         saveRadioMuted(false);
       },
