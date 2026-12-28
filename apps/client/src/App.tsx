@@ -110,6 +110,11 @@ import type {
 import { TopFaceplate } from "./components/transceiver/TopFaceplate";
 import { RadioTunerBar } from "./components/transceiver/RadioTunerBar";
 import { radioPlayer, type RadioStreamStatus } from "./services/radioPlayer";
+import {
+  bindRadioMediaSessionHandlers,
+  clearRadioMediaSession,
+  syncRadioMediaSessionState,
+} from "./utils/radioMediaSession";
 import "./styles/hardware-tokens.css";
 import "./styles/hardware-surfaces.css";
 import {
@@ -4933,28 +4938,42 @@ function MainApp() {
     user,
   ]);
 
-  // Expose active FM radio metadata via MediaSession API on Android WebView
+  // Expose active FM radio metadata & controls via MediaSession API on all platforms
+  // (Web, desktop Tauri SMTC/Now Playing/MPRIS, and Android WebView).
   useEffect(() => {
-    if (!isAndroid || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
-      return;
-    }
     const primaryRadio = joinedRadioRooms[0] ?? null;
     if (!primaryRadio) {
-      navigator.mediaSession.metadata = null;
+      syncRadioMediaSessionState({ metadata: null, muted: radioMuted });
       return;
     }
     const track = radioNowPlayingByRoomId[primaryRadio.id];
     const stationName = primaryRadio.radioStation?.name ?? primaryRadio.name;
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
+    syncRadioMediaSessionState({
+      metadata: {
         title: track || stationName,
         artist: track ? stationName : "Media Share Comms · FM",
         album: primaryRadio.name,
-      });
-    } catch {
-      // Ignore MediaMetadata errors on older WebView versions.
+      },
+      muted: radioMuted,
+    });
+  }, [joinedRadioRooms, radioMuted, radioNowPlayingByRoomId]);
+
+  useEffect(() => {
+    if (joinedRadioRooms.length === 0) {
+      clearRadioMediaSession();
+      return;
     }
-  }, [isAndroid, joinedRadioRooms, radioNowPlayingByRoomId]);
+    return bindRadioMediaSessionHandlers({
+      onPause: () => {
+        setRadioMuted(true);
+        saveRadioMuted(true);
+      },
+      onPlay: () => {
+        setRadioMuted(false);
+        saveRadioMuted(false);
+      },
+    });
+  }, [joinedRadioRooms.length]);
 
   // Handle Zello notification buttons (HUD / DND / POWER OFF)
   useEffect(() => {
